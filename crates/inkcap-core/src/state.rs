@@ -1,0 +1,362 @@
+use crate::annotation::{Annotation, PenSubTool, PrivacySubTool, SceneGraph, ShapeSubTool, ToolKind, ToolStyleMemory};
+use crate::geometry::{Point, Rect, ResizeHandle};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureMode {
+    Idle,
+    Selecting,
+    Editing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureAction {
+    None,
+    Redraw,
+    EnterEditor,
+    CopyAndExit,
+    SaveAndExit,
+    PinSelection,
+    RunOcr,
+    OpenAiPreset(String),
+    CopyColor,
+    Cancel,
+    StartRecording { fullscreen: bool },
+    ToggleRecSysAudio,
+    ToggleRecMic,
+    ToggleRecFormat,
+    ToggleRecRetina,
+}
+
+#[derive(Debug, Clone)]
+enum DragKind {
+    CreatingSelection { start: Point },
+    MovingSelection { start: Point, orig: Rect },
+    ResizingSelection { handle: ResizeHandle, orig: Rect },
+    DrawingAnnotation { start: Point },
+    MovingAnnotation { start: Point },
+}
+
+/// Pure state machine driving the Snipaste / WeChat-style capture workflow.
+pub struct CaptureStateMachine {
+    pub mode: CaptureMode,
+    pub bounds: Rect,
+    pub selection: Option<Rect>,
+    pub hover_window: Option<Rect>,
+    pub hover_window_id: Option<u32>,
+    pub selected_window_id: Option<u32>,
+    pub cursor: Point,
+    pub active_tool: Option<ToolKind>,
+    pub styles: ToolStyleMemory,
+    pub scene: SceneGraph,
+    pub draft: Option<Annotation>,
+    pub ai_menu_open: bool,
+    pub text_input: Option<(Point, String)>,
+    drag: Option<DragKind>,
+}
+
+impl CaptureStateMachine {
+    pub fn new(bounds: Rect, last_selection: Option<Rect>) -> Self {
+        let clamped_last = last_selection
+            .filter(|r| r.w >= 12.0 && r.h >= 12.0)
+            .map(|r| r.clamp_within(bounds));
+        Self {
+            mode: if clamped_last.is_some() {
+                CaptureMode::Editing
+            } else {
+                CaptureMode::Selecting
+            },
+            bounds,
+            selection: clamped_last,
+            hover_window: None,
+            hover_window_id: None,
+            selected_window_id: None,
+            cursor: Point::new(bounds.w * 0.5, bounds.h * 0.5),
+            active_tool: None,
+            styles: ToolStyleMemory::default(),
+            scene: SceneGraph::new(),
+            draft: None,
+            ai_menu_open: false,
+            text_input: None,
+            drag: None,
+        }
+    }
+
+    pub fn select_tool(&mut self, tool: ToolKind) {
+        self.commit_text_input();
+        self.ai_menu_open = false;
+        self.active_tool = if self.active_tool == Some(tool) {
+            None
+        } else {
+            Some(tool)
+        };
+        self.scene.selected_index = None;
+    }
+
+    pub fn commit_text_input(&mut self) {
+        if let Some((pos, text)) = self.text_input.take() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let style = self.styles.text;
+                self.scene.push(Annotation::Text {
+                    pos,
+                    text: trimmed.to_string(),
+                    color: style.color,
+                    size: style.size,
+                });
+            }
+        }
+    }
+
+    pub fn on_pointer_down(&mut self, p: Point) -> CaptureAction {
+        self.cursor = p;
+        self.ai_menu_open = false;
+
+        match self.mode {
+            CaptureMode::Idle => CaptureAction::None,
+            CaptureMode::Selecting => {
+                self.drag = Some(DragKind::CreatingSelection { start: p });
+                self.selection = Some(Rect::new(p.x, p.y, 1.0, 1.0));
+                CaptureAction::Redraw
+            }
+            CaptureMode::Editing => {
+                self.commit_text_input();
+                let Some(sel) = self.selection else {
+                    self.mode = CaptureMode::Selecting;
+                    return CaptureAction::Redraw;
+                };
+
+                if let Some(tool) = self.active_tool {
+                    if !sel.contains(p) {
+                        return CaptureAction::None;
+                    }
+                    match tool {
+                        ToolKind::Step => {
+                            let style = self.styles.step;
+                            let num = self.scene.next_step_number();
+                            self.scene.push(Annotation::Step {
+                                center: p,
+                                number: num,
+                                color: style.color,
+                                size: style.size,
+                            });
+                            CaptureAction::Redraw
+                        }
+                        ToolKind::Text => {
+                            self.text_input = Some((p, String::new()));
+                            CaptureAction::Redraw
+                        }
+                        _ => {
+                            self.draft = Some(self.make_draft(tool, p, p));
+                            self.drag = Some(DragKind::DrawingAnnotation { start: p });
+                            CaptureAction::Redraw
+                        }
+                    }
+                } else if let Some(handle) = sel.hit_test_handle(p, 9.0) {
+                    self.drag = Some(DragKind::ResizingSelection {
+                        handle,
+                        orig: sel,
+                    });
+                    CaptureAction::Redraw
+                } else if let Some(idx) = self.scene.hit_test_top(p) {
+                    self.scene.selected_index = Some(idx);
+                    self.scene.snapshot_before_move();
+                    self.drag = Some(DragKind::MovingAnnotation { start: p });
+                    CaptureAction::Redraw
+                } else if sel.contains(p) {
+                    self.scene.selected_index = None;
+                    self.drag = Some(DragKind::MovingSelection {
+                        start: p,
+                        orig: sel,
+                    });
+                    CaptureAction::Redraw
+                } else {
+                    CaptureAction::None
+                }
+            }
+        }
+    }
+
+    pub fn on_pointer_move(&mut self, p: Point) -> CaptureAction {
+        self.cursor = p;
+        let Some(drag) = self.drag.clone() else {
+            return CaptureAction::Redraw;
+        };
+
+        match drag {
+            DragKind::CreatingSelection { start } => {
+                self.selected_window_id = None;
+                self.selection = Some(Rect::from_points(start, p).clamp_within(self.bounds));
+                CaptureAction::Redraw
+            }
+            DragKind::MovingSelection { start, orig } => {
+                self.selected_window_id = None;
+                let moved = orig.translate(p.x - start.x, p.y - start.y);
+                self.selection = Some(moved.clamp_within(self.bounds));
+                CaptureAction::Redraw
+            }
+            DragKind::ResizingSelection { handle, orig } => {
+                self.selected_window_id = None;
+                let resized = orig.resize_with_handle(handle, p, 12.0);
+                self.selection = Some(resized.clamp_within(self.bounds));
+                CaptureAction::Redraw
+            }
+            DragKind::DrawingAnnotation { start } => {
+                if let Some(tool) = self.active_tool {
+                    if let Some(Annotation::Freehand { points, .. }) = self.draft.as_mut() {
+                        if points.last().map_or(true, |last| last.distance_to(p) >= 2.0) {
+                            points.push(p);
+                        }
+                    } else {
+                        self.draft = Some(self.make_draft(tool, start, p));
+                    }
+                }
+                CaptureAction::Redraw
+            }
+            DragKind::MovingAnnotation { start } => {
+                let dx = p.x - start.x;
+                let dy = p.y - start.y;
+                self.scene.translate_selected(dx, dy);
+                self.drag = Some(DragKind::MovingAnnotation { start: p });
+                CaptureAction::Redraw
+            }
+        }
+    }
+
+    pub fn on_pointer_up(&mut self) -> CaptureAction {
+        let Some(drag) = self.drag.take() else {
+            return CaptureAction::None;
+        };
+
+        match drag {
+            DragKind::CreatingSelection { .. } => {
+                if let Some(sel) = self.selection {
+                    if sel.w < 6.0 || sel.h < 6.0 {
+                        // Treat as click on snapped window if available.
+                        if let Some(win) = self.hover_window {
+                            self.selection = Some(win);
+                            self.selected_window_id = self.hover_window_id;
+                            self.mode = CaptureMode::Editing;
+                        } else {
+                            self.selection = None;
+                            self.selected_window_id = None;
+                            self.mode = CaptureMode::Selecting;
+                        }
+                    } else {
+                        self.selected_window_id = None;
+                        self.mode = CaptureMode::Editing;
+                    }
+                }
+                CaptureAction::Redraw
+            }
+            DragKind::DrawingAnnotation { .. } => {
+                if let Some(draft) = self.draft.take() {
+                    let valid = match &draft {
+                        Annotation::Freehand { points, .. } => points.len() >= 2,
+                        Annotation::Arrow { start, end, .. } => start.distance_to(*end) >= 4.0,
+                        Annotation::Rect { rect, .. }
+                        | Annotation::Ellipse { rect, .. }
+                        | Annotation::Mosaic { rect, .. }
+                        | Annotation::Blur { rect, .. } => rect.w >= 4.0 && rect.h >= 4.0,
+                        _ => true,
+                    };
+                    if valid {
+                        self.scene.push(draft);
+                    }
+                }
+                CaptureAction::Redraw
+            }
+            _ => CaptureAction::Redraw,
+        }
+    }
+
+    /// Snipaste / WeChat progressive right-click unwind:
+    /// 1. If AI menu open -> close menu
+    /// 2. If text input active -> cancel text input
+    /// 3. If active drawing tool -> exit tool back to move/resize
+    /// 4. If selection exists -> clear selection back to Selecting mode
+    /// 5. Otherwise -> Cancel capture and release buffers
+    pub fn on_right_click(&mut self) -> CaptureAction {
+        if self.ai_menu_open {
+            self.ai_menu_open = false;
+            return CaptureAction::Redraw;
+        }
+        if self.text_input.is_some() {
+            self.text_input = None;
+            return CaptureAction::Redraw;
+        }
+        if self.active_tool.is_some() {
+            self.active_tool = None;
+            return CaptureAction::Redraw;
+        }
+        if self.selection.is_some() {
+            self.selection = None;
+            self.selected_window_id = None;
+            self.scene.clear();
+            self.mode = CaptureMode::Selecting;
+            return CaptureAction::Redraw;
+        }
+        CaptureAction::Cancel
+    }
+
+    pub fn nudge_selection(&mut self, dx: f64, dy: f64) -> CaptureAction {
+        if let Some(sel) = self.selection {
+            self.selection = Some(sel.translate(dx, dy).clamp_within(self.bounds));
+            return CaptureAction::Redraw;
+        }
+        CaptureAction::None
+    }
+
+    fn make_draft(&self, tool: ToolKind, start: Point, end: Point) -> Annotation {
+        let style = self.styles.style_for(tool);
+        let rect = Rect::from_points(start, end);
+        match tool {
+            ToolKind::Shape => match self.styles.shape_sub {
+                ShapeSubTool::Rect => Annotation::Rect {
+                    rect,
+                    color: style.color,
+                    size: style.size,
+                    radius: 4.0,
+                },
+                ShapeSubTool::Ellipse => Annotation::Ellipse {
+                    rect,
+                    color: style.color,
+                    size: style.size,
+                },
+            },
+            ToolKind::Arrow => Annotation::Arrow {
+                start,
+                end,
+                color: style.color,
+                size: style.size,
+            },
+            ToolKind::Pen => Annotation::Freehand {
+                points: vec![start, end],
+                color: style.color,
+                size: style.size,
+                highlighter: self.styles.pen_sub == PenSubTool::Highlighter,
+            },
+            ToolKind::Privacy => match self.styles.privacy_sub {
+                PrivacySubTool::Mosaic => Annotation::Mosaic {
+                    rect,
+                    block: style.size.mosaic_block(),
+                },
+                PrivacySubTool::Blur => Annotation::Blur {
+                    rect,
+                    radius: style.size.mosaic_block(),
+                },
+            },
+            ToolKind::Text => Annotation::Text {
+                pos: start,
+                text: String::new(),
+                color: style.color,
+                size: style.size,
+            },
+            ToolKind::Step => Annotation::Step {
+                center: start,
+                number: self.scene.next_step_number(),
+                color: style.color,
+                size: style.size,
+            },
+        }
+    }
+}
