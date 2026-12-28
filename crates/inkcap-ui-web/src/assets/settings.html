@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Settings</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --tab-active-bg: #ffffff;
+    --tab-active-border: rgba(0, 0, 0, 0.08);
+    --tab-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    --panel: #f5f5f7;
+    --btn-bg: #ececef;
+    --btn-hover: #e2e2e6;
+    --border: rgba(0, 0, 0, 0.10);
+    --sep: rgba(0, 0, 0, 0.08);
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --accent: #007aff;
+    --token-bg: rgba(0, 122, 255, 0.14);
+    --token-fg: #0058c4;
+    --ok-bg: rgba(52, 199, 89, 0.13);
+    --ok-fg: #1e7a34;
+    --warn-bg: rgba(255, 149, 0, 0.16);
+    --warn-fg: #b25000;
+    --pill-bg: #ffffff;
+    --ctrl-off: #e4e4e7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1e1f23;
+      --tab-active-bg: #2e3036;
+      --tab-active-border: rgba(255, 255, 255, 0.12);
+      --tab-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      --panel: #28292f;
+      --btn-bg: #32343b;
+      --btn-hover: #3d3f47;
+      --border: rgba(255, 255, 255, 0.12);
+      --sep: rgba(255, 255, 255, 0.09);
+      --text: #f5f5f7;
+      --muted: #98989d;
+      --accent: #0a84ff;
+      --token-bg: rgba(10, 132, 255, 0.22);
+      --token-fg: #6eb5ff;
+      --ok-bg: rgba(48, 209, 88, 0.16);
+      --ok-fg: #30d158;
+      --warn-bg: rgba(255, 159, 10, 0.20);
+      --warn-fg: #ff9f0a;
+      --pill-bg: #1c1d21;
+      --ctrl-off: #3a3c44;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    font-size: 13px;
+  }
+  button, input, select { font-family: inherit; }
+
+  /* Shottr 1:1 top 6-icon centered tab bar */
+  .tabs-bar {
+    display: flex; justify-content: center; gap: 2px;
+    padding: 8px 10px 8px;
+    border-bottom: 0.5px solid var(--sep);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .ptab {
+    border: 0.5px solid transparent; background: transparent; color: var(--muted);
+    padding: 5px 10px 5px; border-radius: 9px; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    font-size: 11px; font-weight: 500; min-width: 66px;
+    transition: color 0.12s, background 0.12s;
+  }
+  .ptab:hover { color: var(--text); }
+  .ptab.active {
+    background: var(--tab-active-bg);
+    border-color: var(--tab-active-border);
+    box-shadow: var(--tab-active-shadow);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  main { flex: 1; overflow-y: auto; padding: 14px 20px 18px; }
+  .pane { display: none; }
+  .pane.active { display: block; animation: fi 0.12s ease-out; }
+  .pane > :last-child { margin-bottom: 0; }
+  @keyframes fi { from { opacity: 0; } to { opacity: 1; } }
+
+  /* Classic Shottr two-column form layout */
+  .form-row {
+    display: grid;
+    grid-template-columns: 39% 1fr;
+    align-items: center;
+    column-gap: 12px;
+    min-height: 28px;
+    margin-bottom: 8px;
+  }
+  .form-row.top { align-items: start; }
+  .fl { text-align: right; font-size: 12.5px; font-weight: 500; color: var(--text); }
+  .fr { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .fr.col { flex-direction: column; align-items: flex-start; gap: 5px; }
+  .help-note { font-size: 11.2px; color: var(--muted); line-height: 1.45; max-width: 275px; }
+  hr.sep { border: none; border-top: 0.5px solid var(--sep); margin: 11px 0; }
+
+  /* macOS blue rounded checkboxes & radio dots */
+  .chk, .rad {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 12.5px; cursor: pointer; user-select: none; color: var(--text);
+  }
+  .chk input, .rad input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .box {
+    width: 16px; height: 16px; border-radius: 4.5px;
+    background: var(--ctrl-off); border: 0.5px solid var(--border);
+    display: grid; place-items: center; flex-shrink: 0;
+    transition: background 0.12s;
+  }
+  .chk input:checked + .box { background: var(--accent); border-color: var(--accent); }
+  .box svg { opacity: 0; }
+  .chk input:checked + .box svg { opacity: 1; }
+  .dot {
+    width: 16px; height: 16px; border-radius: 50%;
+    background: var(--ctrl-off); border: 0.5px solid var(--border);
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .rad input:checked + .dot { background: var(--accent); border-color: var(--accent); }
+  .dot::after {
+    content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; opacity: 0;
+  }
+  .rad input:checked + .dot::after { opacity: 1; }
+
+  /* Inputs, selects, soft gray mac buttons */
+  .mac-in, .mac-sel {
+    height: 28px; padding: 0 9px; border-radius: 6px;
+    border: 0.5px solid var(--border); background: var(--pill-bg); color: var(--text);
+    font-size: 12px; outline: none;
+  }
+  .mac-in:focus, .mac-sel:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16); }
+  .mac-sel {
+    appearance: none; -webkit-appearance: none; padding-right: 24px; cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238e8e93' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5M7 9l5-5 5 5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 7px center;
+  }
+  .mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 11.5px; }
+  .soft-btn {
+    height: 28px; padding: 0 14px; border-radius: 7px;
+    border: 0.5px solid var(--border); background: var(--btn-bg); color: var(--text);
+    font-size: 12px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .soft-btn:hover { background: var(--btn-hover); }
+  .soft-btn.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+
+  /* Hotkeys tab (1:1 Screenshot 2 pill inputs) */
+  .hk-guide { font-size: 12px; line-height: 1.65; margin-bottom: 14px; }
+  .hk-guide strong { display: block; margin-bottom: 4px; font-size: 12.5px; }
+  .hk-card {
+    background: var(--panel); border-radius: 12px; padding: 14px 16px;
+    margin-bottom: 12px;
+  }
+  .hk-row {
+    display: grid; grid-template-columns: 41% 1fr; align-items: center;
+    column-gap: 12px; margin-bottom: 7px;
+  }
+  .hk-row:last-child { margin-bottom: 0; }
+  .hk-pill {
+    height: 28px; width: 170px; border-radius: 999px;
+    background: var(--pill-bg); border: 0.5px solid var(--border);
+    padding: 0 6px 0 12px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: var(--text);
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+  }
+  .hk-pill.recording { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16); color: var(--accent); }
+  .hk-pill .empty { color: var(--muted); font-size: 11.5px; }
+  .hk-pill .val { font-weight: 500; letter-spacing: 0.06em; margin: 0 auto; }
+  .hk-x {
+    width: 17px; height: 17px; border-radius: 50%; border: none;
+    background: rgba(142, 142, 147, 0.45); color: #fff;
+    display: grid; place-items: center; cursor: pointer; padding: 0; flex-shrink: 0;
+  }
+  .hk-x:hover { background: #ff3b30; }
+  .hk-x.hide { visibility: hidden; }
+  .conflict-tag { font-size: 10px; color: var(--warn-fg); background: var(--warn-bg); padding: 1px 6px; border-radius: 999px; margin-left: 4px; }
+
+  /* Save tab (1:1 Screenshot 3 token card) */
+  .tpl-card {
+    background: var(--panel); border-radius: 12px; padding: 14px 16px;
+    margin: 14px 0 12px;
+  }
+  .tpl-input {
+    width: 100%; height: 34px; border-radius: 7px; padding: 0 10px;
+    border: 0.5px solid var(--border); background: var(--pill-bg); color: var(--text);
+    font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 12px; outline: none;
+  }
+  .tpl-example { font-size: 11.5px; color: var(--muted); text-align: right; margin-top: 7px; }
+  .tpl-example strong { color: var(--text); font-weight: 600; }
+  .tok-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px 12px; padding: 2px 4px; }
+  .tok-item {
+    display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--muted);
+    cursor: pointer; border: none; background: transparent; padding: 0; text-align: left;
+  }
+  .tok-item:hover .tok-badge { background: var(--accent); color: #fff; }
+  .tok-badge {
+    min-width: 30px; padding: 2px 6px; border-radius: 5px; text-align: center;
+    background: var(--token-bg); color: var(--token-fg);
+    font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 11px; font-weight: 600;
+  }
+
+  /* AI provider pills */
+  .prov-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+  .prov-btn {
+    border: 0.5px solid var(--border); background: var(--panel); color: var(--text);
+    border-radius: 9px; padding: 8px 6px; cursor: pointer; text-align: center;
+    font-size: 11.5px; font-weight: 600; display: flex; flex-direction: column; gap: 2px; align-items: center;
+  }
+  .prov-btn small { font-size: 9.5px; font-weight: 400; color: var(--muted); }
+  .prov-btn.active { border-color: var(--accent); background: var(--token-bg); color: var(--accent); }
+  .privacy-pill {
+    padding: 8px 11px; border-radius: 8px; background: var(--ok-bg); color: var(--ok-fg);
+    font-size: 11.5px; margin-bottom: 12px; display: flex; align-items: center; gap: 7px;
+  }
+
+  .toast {
+    position: fixed; bottom: 14px; right: 16px; padding: 6px 12px; border-radius: 8px;
+    background: rgba(28, 29, 33, 0.90); color: #fff; font-size: 11.5px;
+    display: inline-flex; align-items: center; gap: 6px;
+    opacity: 0; transform: translateY(6px); pointer-events: none; transition: all 0.14s;
+  }
+  .toast.show { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+  <nav class="tabs-bar">
+    <button class="ptab active" data-pane="general">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="12 2 20 7 20 17 12 22 4 17 4 7"/><circle cx="12" cy="12" r="3"/></svg>
+      常规
+    </button>
+    <button class="ptab" data-pane="hotkeys">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h3M13 10h4M7 14h10"/></svg>
+      快捷键
+    </button>
+    <button class="ptab" data-pane="save">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>
+      保存
+    </button>
+    <button class="ptab" data-pane="ai">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2Z"/></svg>
+      外接 AI
+    </button>
+    <button class="ptab" data-pane="advanced">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+      高级
+    </button>
+    <button class="ptab" data-pane="record">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+      录屏
+    </button>
+  </nav>
+
+  <main>
+    <!-- 1. GENERAL (1:1 Shottr Screenshot 1) -->
+    <div class="pane active" id="pane-general">
+      <div class="form-row">
+        <div class="fl">区域选择模式</div>
+        <div class="fr">
+          <span style="font-size:12.5px;font-weight:500">1px 十字准星冻结框选</span>
+        </div>
+      </div>
+      <div class="form-row top" style="margin-top:-4px;margin-bottom:10px">
+        <div></div>
+        <div class="help-note">冻结当前屏幕帧，启用放大镜、方向键 1px 微调、C 键取色与窗口自动吸附。</div>
+      </div>
+      <div class="form-row">
+        <div class="fl">悬浮放大镜</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="showMagnifier" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>显示放大镜</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">记住上次选区</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="rememberSel" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>恢复上一帧选区</label>
+        </div>
+      </div>
+
+      <hr class="sep" />
+
+      <div class="form-row">
+        <div class="fl">开机自启</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="launchLogin" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>登录后菜单栏常驻</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">截图完成后</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="afterShow" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>显示</label>
+          <label class="chk"><input type="checkbox" id="afterCopy" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>复制</label>
+          <label class="chk"><input type="checkbox" id="afterSave" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>保存</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">框选完成后显示</div>
+        <div class="fr">
+          <label class="rad"><input type="radio" name="cropMode" value="thumbnail" /><span class="dot"></span>悬浮缩略卡</label>
+          <label class="rad"><input type="radio" name="cropMode" value="editor" /><span class="dot"></span>编辑器窗口</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">隐藏预览缩略卡</div>
+        <div class="fr">
+          <select class="mac-sel" id="hideThumbSecs" style="width:195px">
+            <option value="0">手动（点击关闭按钮）</option>
+            <option value="5">5 秒后自动隐藏</option>
+            <option value="10">10 秒后自动隐藏</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. HOTKEYS (1:1 Shottr Screenshot 2) -->
+    <div class="pane" id="pane-hotkeys">
+      <div class="hk-guide">
+        <strong>如何接管系统默认截图快捷键</strong>
+        1. 前往「系统设置 → 键盘 → 键盘快捷键」<br />
+        <button class="soft-btn" id="openSysBtn" style="margin:6px 0">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          打开系统设置
+        </button><br />
+        2. 选择「截屏」并取消勾选系统快捷键，即可在此处录制 ⇧⌘3 / ⇧⌘4
+      </div>
+
+      <div class="hk-card" id="hkCard"></div>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="soft-btn" id="resetHkBtn">
+          <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          恢复默认
+        </button>
+      </div>
+    </div>
+
+    <!-- 3. SAVE (1:1 Shottr Screenshot 3) -->
+    <div class="pane" id="pane-save">
+      <div class="form-row">
+        <div class="fl">截图保存目录</div>
+        <div class="fr">
+          <button class="soft-btn" id="pickDirBtn" style="width:190px">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2Z"/></svg>
+            选择文件夹
+          </button>
+        </div>
+      </div>
+      <div class="form-row" style="margin-top:-4px">
+        <div></div>
+        <div class="help-note mono" id="saveDirText">~/Pictures/Inkcap</div>
+      </div>
+      <div class="form-row">
+        <div class="fl">保存格式</div>
+        <div class="fr">
+          <label class="rad"><input type="radio" name="saveFmt" value="png" /><span class="dot"></span>PNG</label>
+          <label class="rad"><input type="radio" name="saveFmt" value="auto" /><span class="dot"></span>Auto (PNG/JPEG)</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">Retina 截图缩放</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="downscale1x" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>保存时缩小为 1× 尺寸</label>
+        </div>
+      </div>
+
+      <div class="tpl-card">
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:8px">文件名模板</div>
+        <input class="tpl-input" id="tplInput" placeholder="SCR-%Y%m%d-%H%M%S" />
+        <div class="tpl-example">示例：<strong id="tplExample">SCR-20261228-211430.jpg</strong></div>
+      </div>
+
+      <div class="tok-grid" id="tokGrid"></div>
+    </div>
+
+    <!-- 4. EXTERNAL AI -->
+    <div class="pane" id="pane-ai">
+      <div class="privacy-pill">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        默认零外联：仅主动触发 AI 时发送。API Key 加密存系统 Keychain。
+      </div>
+      <div class="prov-grid" id="provGrid"></div>
+      <div class="form-row"><div class="fl">Base URL</div><div class="fr"><input class="mac-in mono" id="provUrl" style="width:240px" /></div></div>
+      <div class="form-row"><div class="fl">模型名称</div><div class="fr"><input class="mac-in mono" id="provModel" style="width:200px" /></div></div>
+      <div class="form-row"><div class="fl">API Key</div><div class="fr"><input class="mac-in mono" id="provKey" type="password" style="width:200px" placeholder="留空保持不变" /></div></div>
+      <div class="form-row">
+        <div class="fl">发图压缩长边</div>
+        <div class="fr">
+          <select class="mac-sel" id="maxEdge" style="width:150px">
+            <option value="1024">1024 px（最快）</option>
+            <option value="1568">1568 px（推荐）</option>
+            <option value="2048">2048 px（超清）</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row" style="margin-top:14px">
+        <div></div>
+        <div class="fr">
+          <button class="soft-btn primary" id="saveAiBtn">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M20 6 9 17l-5-5"/></svg>
+            保存 AI 配置
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. ADVANCED (1:1 Shottr Screenshot 4) -->
+    <div class="pane" id="pane-advanced">
+      <div class="form-row">
+        <div class="fl">OCR 首选语言</div>
+        <div class="fr">
+          <select class="mac-sel" id="ocrLang" style="width:190px">
+            <option value="zh-Hans">中文（简体）</option>
+            <option value="zh-Hant">中文（繁体）</option>
+            <option value="en-US">English</option>
+            <option value="ja-JP">日本語</option>
+            <option value="auto">自动识别</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">OCR 换行处理</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="ocrNoBreaks" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>自动去除多余换行</label>
+        </div>
+      </div>
+
+      <hr class="sep" />
+
+      <div class="form-row">
+        <div class="fl">编辑器窗口</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="editorTop" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>始终置顶</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">默认缩放级别</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="prefer100" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>优先 100% 原始尺寸</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">按 Esc 关闭编辑窗时</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="escCopy" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>复制图片</label>
+          <label class="chk"><input type="checkbox" id="escSave" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>保存图片</label>
+        </div>
+      </div>
+
+      <hr class="sep" />
+
+      <div class="form-row">
+        <div class="fl">取色复制格式</div>
+        <div class="fr">
+          <select class="mac-sel" id="colorFmt" style="width:120px">
+            <option value="hex">HEX</option>
+            <option value="rgb">RGB</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">内存历史上限</div>
+        <div class="fr">
+          <input class="mac-in mono" id="histLimit" type="number" min="1" max="20" style="width:74px;text-align:center" />
+          <span style="font-size:11.5px;color:var(--muted)">条（重启清空）</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6. RECORDING V1.1 -->
+    <div class="pane" id="pane-record">
+      <div class="form-row">
+        <div class="fl">默认导出格式</div>
+        <div class="fr">
+          <select class="mac-sel" id="recFmt" style="width:190px">
+            <option value="mp4">MP4（系统硬编）</option>
+            <option value="gif">GIF（12fps 小动图）</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">视频硬件编码</div>
+        <div class="fr">
+          <select class="mac-sel" id="recCodec" style="width:210px">
+            <option value="hevc">HEVC (H.265 · 体积更小)</option>
+            <option value="h264">H.264 (AVC · 高兼容)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">画质与体积档位</div>
+        <div class="fr">
+          <select class="mac-sel" id="recQuality" style="width:190px">
+            <option value="compact">极小（~1 MB/分钟）</option>
+            <option value="balanced">均衡（推荐）</option>
+            <option value="crisp">清晰（高细节）</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">最大帧率 (VFR)</div>
+        <div class="fr">
+          <select class="mac-sel" id="recFps" style="width:120px">
+            <option value="24">24 fps</option>
+            <option value="30">30 fps</option>
+            <option value="60">60 fps</option>
+          </select>
+        </div>
+      </div>
+      <hr class="sep" />
+      <div class="form-row">
+        <div class="fl">分辨率与启动</div>
+        <div class="fr col" style="gap:7px">
+          <label class="chk"><input type="checkbox" id="recRetina2x" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>保留 2× Retina 原生分辨率</label>
+          <label class="chk"><input type="checkbox" id="recCountdown" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>开录前显示 3-2-1 倒计时</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">默认音频</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="recSysAudio" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>系统内录</label>
+          <label class="chk"><input type="checkbox" id="recMic" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>麦克风</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">导出后行为</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="recCopyAfterSave" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>保存后自动复制文件到剪贴板</label>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="toast" id="toast">
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#30d158" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>
+    <span id="toastTxt">已保存</span>
+  </div>
+
+<script>
+  const sendIpc = (msg) => {
+    if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
+  };
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  let cfg = null;
+  let conflicts = {};
+  let recKey = null;
+  let tt = null;
+
+  function toast(m = "已自动保存") {
+    document.getElementById("toastTxt").textContent = m;
+    const t = document.getElementById("toast");
+    t.classList.add("show");
+    clearTimeout(tt);
+    tt = setTimeout(() => t.classList.remove("show"), 1500);
+  }
+  function commitCfg(msg) {
+    if (!cfg) return;
+    sendIpc({ action: "save_config", config: cfg });
+    if (msg) toast(msg);
+  }
+
+  function syncWindowHeight() {
+    const tabsBar = document.querySelector(".tabs-bar");
+    const activePane = document.querySelector(".pane.active");
+    if (!tabsBar || !activePane) return;
+    const target = Math.ceil(tabsBar.offsetHeight + activePane.scrollHeight + 34);
+    sendIpc({ action: "resize_height", height: target });
+  }
+
+  document.querySelectorAll(".ptab").forEach(btn => {
+    btn.onclick = () => {
+      recKey = null;
+      document.querySelectorAll(".ptab").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".pane").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("pane-" + btn.dataset.pane).classList.add("active");
+      requestAnimationFrame(syncWindowHeight);
+    };
+  });
+
+  // Tokens grid (1:1 Shottr Screenshot 3)
+  const TOKENS = [
+    ["%Y", "年 (2026)"], ["%m", "月 (12)"], ["%d", "日 (28)"],
+    ["%H", "时 (21)"], ["%M", "分 (14)"], ["%S", "秒 (30)"],
+    ["%w", "宽度 (px)"], ["%h", "高度 (px)"], ["%seq", "序号 (001)"],
+  ];
+  document.getElementById("tokGrid").innerHTML = TOKENS.map(([t, l]) =>
+    `<button type="button" class="tok-item" data-tok="${t}"><span class="tok-badge">${t}</span><span>${l}</span></button>`
+  ).join("");
+  document.querySelectorAll("[data-tok]").forEach(btn => {
+    btn.onclick = () => {
+      const inp = document.getElementById("tplInput");
+      inp.value = inp.value + btn.dataset.tok;
+      cfg.general.filename_template = inp.value;
+      updateTplExample();
+      commitCfg("已更新命名模板");
+    };
+  });
+
+  function updateTplExample() {
+    const raw = (document.getElementById("tplInput").value || "SCR-%Y%m%d-%H%M%S");
+    const ext = (cfg && cfg.general.save_format === "auto") ? "jpg" : "png";
+    const out = raw
+      .replaceAll("%Y", "2026").replaceAll("%y", "26").replaceAll("%m", "12").replaceAll("%d", "28")
+      .replaceAll("%H", "21").replaceAll("%M", "14").replaceAll("%S", "30")
+      .replaceAll("%w", "1920").replaceAll("%h", "1080").replaceAll("%seq", "001")
+      .replaceAll("{date}", "2026-12-28").replaceAll("{time}", "21-14-30")
+      .replaceAll("{w}", "1920").replaceAll("{h}", "1080").replaceAll("{seq}", "001");
+    document.getElementById("tplExample").textContent = out + "." + ext;
+  }
+
+  function fmtHotkey(spec) {
+    if (!spec || !spec.trim()) return "";
+    const parts = spec.split("+").map(s => s.trim()).filter(Boolean);
+    if (isMac) {
+      return parts.map(p => {
+        const l = p.toLowerCase();
+        if (l === "control" || l === "ctrl") return "⌃";
+        if (l === "alt" || l === "option" || l === "opt") return "⌥";
+        if (l === "shift") return "⇧";
+        if (l === "super" || l === "command" || l === "cmd" || l === "meta") return "⌘";
+        return p.toUpperCase();
+      }).join("");
+    }
+    return parts.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join("+");
+  }
+
+  function eventToSpec(e) {
+    const mods = [];
+    if (e.ctrlKey) mods.push("Control");
+    if (e.altKey) mods.push("Alt");
+    if (e.shiftKey) mods.push("Shift");
+    if (e.metaKey) mods.push("Super");
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return null;
+    let main = "";
+    if (/^F([1-9]|1[0-2])$/i.test(e.key)) main = e.key.toUpperCase();
+    else if (/^Key([A-Z])$/.test(e.code)) main = e.code.slice(3);
+    else if (/^Digit([0-9])$/.test(e.code)) main = e.code.slice(5);
+    else if (e.key === " ") main = "Space";
+    else return null;
+    if (!mods.length && !main.startsWith("F")) return null;
+    return [...mods, main].join("+");
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (!recKey || !cfg) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === "Escape") { recKey = null; renderHotkeys(); return; }
+    const spec = eventToSpec(e);
+    if (spec) {
+      cfg.hotkeys[recKey] = spec;
+      recKey = null;
+      renderHotkeys();
+      commitCfg("快捷键已更新");
+    }
+  }, true);
+
+  function renderHotkeys() {
+    const defs = [
+      ["fullscreen", "全屏截图"],
+      ["capture", "区域截图"],
+      ["repeat_area", "重复上次选区"],
+      ["active_window", "活动窗口截图"],
+      ["pin_clipboard", "剪贴板贴图"],
+      ["delay_capture", "延迟截图（3 秒）"],
+      ["instant_ocr", "快捷文字 OCR"],
+      ["record", "屏幕录制 (V1.1)"],
+    ];
+    document.getElementById("hkCard").innerHTML = defs.map(([k, label]) => {
+      const val = cfg.hotkeys[k] || "";
+      const shown = fmtHotkey(val);
+      const isRec = recKey === k;
+      const cf = conflicts[k] ? `<span class="conflict-tag">冲突</span>` : "";
+      return `
+        <div class="hk-row">
+          <div class="fl">${label}${cf}</div>
+          <div>
+            <button type="button" class="hk-pill ${isRec ? "recording" : ""}" data-rec="${k}">
+              ${isRec ? `<span class="val">请按组合键…</span>` : (shown ? `<span class="val">${shown}</span>` : `<span class="empty">点击录制</span>`)}
+              <span class="hk-x ${val ? "" : "hide"}" data-clr="${k}" title="清除">
+                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </span>
+            </button>
+          </div>
+        </div>`;
+    }).join("");
+
+    document.querySelectorAll("[data-rec]").forEach(btn => {
+      btn.onclick = (e) => {
+        if (e.target.closest("[data-clr]")) return;
+        recKey = recKey === btn.dataset.rec ? null : btn.dataset.rec;
+        renderHotkeys();
+      };
+    });
+    document.querySelectorAll("[data-clr]").forEach(x => {
+      x.onclick = (e) => {
+        e.stopPropagation();
+        cfg.hotkeys[x.dataset.clr] = "";
+        if (recKey === x.dataset.clr) recKey = null;
+        renderHotkeys();
+        commitCfg("已清除快捷键");
+      };
+    });
+  }
+
+  function renderProviders() {
+    const active = cfg.ai.active_provider;
+    document.getElementById("provGrid").innerHTML = cfg.ai.providers.map(p => {
+      const sub = p.is_local
+        ? "本地免 Key · Ollama 等"
+        : (p.kind === "anthropic" ? "Messages 协议 · Claude 等" : "Chat 协议 · OpenAI/Gemini 等");
+      return `
+      <button type="button" class="prov-btn ${p.id === active ? "active" : ""}" data-pid="${p.id}">
+        <span>${p.label.replace(" (本地)", "")}</span>
+        <small>${sub}</small>
+      </button>
+    `;
+    }).join("");
+    document.querySelectorAll("[data-pid]").forEach(b => b.onclick = () => {
+      cfg.ai.active_provider = b.dataset.pid;
+      renderProviders();
+    });
+    const cur = cfg.ai.providers.find(x => x.id === active) || cfg.ai.providers[0];
+    if (cur) {
+      document.getElementById("provUrl").value = cur.base_url;
+      document.getElementById("provModel").value = cur.model;
+      document.getElementById("provKey").disabled = cur.is_local;
+      document.getElementById("provKey").placeholder = cur.is_local ? "本地无需填写" : "留空保持现有 Key";
+    }
+  }
+
+  window.__inkcapLoadSettings = (c, cf) => {
+    cfg = c; conflicts = cf || {};
+    document.getElementById("showMagnifier").checked = c.general.show_magnifier;
+    document.getElementById("rememberSel").checked = c.general.remember_last_selection;
+    document.getElementById("launchLogin").checked = c.general.launch_at_login;
+    document.getElementById("afterShow").checked = c.general.after_show;
+    document.getElementById("afterCopy").checked = c.general.after_copy;
+    document.getElementById("afterSave").checked = c.general.after_save;
+    document.querySelectorAll('input[name="cropMode"]').forEach(r => r.checked = r.value === c.general.after_crop_mode);
+    document.getElementById("hideThumbSecs").value = String(c.general.hide_thumbnail_secs || 0);
+
+    document.getElementById("saveDirText").textContent = c.general.save_dir;
+    document.querySelectorAll('input[name="saveFmt"]').forEach(r => r.checked = r.value === c.general.save_format);
+    document.getElementById("downscale1x").checked = c.general.downscale_retina_1x;
+    document.getElementById("tplInput").value = c.general.filename_template;
+    updateTplExample();
+
+    document.getElementById("ocrLang").value = c.general.ocr_language || "zh-Hans";
+    document.getElementById("ocrNoBreaks").checked = !!c.general.ocr_remove_line_breaks;
+    document.getElementById("editorTop").checked = !!c.general.editor_always_on_top;
+    document.getElementById("prefer100").checked = c.general.prefer_100_zoom !== false;
+    document.getElementById("escCopy").checked = !!c.general.esc_copy_image;
+    document.getElementById("escSave").checked = !!c.general.esc_save_image;
+    document.getElementById("colorFmt").value = c.general.color_copy_format;
+    document.getElementById("histLimit").value = c.general.memory_history_limit;
+
+    document.getElementById("maxEdge").value = String(c.ai.max_image_edge);
+    document.getElementById("recFmt").value = c.recording.default_format;
+    document.getElementById("recCodec").value = c.recording.codec || "hevc";
+    document.getElementById("recQuality").value = c.recording.quality || "balanced";
+    document.getElementById("recFps").value = String(c.recording.fps);
+    document.getElementById("recRetina2x").checked = !!c.recording.retina_2x;
+    document.getElementById("recCountdown").checked = c.recording.countdown !== false;
+    document.getElementById("recSysAudio").checked = !!c.recording.capture_system_audio;
+    document.getElementById("recMic").checked = !!c.recording.capture_microphone;
+    document.getElementById("recCopyAfterSave").checked = c.recording.copy_after_save !== false;
+
+    renderHotkeys();
+    renderProviders();
+    requestAnimationFrame(syncWindowHeight);
+  };
+
+  // Auto-save bindings
+  const bindChk = (id, fn) => document.getElementById(id).onchange = (e) => { fn(e.target.checked); commitCfg("已保存"); };
+  bindChk("showMagnifier", v => cfg.general.show_magnifier = v);
+  bindChk("rememberSel", v => cfg.general.remember_last_selection = v);
+  bindChk("launchLogin", v => cfg.general.launch_at_login = v);
+  bindChk("afterShow", v => cfg.general.after_show = v);
+  bindChk("afterCopy", v => cfg.general.after_copy = v);
+  bindChk("afterSave", v => cfg.general.after_save = v);
+  bindChk("downscale1x", v => cfg.general.downscale_retina_1x = v);
+  bindChk("ocrNoBreaks", v => cfg.general.ocr_remove_line_breaks = v);
+  bindChk("editorTop", v => cfg.general.editor_always_on_top = v);
+  bindChk("prefer100", v => cfg.general.prefer_100_zoom = v);
+  bindChk("escCopy", v => cfg.general.esc_copy_image = v);
+  bindChk("escSave", v => cfg.general.esc_save_image = v);
+  bindChk("recRetina2x", v => cfg.recording.retina_2x = v);
+  bindChk("recCountdown", v => cfg.recording.countdown = v);
+  bindChk("recSysAudio", v => cfg.recording.capture_system_audio = v);
+  bindChk("recMic", v => cfg.recording.capture_microphone = v);
+  bindChk("recCopyAfterSave", v => cfg.recording.copy_after_save = v);
+
+  document.querySelectorAll('input[name="cropMode"]').forEach(r => r.onchange = () => { cfg.general.after_crop_mode = r.value; commitCfg("已保存"); });
+  document.querySelectorAll('input[name="saveFmt"]').forEach(r => r.onchange = () => { cfg.general.save_format = r.value; updateTplExample(); commitCfg("已保存"); });
+  document.getElementById("hideThumbSecs").onchange = (e) => { cfg.general.hide_thumbnail_secs = Number(e.target.value); commitCfg("已保存"); };
+  document.getElementById("tplInput").onchange = (e) => { cfg.general.filename_template = e.target.value; updateTplExample(); commitCfg("已保存"); };
+  document.getElementById("tplInput").oninput = updateTplExample;
+  document.getElementById("ocrLang").onchange = (e) => { cfg.general.ocr_language = e.target.value; commitCfg("已保存"); };
+  document.getElementById("colorFmt").onchange = (e) => { cfg.general.color_copy_format = e.target.value; commitCfg("已保存"); };
+  document.getElementById("histLimit").onchange = (e) => { cfg.general.memory_history_limit = Math.max(1, Math.min(20, Number(e.target.value) || 10)); commitCfg("已保存"); };
+  document.getElementById("recFmt").onchange = (e) => { cfg.recording.default_format = e.target.value; commitCfg("已保存"); };
+  document.getElementById("recCodec").onchange = (e) => { cfg.recording.codec = e.target.value; commitCfg("已保存"); };
+  document.getElementById("recQuality").onchange = (e) => { cfg.recording.quality = e.target.value; commitCfg("已保存"); };
+  document.getElementById("recFps").onchange = (e) => { cfg.recording.fps = Number(e.target.value) || 30; commitCfg("已保存"); };
+
+  document.getElementById("openSysBtn").onclick = () => sendIpc({ action: "open_system_shortcuts" });
+  document.getElementById("pickDirBtn").onclick = () => sendIpc({ action: "pick_save_folder" });
+  document.getElementById("resetHkBtn").onclick = () => {
+    cfg.hotkeys.fullscreen = isMac ? "Shift+Super+1" : "Control+Shift+1";
+    cfg.hotkeys.capture = isMac ? "Alt+Super+A" : "Control+Shift+A";
+    cfg.hotkeys.repeat_area = "";
+    cfg.hotkeys.active_window = "";
+    cfg.hotkeys.pin_clipboard = "F3";
+    cfg.hotkeys.delay_capture = "";
+    cfg.hotkeys.instant_ocr = isMac ? "Control+Alt+Super+O" : "Control+Alt+O";
+    cfg.hotkeys.record = isMac ? "Alt+Super+R" : "Control+Shift+R";
+    renderHotkeys();
+    commitCfg("已恢复默认快捷键");
+  };
+  document.getElementById("saveAiBtn").onclick = () => {
+    const id = cfg.ai.active_provider;
+    cfg.ai.max_image_edge = Number(document.getElementById("maxEdge").value) || 1568;
+    const p = cfg.ai.providers.find(x => x.id === id);
+    if (p) {
+      p.base_url = document.getElementById("provUrl").value.trim();
+      p.model = document.getElementById("provModel").value.trim();
+    }
+    const apiKey = document.getElementById("provKey").value.trim();
+    document.getElementById("provKey").value = "";
+    sendIpc({ action: "save_ai_config", config: cfg, provider_id: id, api_key: apiKey });
+    toast("AI 配置已保存");
+  };
+
+  const applyInitialSettings = () => {
+    if (window.__INKCAP_SETTINGS_INIT__) {
+      const init = window.__INKCAP_SETTINGS_INIT__;
+      delete window.__INKCAP_SETTINGS_INIT__;
+      window.__inkcapLoadSettings(init.config, init.conflicts);
+    } else {
+      requestAnimationFrame(syncWindowHeight);
+    }
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", applyInitialSettings);
+  } else {
+    applyInitialSettings();
+  }
+</script>
+</body>
+</html>

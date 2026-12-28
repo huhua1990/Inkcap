@@ -1,0 +1,14 @@
+[package]
+name = "inkcap-ui-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+inkcap-core.workspace = true
+inkcap-ai.workspace = true
+tao.workspace = true
+wry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
