@@ -6,6 +6,33 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+  $PSNativeCommandUseErrorActionPreference = $false
+}
+
+function Invoke-Step {
+  param(
+    [string]$Label,
+    [scriptblock]$Command
+  )
+  Write-Host "  -> $Label"
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $output = & $Command 2>&1
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = $prevPref
+  $output | ForEach-Object { Write-Host $_ }
+  if ($code -ne 0) {
+    $tail = ($output | Select-Object -Last 20 | ForEach-Object { "$_" }) -join " | "
+    $tail = $tail -replace "`r|`n", " "
+    if ($env:GITHUB_ACTIONS -eq "true") {
+      Write-Host "::error::$Label failed (exit $code): $tail"
+    } else {
+      Write-Error "$Label failed (exit $code)"
+    }
+    exit $code
+  }
+}
 
 $RootDir = Split-Path -Parent $PSScriptRoot
 $DistDir = Join-Path $RootDir "dist"
@@ -30,13 +57,11 @@ foreach ($v in $Variants) {
 
   if (-not $SkipBuild) {
     if ($v -eq "full") {
-      cargo build --release -p inkcap-app --features inkcap-app/clipboard
+      Invoke-Step "cargo build release inkcap ($v)" { cargo build --release -p inkcap-app --features inkcap-app/clipboard }
     } else {
-      cargo build --release -p inkcap-app
+      Invoke-Step "cargo build release inkcap ($v)" { cargo build --release -p inkcap-app }
     }
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    cargo build --release -p inkcap-rec
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Invoke-Step "cargo build release inkcap-rec" { cargo build --release -p inkcap-rec }
   }
 
   $StageDir = Join-Path $DistDir "win-stage-$v"
@@ -49,6 +74,7 @@ foreach ($v in $Variants) {
 
   $ZipPath = Join-Path $DistDir "Inkcap-$Version$Suffix-windows-x64.zip"
   if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
+  Write-Host "  -> Creating $ZipPath"
   Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipPath -CompressionLevel Optimal
 
   $NsiPath = Join-Path $RootDir "packaging\windows\installer.nsi"
@@ -59,8 +85,9 @@ foreach ($v in $Variants) {
   }
   if ($Makensis) {
     $Exe = if ($Makensis.Source) { $Makensis.Source } else { $Makensis.FullName }
-    & $Exe "/DAPP_VERSION=$Version" "/DVARIANT_SUFFIX=$Suffix" "/DSTAGE_DIR=$StageDir" "/DOUT_FILE=$SetupPath" $NsiPath
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Invoke-Step "makensis ($v)" {
+      & $Exe "/INPUTCHARSET" "UTF8" "/DAPP_VERSION=$Version" "/DVARIANT_SUFFIX=$Suffix" "/DSTAGE_DIR=$StageDir" "/DOUT_FILE=$SetupPath" $NsiPath
+    }
   } else {
     Write-Warning "makensis not found; skipping NSIS setup installer for $v"
   }
