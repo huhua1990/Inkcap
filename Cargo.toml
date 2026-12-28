@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/inkcap-core",
+    "crates/inkcap-clipboard",
     "crates/inkcap-platform",
     "crates/inkcap-render",
     "crates/inkcap-ai",
@@ -63,6 +64,7 @@ cc = "1"
 
 # Workspace crates
 inkcap-core = { path = "crates/inkcap-core" }
+inkcap-clipboard = { path = "crates/inkcap-clipboard" }
 inkcap-platform = { path = "crates/inkcap-platform" }
 inkcap-render = { path = "crates/inkcap-render" }
 inkcap-ai = { path = "crates/inkcap-ai" }

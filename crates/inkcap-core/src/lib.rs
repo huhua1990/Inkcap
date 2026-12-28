@@ -14,6 +14,8 @@ pub use config::{
     ColorCopyFormat, GeneralConfig, HotkeyConfig, ProviderKind, RecordingCodec, RecordingConfig,
     RecordingQuality, SaveFormat,
 };
+#[cfg(feature = "clipboard")]
+pub use config::ClipboardConfig;
 pub use geometry::{find_window_snap, find_window_snap_rect, Point, Rect, ResizeHandle, WindowRect};
 pub use history::{HistoryEntry, MemoryHistory};
 pub use mmap_buf::{DisplayFrame, MmapFrameBuffer};
@@ -212,6 +214,42 @@ capture_microphone = false
         assert_eq!(cfg.ai.providers[0].label, "本地服务");
         assert_eq!(cfg.ai.providers[2].id, "claude_cloud");
         assert_eq!(cfg.ai.providers[2].label, "Anthropic 兼容");
+    }
+
+    #[test]
+    fn clipboard_config_bidirectional_toml_compat() {
+        let base_cfg = AppConfig::default();
+        let mut toml_str = toml::to_string_pretty(&base_cfg).expect("serialize base");
+        if !toml_str.contains("[clipboard]") {
+            toml_str.push_str(
+                "\n[clipboard]\nenabled = false\nhotkey = \"Alt+V\"\nmax_history = 120\nmax_images = 15\nmax_image_mb = 5\nsnippet_auto_expand = false\npanel_idle_ttl_secs = 15\n",
+            );
+        }
+        let parsed: AppConfig = toml::from_str(&toml_str).expect("deserialize with [clipboard]");
+        assert_eq!(parsed.general.save_dir, base_cfg.general.save_dir);
+        #[cfg(feature = "clipboard")]
+        {
+            assert!(parsed.clipboard.max_history >= 20);
+        }
+    }
+
+    #[cfg(feature = "clipboard")]
+    #[test]
+    fn clipboard_config_defaults_when_missing_in_toml() {
+        let mut cfg = AppConfig::default();
+        cfg.clipboard.max_history = 99;
+        let mut val: toml::Value = toml::Value::try_from(&cfg).expect("to value");
+        if let Some(tbl) = val.as_table_mut() {
+            tbl.remove("clipboard");
+        }
+        let s = toml::to_string(&val).expect("serialize without clipboard");
+        let parsed: AppConfig = toml::from_str(&s).expect("parse legacy config");
+        assert!(parsed.clipboard.enabled);
+        assert_eq!(parsed.clipboard.max_history, 200);
+        assert_eq!(parsed.clipboard.max_images, 30);
+        assert_eq!(parsed.clipboard.max_image_mb, 10);
+        assert!(parsed.clipboard.snippet_auto_expand);
+        assert_eq!(parsed.clipboard.panel_idle_ttl_secs, 20);
     }
 
     trait SceneLen {

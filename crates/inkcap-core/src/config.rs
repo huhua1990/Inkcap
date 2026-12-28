@@ -44,12 +44,78 @@ pub enum SaveFormat {
     Auto,
 }
 
+#[cfg(feature = "clipboard")]
+fn default_clipboard_hotkey() -> String {
+    if cfg!(target_os = "macos") {
+        "Shift+Super+V".to_string()
+    } else {
+        "Control+Shift+V".to_string()
+    }
+}
+
+#[cfg(feature = "clipboard")]
+fn default_max_history() -> usize {
+    200
+}
+
+#[cfg(feature = "clipboard")]
+fn default_max_images() -> usize {
+    30
+}
+
+#[cfg(feature = "clipboard")]
+fn default_max_image_mb() -> usize {
+    10
+}
+
+#[cfg(feature = "clipboard")]
+fn default_panel_idle_ttl_secs() -> u64 {
+    20
+}
+
+#[cfg(feature = "clipboard")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_clipboard_hotkey")]
+    pub hotkey: String,
+    #[serde(default = "default_max_history")]
+    pub max_history: usize,
+    #[serde(default = "default_max_images")]
+    pub max_images: usize,
+    #[serde(default = "default_max_image_mb")]
+    pub max_image_mb: usize,
+    #[serde(default = "default_true")]
+    pub snippet_auto_expand: bool,
+    #[serde(default = "default_panel_idle_ttl_secs")]
+    pub panel_idle_ttl_secs: u64,
+}
+
+#[cfg(feature = "clipboard")]
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hotkey: default_clipboard_hotkey(),
+            max_history: default_max_history(),
+            max_images: default_max_images(),
+            max_image_mb: default_max_image_mb(),
+            snippet_auto_expand: true,
+            panel_idle_ttl_secs: default_panel_idle_ttl_secs(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub general: GeneralConfig,
     pub hotkeys: HotkeyConfig,
     pub ai: AiConfig,
     pub recording: RecordingConfig,
+    #[cfg(feature = "clipboard")]
+    #[serde(default)]
+    pub clipboard: ClipboardConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -359,6 +425,8 @@ impl Default for AppConfig {
                 copy_after_save: true,
                 show_cursor: true,
             },
+            #[cfg(feature = "clipboard")]
+            clipboard: ClipboardConfig::default(),
         }
     }
 }
