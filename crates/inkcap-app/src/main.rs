@@ -18,8 +18,8 @@ use inkcap_core::{
 };
 use inkcap_platform::{
     ensure_edit_menu, has_screen_capture_permission, open_keyboard_shortcuts_settings,
-    pick_folder_dialog, request_screen_capture_permission, ClipboardContent, ClipboardService,
-    DefaultPlatform, NativeOcr, ScreenCapturer, SecretStore, WindowEnumerator,
+    pick_folder_dialog, request_screen_capture_permission, sync_launch_at_login, ClipboardContent,
+    ClipboardService, DefaultPlatform, NativeOcr, ScreenCapturer, SecretStore, WindowEnumerator,
 };
 use inkcap_render::{
     encode_image_with_options, render_pin_text_card, OverlayPurpose, RecordOverlayOptions,
@@ -91,6 +91,14 @@ fn main() {
     let text_renderer = TextRenderer::load_system();
 
     let mut config = AppConfig::load_or_default();
+    if std::env::current_exe()
+        .ok()
+        .map_or(false, |p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+    {
+        if let Err(e) = sync_launch_at_login(config.general.launch_at_login) {
+            warn!("sync launch_at_login failed: {e}");
+        }
+    }
     let mut history = MemoryHistory::new(config.general.memory_history_limit);
     let tray = TrayController::new(&history, &config.hotkeys, config.general.launch_at_login)
         .expect("tray controller");
@@ -199,6 +207,9 @@ fn main() {
                 MENU_LAUNCH_AT_LOGIN => {
                     config.general.launch_at_login = !config.general.launch_at_login;
                     let _ = config.save();
+                    if let Err(e) = sync_launch_at_login(config.general.launch_at_login) {
+                        warn!("sync launch_at_login failed: {e}");
+                    }
                     tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
                     if let Some(sw) = &settings_win {
                         sw.load_settings(&config, &hotkeys.conflicts);
@@ -517,10 +528,16 @@ fn main() {
             },
             Event::UserEvent(AppEvent::SettingsIpc(msg)) => match msg {
                 SettingsIpc::SaveConfig { config: new_cfg } => {
+                    let login_changed = new_cfg.general.launch_at_login != config.general.launch_at_login;
                     history.set_limit(new_cfg.general.memory_history_limit);
                     hotkeys.apply_config(&new_cfg.hotkeys);
                     config = new_cfg;
                     let _ = config.save();
+                    if login_changed {
+                        if let Err(e) = sync_launch_at_login(config.general.launch_at_login) {
+                            warn!("sync launch_at_login failed: {e}");
+                        }
+                    }
                     tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
                     if let Some(sw) = &settings_win {
                         sw.load_settings(&config, &hotkeys.conflicts);

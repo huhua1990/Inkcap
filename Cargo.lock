@@ -1675,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-ai"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1691,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-app"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "futures-util",
  "global-hotkey",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-core"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-platform"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "arboard",
  "cc",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-rec"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "cc",
  "chrono",
@@ -1750,7 +1750,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-render"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "fontdue",
  "image",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-ui-web"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "inkcap-ai",
  "inkcap-core",

@@ -174,8 +174,73 @@ pub fn request_screen_capture_permission() -> bool {
     }
 }
 
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Render a clean macOS LaunchAgent plist for login auto-start.
+pub fn render_launch_agent_plist(label: &str, exe_path: &str) -> String {
+    let label = escape_xml(label);
+    let exe = escape_xml(exe_path);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{label}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+</dict>
+</plist>
+"#
+    )
+}
+
+/// Synchronize the OS login auto-start entry with user preference.
+pub fn sync_launch_at_login(enabled: bool) -> Result<(), PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::sync_launch_at_login(enabled);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub type DefaultPlatform = macos::MacPlatform;
 
 #[cfg(target_os = "windows")]
 pub type DefaultPlatform = windows::WindowsPlatform;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_agent_plist_escapes_xml_and_sets_run_at_load() {
+        let plist = render_launch_agent_plist(
+            "com.huhua.inkcap",
+            "/Applications/Inkcap & Tools.app/Contents/MacOS/inkcap",
+        );
+        assert!(plist.contains("<string>com.huhua.inkcap</string>"));
+        assert!(plist.contains("Inkcap &amp; Tools.app/Contents/MacOS/inkcap"));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
+        assert!(plist.contains("<true/>"));
+        assert!(plist.contains("<key>KeepAlive</key>"));
+        assert!(plist.contains("<false/>"));
+    }
+}

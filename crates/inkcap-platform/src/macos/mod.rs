@@ -322,3 +322,35 @@ impl SecretStore for MacPlatform {
         Ok(())
     }
 }
+
+const LAUNCH_AGENT_LABEL: &str = "com.huhua.inkcap";
+
+fn launch_agent_path() -> Result<std::path::PathBuf, PlatformError> {
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| PlatformError::Unsupported("HOME env not set".into()))?;
+    Ok(std::path::PathBuf::from(home)
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{LAUNCH_AGENT_LABEL}.plist")))
+}
+
+/// Write or remove `~/Library/LaunchAgents/com.huhua.inkcap.plist`.
+pub fn sync_launch_at_login(enabled: bool) -> Result<(), PlatformError> {
+    let path = launch_agent_path()?;
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| PlatformError::Unsupported(format!("current_exe failed: {e}")))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| PlatformError::Unsupported(format!("create LaunchAgents failed: {e}")))?;
+        }
+        let plist = crate::render_launch_agent_plist(LAUNCH_AGENT_LABEL, &exe.to_string_lossy());
+        std::fs::write(&path, plist)
+            .map_err(|e| PlatformError::Unsupported(format!("write plist failed: {e}")))?;
+    } else if let Err(e) = std::fs::remove_file(&path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(PlatformError::Unsupported(format!("remove plist failed: {e}")));
+        }
+    }
+    Ok(())
+}
