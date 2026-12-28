@@ -1,0 +1,12 @@
+[package]
+name = "inkcap-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+inkcap-core.workspace = true
+tiny-skia.workspace = true
+fontdue.workspace = true
+image.workspace = true
+thiserror.workspace = true
