@@ -24,17 +24,16 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (base + full)
+        run: |
+          cargo test --workspace
+          cargo test -p inkcap-clipboard -p inkcap-core -p inkcap-platform -p inkcap-ui-web -p inkcap-app --features inkcap-app/clipboard
 
-      - name: Build arm64 & universal DMGs
+      - name: Build arm64 & universal DMGs (base + full)
         run: |
           chmod +x scripts/package-macos.sh
-          cargo build --workspace --release --target aarch64-apple-darwin
-          mkdir -p target/release
-          cp target/aarch64-apple-darwin/release/inkcap target/aarch64-apple-darwin/release/inkcap-rec target/release/
-          ./scripts/package-macos.sh --skip-build --keep-dist
-          ./scripts/package-macos.sh --universal --keep-dist
+          ./scripts/package-macos.sh --variant all --keep-dist
+          ./scripts/package-macos.sh --variant all --universal --keep-dist
           (cd dist && shasum -a 256 *.dmg > SHA256SUMS.txt)
           ls -lh dist/
 
@@ -48,6 +47,8 @@ jobs:
           body: |
             ## Inkcap macOS 安装说明
 
+            - **基础版（Base）**：`Inkcap-*-arm64.dmg` / `Inkcap-*-universal.dmg`（不含剪贴板模块，极致轻量）
+            - **全量版（Full）**：`Inkcap-*-full-arm64.dmg` / `Inkcap-*-full-universal.dmg`（含剪贴板历史 / Snippets / Quicklinks）
             - **Apple Silicon (M1/M2/M3/M4)**：推荐下载 `*-arm64.dmg`（体积更小）
             - **Intel / 通用**：下载 `*-universal.dmg`
 
