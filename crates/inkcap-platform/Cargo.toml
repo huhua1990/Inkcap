@@ -2,7 +2,7 @@
 name = "inkcap-platform"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 inkcap-core.workspace = true
