@@ -1,3 +1,5 @@
+#[cfg(feature = "clipboard")]
+mod clipboard_ctrl;
 mod editor_window;
 mod hotkeys;
 mod overlay_session;
@@ -25,6 +27,10 @@ use inkcap_render::{
     encode_image_with_options, render_pin_text_card, OverlayPurpose, RecordOverlayOptions,
     TextRenderer, ThumbnailHit,
 };
+#[cfg(feature = "clipboard")]
+use inkcap_platform::{FrontmostApp, PasteboardSnapshot};
+#[cfg(feature = "clipboard")]
+use inkcap_ui_web::{ClipboardPanelIpc};
 use inkcap_ui_web::{
     AiPopoverHandle, AiPopoverInit, AiPopoverIpc, AiPresetLite, SettingsIpc, SettingsWindowHandle,
 };
@@ -36,6 +42,8 @@ use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
+#[cfg(feature = "clipboard")]
+use crate::clipboard_ctrl::{ClipboardController, ClipboardIpcFollowup};
 use crate::editor_window::{EditorAction, ShottrEditorSession};
 use crate::hotkeys::{HotkeyAction, HotkeyController};
 use crate::overlay_session::OverlaySession;
@@ -43,6 +51,8 @@ use crate::pin_manager::{
     PinManager, PIN_CTX_AI, PIN_CTX_CLOSE, PIN_CTX_COPY, PIN_CTX_OCR, PIN_CTX_RESET, PIN_CTX_SAVE,
 };
 use crate::thumbnail_window::ThumbnailSession;
+#[cfg(feature = "clipboard")]
+use crate::tray::{MENU_CLIPBOARD_HISTORY, MENU_CLIPBOARD_PAUSE};
 use crate::tray::{
     TrayController, MENU_ACTIVE_WINDOW, MENU_CAPTURE, MENU_CLEAR_HISTORY, MENU_DELAY_3S,
     MENU_DELAY_5S, MENU_FULLSCREEN, MENU_HIST_COPY_PREFIX, MENU_HIST_PIN_PREFIX,
@@ -61,12 +71,28 @@ enum AppEvent {
     AiStream(AiStreamEvent),
     AiIpc(AiPopoverIpc),
     SettingsIpc(SettingsIpc),
+    #[cfg(feature = "clipboard")]
+    ToggleClipboardPanel,
+    #[cfg(feature = "clipboard")]
+    ClipboardCaptured {
+        snapshot: PasteboardSnapshot,
+        app: Option<FrontmostApp>,
+    },
+    #[cfg(feature = "clipboard")]
+    ClipboardIpc(ClipboardPanelIpc),
+    #[cfg(feature = "clipboard")]
+    ExpandSnippet {
+        snippet_id: String,
+        keyword_char_len: usize,
+    },
 }
 
 struct AiContextState {
     image_bytes: Vec<u8>,
     mime_type: &'static str,
     cancel: Option<CancellationToken>,
+    #[cfg(feature = "clipboard")]
+    text_context: Option<String>,
 }
 
 fn main() {
@@ -100,9 +126,26 @@ fn main() {
         }
     }
     let mut history = MemoryHistory::new(config.general.memory_history_limit);
-    let tray = TrayController::new(&history, &config.hotkeys, config.general.launch_at_login)
-        .expect("tray controller");
-    let mut hotkeys = HotkeyController::new(&config.hotkeys).expect("global hotkey manager");
+    let tray = TrayController::new(
+        &history,
+        &config.hotkeys,
+        config.general.launch_at_login,
+        #[cfg(feature = "clipboard")]
+        config.clipboard.enabled,
+        #[cfg(feature = "clipboard")]
+        &config.clipboard.hotkey,
+    )
+    .expect("tray controller");
+    let mut hotkeys = HotkeyController::new(
+        &config.hotkeys,
+        #[cfg(feature = "clipboard")]
+        &config.clipboard,
+    )
+    .expect("global hotkey manager");
+    #[cfg(feature = "clipboard")]
+    let mut clipboard_ctrl = ClipboardController::default();
+    #[cfg(feature = "clipboard")]
+    clipboard_ctrl.apply_config(&config.clipboard, &proxy);
 
     let mut overlay: Option<OverlaySession> = None;
     let mut overlay_ocr_only = false;
@@ -132,7 +175,14 @@ fn main() {
             }
         }
 
+        #[cfg(feature = "clipboard")]
+        clipboard_ctrl.tick_housekeeping(&config.clipboard);
+
         let mut next_wait = thumbnail.as_ref().and_then(|t| t.expires_at);
+        #[cfg(feature = "clipboard")]
+        if let Some(cb_wake) = clipboard_ctrl.next_wake_deadline(&config.clipboard) {
+            next_wait = Some(next_wait.map_or(cb_wake, |w| w.min(cb_wake)));
+        }
         if rec_child.is_some() {
             let poll_at = Instant::now() + Duration::from_secs(1);
             next_wait = Some(next_wait.map_or(poll_at, |w| w.min(poll_at)));
@@ -183,6 +233,10 @@ fn main() {
                         HotkeyAction::Record => {
                             let _ = proxy.send_event(AppEvent::ToggleRecord);
                         }
+                        #[cfg(feature = "clipboard")]
+                        HotkeyAction::ClipboardHistory => {
+                            let _ = proxy.send_event(AppEvent::ToggleClipboardPanel);
+                        }
                     }
                 }
             }
@@ -221,6 +275,21 @@ fn main() {
                 MENU_PIN_CLIPBOARD => {
                     pin_from_clipboard(&platform, &text_renderer, elwt, &mut pins);
                 }
+                #[cfg(feature = "clipboard")]
+                MENU_CLIPBOARD_HISTORY => {
+                    let _ = proxy.send_event(AppEvent::ToggleClipboardPanel);
+                }
+                #[cfg(feature = "clipboard")]
+                MENU_CLIPBOARD_PAUSE => {
+                    let paused = clipboard_ctrl.toggle_paused();
+                    tray.set_clipboard_state(
+                        &history,
+                        &config.hotkeys,
+                        config.clipboard.enabled,
+                        paused,
+                        &config.clipboard.hotkey,
+                    );
+                }
                 MENU_DELAY_3S | MENU_DELAY_5S => {
                     let secs = if id == MENU_DELAY_3S { 3 } else { 5 };
                     let p = proxy.clone();
@@ -242,15 +311,26 @@ fn main() {
                         sw.focus();
                     } else {
                         let p = proxy.clone();
-                        match SettingsWindowHandle::open(elwt, &config, &hotkeys.conflicts, move |ipc| {
-                            let _ = p.send_event(AppEvent::SettingsIpc(ipc));
-                        }) {
+                        #[cfg(feature = "clipboard")]
+                        let cb_meta = clipboard_ctrl.settings_meta();
+                        match SettingsWindowHandle::open(
+                            elwt,
+                            &config,
+                            &hotkeys.conflicts,
+                            #[cfg(feature = "clipboard")]
+                            Some(&cb_meta),
+                            move |ipc| {
+                                let _ = p.send_event(AppEvent::SettingsIpc(ipc));
+                            },
+                        ) {
                             Ok(h) => settings_win = Some(h),
                             Err(e) => error!("open settings failed: {e}"),
                         }
                     }
                 }
                 MENU_QUIT => {
+                    #[cfg(feature = "clipboard")]
+                    clipboard_ctrl.shutdown();
                     overlay = None;
                     thumbnail = None;
                     editor = None;
@@ -509,11 +589,25 @@ fn main() {
                     let _ = platform.write_text(&text);
                 }
                 AiPopoverIpc::SelectPreset { preset_id } => {
+                    #[cfg(feature = "clipboard")]
+                    if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.clone()) {
+                        let (sys, usr) = clipboard_text_preset_prompt(&preset_id, &ctx_text);
+                        spawn_ai_request(&config, &platform, &rt, &proxy, &ai_popover, &mut ai_state, sys, usr);
+                        return;
+                    }
                     if let Some(preset) = config.ai.presets.iter().find(|p| p.id == preset_id).cloned() {
                         spawn_ai_request(&config, &platform, &rt, &proxy, &ai_popover, &mut ai_state, preset.system_prompt, preset.user_prompt);
                     }
                 }
                 AiPopoverIpc::AskFollowup { prompt } => {
+                    #[cfg(feature = "clipboard")]
+                    let final_prompt = if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.as_ref()) {
+                        format!("以下是剪贴板原文：\n```\n{ctx_text}\n```\n\n用户要求：{prompt}")
+                    } else {
+                        prompt
+                    };
+                    #[cfg(not(feature = "clipboard"))]
+                    let final_prompt = prompt;
                     spawn_ai_request(
                         &config,
                         &platform,
@@ -521,8 +615,8 @@ fn main() {
                         &proxy,
                         &ai_popover,
                         &mut ai_state,
-                        "你是资深桌面效率助手，简洁准确地回答用户围绕截图的追问。".to_string(),
-                        prompt,
+                        "你是资深桌面效率助手，简洁准确地回答用户的问题。".to_string(),
+                        final_prompt,
                     );
                 }
             },
@@ -530,9 +624,24 @@ fn main() {
                 SettingsIpc::SaveConfig { config: new_cfg } => {
                     let login_changed = new_cfg.general.launch_at_login != config.general.launch_at_login;
                     history.set_limit(new_cfg.general.memory_history_limit);
-                    hotkeys.apply_config(&new_cfg.hotkeys);
+                    hotkeys.apply_config(
+                        &new_cfg.hotkeys,
+                        #[cfg(feature = "clipboard")]
+                        &new_cfg.clipboard,
+                    );
                     config = new_cfg;
                     let _ = config.save();
+                    #[cfg(feature = "clipboard")]
+                    {
+                        clipboard_ctrl.apply_config(&config.clipboard, &proxy);
+                        tray.set_clipboard_state(
+                            &history,
+                            &config.hotkeys,
+                            config.clipboard.enabled,
+                            clipboard_ctrl.is_paused(),
+                            &config.clipboard.hotkey,
+                        );
+                    }
                     if login_changed {
                         if let Err(e) = sync_launch_at_login(config.general.launch_at_login) {
                             warn!("sync launch_at_login failed: {e}");
@@ -541,6 +650,27 @@ fn main() {
                     tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
                     if let Some(sw) = &settings_win {
                         sw.load_settings(&config, &hotkeys.conflicts);
+                        #[cfg(feature = "clipboard")]
+                        sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
+                    }
+                }
+                #[cfg(feature = "clipboard")]
+                SettingsIpc::OpenAccessibilitySettings => {
+                    inkcap_platform::open_accessibility_settings();
+                }
+                #[cfg(feature = "clipboard")]
+                SettingsIpc::RefreshAccessibilityStatus => {
+                    clipboard_ctrl.apply_config(&config.clipboard, &proxy);
+                    if let Some(sw) = &settings_win {
+                        sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
+                    }
+                    clipboard_ctrl.push_panel_state();
+                }
+                #[cfg(feature = "clipboard")]
+                SettingsIpc::ClearClipboardHistory { keep_pinned } => {
+                    clipboard_ctrl.clear_history(keep_pinned);
+                    if let Some(sw) = &settings_win {
+                        sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
                     }
                 }
                 SettingsIpc::SaveAiConfig { config: new_cfg, provider_id, api_key } => {
@@ -570,7 +700,110 @@ fn main() {
                     }
                 }
             },
+            #[cfg(feature = "clipboard")]
+            Event::UserEvent(AppEvent::ToggleClipboardPanel) => {
+                clipboard_ctrl.toggle_panel(elwt, &proxy, &config.clipboard);
+            }
+            #[cfg(feature = "clipboard")]
+            Event::UserEvent(AppEvent::ClipboardCaptured { snapshot, app }) => {
+                clipboard_ctrl.on_captured(snapshot, app, &config.clipboard);
+            }
+            #[cfg(feature = "clipboard")]
+            Event::UserEvent(AppEvent::ExpandSnippet {
+                snippet_id,
+                keyword_char_len,
+            }) => {
+                clipboard_ctrl.expand_snippet_by_id(&snippet_id, keyword_char_len, false);
+            }
+            #[cfg(feature = "clipboard")]
+            Event::UserEvent(AppEvent::ClipboardIpc(ipc)) => {
+                match clipboard_ctrl.handle_ipc(ipc, &config.clipboard) {
+                    ClipboardIpcFollowup::None => {}
+                    ClipboardIpcFollowup::RefreshTray => {
+                        tray.set_clipboard_state(
+                            &history,
+                            &config.hotkeys,
+                            config.clipboard.enabled,
+                            clipboard_ctrl.is_paused(),
+                            &config.clipboard.hotkey,
+                        );
+                    }
+                    ClipboardIpcFollowup::SendToAi(id) => {
+                        if clipboard_ctrl.entry_kind_is_image(&id) {
+                            if let Some((rgba, w, h)) = clipboard_ctrl.read_image_rgba(&id) {
+                                let preset_id = config
+                                    .ai
+                                    .presets
+                                    .first()
+                                    .map(|p| p.id.clone())
+                                    .unwrap_or_else(|| "error".to_string());
+                                open_ai_for_image(
+                                    &config,
+                                    &platform,
+                                    &rt,
+                                    &proxy,
+                                    elwt,
+                                    &mut ai_popover,
+                                    &mut ai_state,
+                                    &rgba,
+                                    w,
+                                    h,
+                                    &preset_id,
+                                );
+                            }
+                        } else if let Some(text) = clipboard_ctrl.read_entry_text(&id) {
+                            open_ai_for_text(
+                                &config,
+                                &platform,
+                                &rt,
+                                &proxy,
+                                elwt,
+                                &mut ai_popover,
+                                &mut ai_state,
+                                text,
+                                "polish",
+                            );
+                        }
+                    }
+                    ClipboardIpcFollowup::RunOcr(id) => {
+                        if let Some((rgba, w, h)) = clipboard_ctrl.read_image_rgba(&id) {
+                            match platform.recognize_text_with_options(
+                                &rgba,
+                                w,
+                                h,
+                                &config.general.ocr_language,
+                                config.general.ocr_remove_line_breaks,
+                            ) {
+                                Ok(text) => {
+                                    let _ = platform.write_text(&text);
+                                    info!("Clipboard OCR copied {} chars", text.chars().count());
+                                }
+                                Err(e) => error!("Clipboard OCR failed: {e}"),
+                            }
+                        }
+                    }
+                    ClipboardIpcFollowup::PinToScreen(id) => {
+                        if clipboard_ctrl.entry_kind_is_image(&id) {
+                            if let Some((rgba, w, h)) = clipboard_ctrl.read_image_rgba(&id) {
+                                let lw = (w as f64 * 0.5).clamp(120.0, 720.0);
+                                let lh = (h as f64 * 0.5).clamp(80.0, 540.0);
+                                let _ = pins.add_pin(elwt, rgba, w, h, lw, lh, false, None);
+                            }
+                        } else if let Some(text) = clipboard_ctrl.read_entry_text(&id) {
+                            let (rgba, w, h) = render_pin_text_card(&text, 480, &text_renderer);
+                            let _ = pins.add_pin(elwt, rgba, w, h, w as f64, h as f64, true, Some(text));
+                        }
+                    }
+                }
+            }
             Event::WindowEvent { window_id, event, .. } => {
+                #[cfg(feature = "clipboard")]
+                if clipboard_ctrl.panel_window_id() == Some(window_id) {
+                    if matches!(event, WindowEvent::Focused(false) | WindowEvent::CloseRequested) {
+                        clipboard_ctrl.hide_panel(&config.clipboard);
+                    }
+                    return;
+                }
                 if matches!(event, WindowEvent::CloseRequested) {
                     if editor.as_ref().map(|e| e.window_id()) == Some(window_id) {
                         editor = None;
@@ -1407,10 +1640,88 @@ fn open_ai_for_image<T: 'static>(
                 image_bytes: prepared.bytes,
                 mime_type: prepared.mime_type,
                 cancel: None,
+                #[cfg(feature = "clipboard")]
+                text_context: None,
             });
             if let Some(preset) = config.ai.presets.iter().find(|pr| pr.id == preset_id) {
                 spawn_ai_request(config, platform, rt, proxy, ai_popover, ai_state, preset.system_prompt.clone(), preset.user_prompt.clone());
             }
+        }
+        Err(e) => error!("AI popover failed: {e}"),
+    }
+}
+
+#[cfg(feature = "clipboard")]
+fn clipboard_text_preset_prompt(preset_id: &str, text: &str) -> (String, String) {
+    let (sys, instruction) = match preset_id {
+        "translate" => (
+            "你是一个准确克制的翻译助手。保留技术术语和原有排版。",
+            "请将以下文本翻译成自然流畅的中文；若已是中文则翻译成简洁地道的英文：",
+        ),
+        "summarize" => (
+            "你是精炼的信息总结助手，使用简洁的项目符号输出核心要点。",
+            "请总结以下内容的核心要点：",
+        ),
+        "structure" => (
+            "你是结构化整理助手，仅输出清晰的 Markdown 列表、表格或代码块。",
+            "请把以下内容整理为结构化 Markdown：",
+        ),
+        "explain" => (
+            "你是资深研发工程师，先指出核心逻辑或根因，再给出简洁建议。",
+            "请解释以下代码、命令或报错信息：",
+        ),
+        _ => (
+            "你是克制高效的文字润色助手，直接输出润色后的结果。",
+            "请润色以下文本，使其更清晰自然、无冗余：",
+        ),
+    };
+    (sys.to_string(), format!("{instruction}\n\n```\n{text}\n```"))
+}
+
+#[cfg(feature = "clipboard")]
+#[allow(clippy::too_many_arguments)]
+fn open_ai_for_text<T: 'static>(
+    config: &AppConfig,
+    platform: &DefaultPlatform,
+    rt: &Runtime,
+    proxy: &EventLoopProxy<AppEvent>,
+    elwt: &tao::event_loop::EventLoopWindowTarget<T>,
+    ai_popover: &mut Option<AiPopoverHandle>,
+    ai_state: &mut Option<AiContextState>,
+    text: String,
+    preset_id: &str,
+) {
+    let Some(provider_cfg) = config.active_provider() else { return; };
+    let presets = vec![
+        AiPresetLite { id: "polish".into(), title: "润色精简".into() },
+        AiPresetLite { id: "translate".into(), title: "中英互译".into() },
+        AiPresetLite { id: "summarize".into(), title: "总结要点".into() },
+        AiPresetLite { id: "structure".into(), title: "结构化整理".into() },
+        AiPresetLite { id: "explain".into(), title: "解释代码/报错".into() },
+    ];
+    let init = AiPopoverInit {
+        is_local: provider_cfg.is_local,
+        provider_label: provider_cfg.label.clone(),
+        model: provider_cfg.model.clone(),
+        active_preset: preset_id.to_string(),
+        presets,
+    };
+
+    ensure_edit_menu(true);
+    let p = proxy.clone();
+    match AiPopoverHandle::open(elwt, &init, move |ipc| {
+        let _ = p.send_event(AppEvent::AiIpc(ipc));
+    }) {
+        Ok(handle) => {
+            *ai_popover = Some(handle);
+            let (sys, usr) = clipboard_text_preset_prompt(preset_id, &text);
+            *ai_state = Some(AiContextState {
+                image_bytes: Vec::new(),
+                mime_type: "text/plain",
+                cancel: None,
+                text_context: Some(text),
+            });
+            spawn_ai_request(config, platform, rt, proxy, ai_popover, ai_state, sys, usr);
         }
         Err(e) => error!("AI popover failed: {e}"),
     }

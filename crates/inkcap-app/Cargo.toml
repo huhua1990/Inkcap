@@ -8,8 +8,22 @@ license-file.workspace = true
 name = "inkcap"
 path = "src/main.rs"
 
+[features]
+default = []
+clipboard = [
+    "dep:inkcap-clipboard",
+    "dep:chrono",
+    "dep:serde_json",
+    "inkcap-core/clipboard",
+    "inkcap-platform/clipboard",
+    "inkcap-ui-web/clipboard",
+]
+
 [dependencies]
 inkcap-core.workspace = true
+inkcap-clipboard = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 inkcap-platform.workspace = true
 inkcap-render.workspace = true
 inkcap-ai.workspace = true

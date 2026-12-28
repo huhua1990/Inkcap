@@ -22,11 +22,21 @@ pub const MENU_SETTINGS: &str = "settings";
 pub const MENU_QUIT: &str = "quit";
 pub const MENU_HIST_COPY_PREFIX: &str = "hist_copy:";
 pub const MENU_HIST_PIN_PREFIX: &str = "hist_pin:";
+#[cfg(feature = "clipboard")]
+pub const MENU_CLIPBOARD_HISTORY: &str = "clipboard_history";
+#[cfg(feature = "clipboard")]
+pub const MENU_CLIPBOARD_PAUSE: &str = "clipboard_pause";
 
 pub struct TrayController {
     tray: TrayIcon,
     recording: Cell<bool>,
     launch_at_login: Cell<bool>,
+    #[cfg(feature = "clipboard")]
+    clipboard_enabled: Cell<bool>,
+    #[cfg(feature = "clipboard")]
+    clipboard_paused: Cell<bool>,
+    #[cfg(feature = "clipboard")]
+    clipboard_hotkey: std::cell::RefCell<String>,
 }
 
 impl TrayController {
@@ -34,9 +44,22 @@ impl TrayController {
         history: &MemoryHistory,
         hotkeys: &HotkeyConfig,
         launch_at_login: bool,
+        #[cfg(feature = "clipboard")] clipboard_enabled: bool,
+        #[cfg(feature = "clipboard")] clipboard_hotkey: &str,
     ) -> Result<Self, String> {
         let icon = build_tray_icon()?;
-        let menu = build_tray_menu(history, hotkeys, false, launch_at_login);
+        let menu = build_tray_menu(
+            history,
+            hotkeys,
+            false,
+            launch_at_login,
+            #[cfg(feature = "clipboard")]
+            clipboard_enabled,
+            #[cfg(feature = "clipboard")]
+            false,
+            #[cfg(feature = "clipboard")]
+            clipboard_hotkey,
+        );
         let tray = TrayIconBuilder::new()
             .with_tooltip("Inkcap")
             .with_icon_templated(icon)
@@ -47,12 +70,44 @@ impl TrayController {
             tray,
             recording: Cell::new(false),
             launch_at_login: Cell::new(launch_at_login),
+            #[cfg(feature = "clipboard")]
+            clipboard_enabled: Cell::new(clipboard_enabled),
+            #[cfg(feature = "clipboard")]
+            clipboard_paused: Cell::new(false),
+            #[cfg(feature = "clipboard")]
+            clipboard_hotkey: std::cell::RefCell::new(clipboard_hotkey.to_string()),
         })
     }
 
     pub fn refresh_menu(&self, history: &MemoryHistory, hotkeys: &HotkeyConfig) {
-        let menu = build_tray_menu(history, hotkeys, self.recording.get(), self.launch_at_login.get());
+        let menu = build_tray_menu(
+            history,
+            hotkeys,
+            self.recording.get(),
+            self.launch_at_login.get(),
+            #[cfg(feature = "clipboard")]
+            self.clipboard_enabled.get(),
+            #[cfg(feature = "clipboard")]
+            self.clipboard_paused.get(),
+            #[cfg(feature = "clipboard")]
+            &self.clipboard_hotkey.borrow(),
+        );
         self.tray.set_menu(Some(Box::new(menu)));
+    }
+
+    #[cfg(feature = "clipboard")]
+    pub fn set_clipboard_state(
+        &self,
+        history: &MemoryHistory,
+        hotkeys: &HotkeyConfig,
+        enabled: bool,
+        paused: bool,
+        hotkey: &str,
+    ) {
+        self.clipboard_enabled.set(enabled);
+        self.clipboard_paused.set(paused);
+        *self.clipboard_hotkey.borrow_mut() = hotkey.to_string();
+        self.refresh_menu(history, hotkeys);
     }
 
     pub fn set_recording(&self, history: &MemoryHistory, hotkeys: &HotkeyConfig, is_recording: bool) {
@@ -86,6 +141,9 @@ fn build_tray_menu(
     hotkeys: &HotkeyConfig,
     is_recording: bool,
     launch_at_login: bool,
+    #[cfg(feature = "clipboard")] clipboard_enabled: bool,
+    #[cfg(feature = "clipboard")] clipboard_paused: bool,
+    #[cfg(feature = "clipboard")] clipboard_hotkey: &str,
 ) -> Menu {
     let fg = if is_system_dark_mode() {
         [235, 237, 242, 255]
@@ -137,6 +195,23 @@ fn build_tray_menu(
         make_menu_icon(IconKind::Pin, fg),
         parse_accelerator(&hotkeys.pin_clipboard),
     ));
+    #[cfg(feature = "clipboard")]
+    if clipboard_enabled {
+        let _ = menu.append(&IconMenuItem::with_id(
+            MENU_CLIPBOARD_HISTORY,
+            "剪贴板历史",
+            true,
+            make_menu_icon(IconKind::Clipboard, fg),
+            parse_accelerator(clipboard_hotkey),
+        ));
+        let _ = menu.append(&CheckMenuItem::with_id(
+            MENU_CLIPBOARD_PAUSE,
+            "暂停剪贴板监听",
+            true,
+            clipboard_paused,
+            None,
+        ));
+    }
 
     let more_sub = Submenu::new("更多方式", true);
     let _ = more_sub.append(&MenuItem::with_id(

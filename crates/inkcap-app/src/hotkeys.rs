@@ -3,6 +3,8 @@ use std::str::FromStr;
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::GlobalHotKeyManager;
+#[cfg(feature = "clipboard")]
+use inkcap_core::ClipboardConfig;
 use inkcap_core::HotkeyConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +17,8 @@ pub enum HotkeyAction {
     DelayCapture,
     InstantOcr,
     Record,
+    #[cfg(feature = "clipboard")]
+    ClipboardHistory,
 }
 
 pub struct HotkeyController {
@@ -25,7 +29,10 @@ pub struct HotkeyController {
 }
 
 impl HotkeyController {
-    pub fn new(cfg: &HotkeyConfig) -> Result<Self, String> {
+    pub fn new(
+        cfg: &HotkeyConfig,
+        #[cfg(feature = "clipboard")] clipboard_cfg: &ClipboardConfig,
+    ) -> Result<Self, String> {
         let manager = GlobalHotKeyManager::new()
             .map_err(|e| format!("failed to init global hotkey manager: {e}"))?;
         let mut ctrl = Self {
@@ -34,11 +41,19 @@ impl HotkeyController {
             id_map: HashMap::new(),
             conflicts: HashMap::new(),
         };
-        ctrl.apply_config(cfg);
+        ctrl.apply_config(
+            cfg,
+            #[cfg(feature = "clipboard")]
+            clipboard_cfg,
+        );
         Ok(ctrl)
     }
 
-    pub fn apply_config(&mut self, cfg: &HotkeyConfig) {
+    pub fn apply_config(
+        &mut self,
+        cfg: &HotkeyConfig,
+        #[cfg(feature = "clipboard")] clipboard_cfg: &ClipboardConfig,
+    ) {
         if !self.registered.is_empty() {
             let _ = self.manager.unregister_all(&self.registered);
             self.registered.clear();
@@ -46,7 +61,8 @@ impl HotkeyController {
         }
         self.conflicts.clear();
 
-        let entries = [
+        #[cfg_attr(not(feature = "clipboard"), allow(unused_mut))]
+        let mut entries: Vec<(&str, &str, HotkeyAction)> = vec![
             ("fullscreen", &cfg.fullscreen, HotkeyAction::Fullscreen),
             ("capture", &cfg.capture, HotkeyAction::Capture),
             ("repeat_area", &cfg.repeat_area, HotkeyAction::RepeatArea),
@@ -56,6 +72,15 @@ impl HotkeyController {
             ("instant_ocr", &cfg.instant_ocr, HotkeyAction::InstantOcr),
             ("record", &cfg.record, HotkeyAction::Record),
         ];
+
+        #[cfg(feature = "clipboard")]
+        if clipboard_cfg.enabled {
+            entries.push((
+                "clipboard_history",
+                &clipboard_cfg.hotkey,
+                HotkeyAction::ClipboardHistory,
+            ));
+        }
 
         for (key_name, spec, action) in entries {
             let spec_trim = spec.trim();
