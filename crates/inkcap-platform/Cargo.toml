@@ -1,0 +1,15 @@
+[package]
+name = "inkcap-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+inkcap-core.workspace = true
+thiserror.workspace = true
+xcap.workspace = true
+arboard.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+cc.workspace = true
