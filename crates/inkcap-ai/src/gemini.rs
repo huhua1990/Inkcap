@@ -52,6 +52,29 @@ pub fn parse_gemini_sse_data(data: &str) -> Option<AiStreamEvent> {
     })
 }
 
+pub fn build_gemini_payload(req: &AiRequest) -> Value {
+    let parts = if req.image_bytes.is_empty() {
+        json!([
+            { "text": req.user_prompt }
+        ])
+    } else {
+        let b64 = STANDARD.encode(&req.image_bytes);
+        json!([
+            { "text": req.user_prompt },
+            { "inline_data": { "mime_type": req.mime_type, "data": b64 } }
+        ])
+    };
+    let mut body = json!({
+        "contents": [{ "parts": parts }]
+    });
+    if !req.system_prompt.trim().is_empty() {
+        body["system_instruction"] = json!({
+            "parts": [{ "text": req.system_prompt }]
+        });
+    }
+    body
+}
+
 impl AiProvider for GeminiProvider {
     fn stream_vision<'a>(
         &'a self,
@@ -63,20 +86,7 @@ impl AiProvider for GeminiProvider {
                 "{}/models/{}:streamGenerateContent?alt=sse&key={}",
                 self.base_url, self.model, self.api_key
             );
-            let b64 = STANDARD.encode(&req.image_bytes);
-            let mut body = json!({
-                "contents": [{
-                    "parts": [
-                        { "text": req.user_prompt },
-                        { "inline_data": { "mime_type": req.mime_type, "data": b64 } }
-                    ]
-                }]
-            });
-            if !req.system_prompt.trim().is_empty() {
-                body["system_instruction"] = json!({
-                    "parts": [{ "text": req.system_prompt }]
-                });
-            }
+            let body = build_gemini_payload(&req);
 
             let resp = self
                 .client

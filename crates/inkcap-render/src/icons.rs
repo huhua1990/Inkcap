@@ -38,6 +38,7 @@ pub enum IconKind {
     MonitorScreen,
     AreaDash,
     Gear,
+    Clipboard,
 }
 
 impl From<ToolKind> for IconKind {
@@ -597,6 +598,20 @@ pub fn draw_icon(
                 teeth.line_to(cx + c * 6.0 * u, cy + s * 6.0 * u);
             }
             stroke_path(&mut pixmap, teeth, &stroke);
+        }
+        IconKind::Clipboard => {
+            if let Some(body) = rounded_rect_path(cx - 4.8 * u, cy - 3.8 * u, 9.6 * u, 9.8 * u, 1.8 * u) {
+                pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
+            }
+            if let Some(clip) = rounded_rect_path(cx - 2.3 * u, cy - 5.6 * u, 4.6 * u, 2.8 * u, 1.0 * u) {
+                pixmap.stroke_path(&clip, &paint, &stroke, Transform::identity(), None);
+            }
+            let mut lines = PathBuilder::new();
+            lines.move_to(cx - 2.4 * u, cy + 0.2 * u);
+            lines.line_to(cx + 2.4 * u, cy + 0.2 * u);
+            lines.move_to(cx - 2.4 * u, cy + 2.9 * u);
+            lines.line_to(cx + 1.2 * u, cy + 2.9 * u);
+            stroke_path(&mut pixmap, lines, &stroke);
         }
     }
 }

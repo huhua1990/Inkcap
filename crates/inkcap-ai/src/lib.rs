@@ -46,4 +46,24 @@ mod tests {
         let done = anthropic::parse_anthropic_sse_data(r#"{"type":"message_stop"}"#);
         assert!(matches!(done, Some(AiStreamEvent::Done { .. })));
     }
+
+    #[test]
+    fn text_only_payloads_omit_image_blocks() {
+        let req = AiRequest {
+            image_bytes: Vec::new(),
+            mime_type: "text/plain",
+            system_prompt: "sys".into(),
+            user_prompt: "hello".into(),
+        };
+        let oa = openai_compat::build_openai_payload("gpt-4o-mini", &req);
+        assert_eq!(oa["messages"][1]["content"], "hello");
+
+        let ant = anthropic::build_anthropic_payload("claude-3-7-sonnet-latest", &req);
+        assert_eq!(ant["messages"][0]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(ant["messages"][0]["content"][0]["text"], "hello");
+
+        let gem = gemini::build_gemini_payload(&req);
+        assert_eq!(gem["contents"][0]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(gem["contents"][0]["parts"][0]["text"], "hello");
+    }
 }

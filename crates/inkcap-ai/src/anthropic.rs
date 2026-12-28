@@ -65,6 +65,40 @@ pub fn parse_anthropic_sse_data(data: &str) -> Option<AiStreamEvent> {
     }
 }
 
+pub fn build_anthropic_payload(model: &str, req: &AiRequest) -> Value {
+    let content = if req.image_bytes.is_empty() {
+        json!([
+            { "type": "text", "text": req.user_prompt }
+        ])
+    } else {
+        let b64 = STANDARD.encode(&req.image_bytes);
+        json!([
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": req.mime_type,
+                    "data": b64,
+                }
+            },
+            { "type": "text", "text": req.user_prompt }
+        ])
+    };
+    let mut body = json!({
+        "model": model,
+        "max_tokens": 2048,
+        "stream": true,
+        "messages": [{
+            "role": "user",
+            "content": content
+        }]
+    });
+    if !req.system_prompt.trim().is_empty() {
+        body["system"] = json!(req.system_prompt);
+    }
+    body
+}
+
 impl AiProvider for AnthropicProvider {
     fn stream_vision<'a>(
         &'a self,
@@ -73,30 +107,7 @@ impl AiProvider for AnthropicProvider {
     ) -> Pin<Box<dyn Future<Output = Result<AiEventStream, AiError>> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = format!("{}/v1/messages", self.base_url);
-            let b64 = STANDARD.encode(&req.image_bytes);
-
-            let mut body = json!({
-                "model": self.model,
-                "max_tokens": 2048,
-                "stream": true,
-                "messages": [{
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": req.mime_type,
-                                "data": b64,
-                            }
-                        },
-                        { "type": "text", "text": req.user_prompt }
-                    ]
-                }]
-            });
-            if !req.system_prompt.trim().is_empty() {
-                body["system"] = json!(req.system_prompt);
-            }
+            let body = build_anthropic_payload(&self.model, &req);
 
             let resp = self
                 .client

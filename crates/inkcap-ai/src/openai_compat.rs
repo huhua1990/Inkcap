@@ -60,6 +60,34 @@ pub fn parse_openai_sse_data(data: &str) -> Option<AiStreamEvent> {
     })
 }
 
+pub fn build_openai_payload(model: &str, req: &AiRequest) -> Value {
+    let mut messages = Vec::new();
+    if !req.system_prompt.trim().is_empty() {
+        messages.push(json!({ "role": "system", "content": req.system_prompt }));
+    }
+    if req.image_bytes.is_empty() {
+        messages.push(json!({
+            "role": "user",
+            "content": req.user_prompt,
+        }));
+    } else {
+        let b64 = STANDARD.encode(&req.image_bytes);
+        let data_url = format!("data:{};base64,{b64}", req.mime_type);
+        messages.push(json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": req.user_prompt },
+                { "type": "image_url", "image_url": { "url": data_url } }
+            ]
+        }));
+    }
+    json!({
+        "model": model,
+        "stream": true,
+        "messages": messages,
+    })
+}
+
 impl AiProvider for OpenAiCompatProvider {
     fn stream_vision<'a>(
         &'a self,
@@ -68,26 +96,7 @@ impl AiProvider for OpenAiCompatProvider {
     ) -> Pin<Box<dyn Future<Output = Result<AiEventStream, AiError>> + Send + 'a>> {
         Box::pin(async move {
             let endpoint = format!("{}/chat/completions", self.base_url);
-            let b64 = STANDARD.encode(&req.image_bytes);
-            let data_url = format!("data:{};base64,{b64}", req.mime_type);
-
-            let mut messages = Vec::new();
-            if !req.system_prompt.trim().is_empty() {
-                messages.push(json!({ "role": "system", "content": req.system_prompt }));
-            }
-            messages.push(json!({
-                "role": "user",
-                "content": [
-                    { "type": "text", "text": req.user_prompt },
-                    { "type": "image_url", "image_url": { "url": data_url } }
-                ]
-            }));
-
-            let payload = json!({
-                "model": self.model,
-                "stream": true,
-                "messages": messages,
-            });
+            let payload = build_openai_payload(&self.model, &req);
 
             let mut builder = self.client.post(&endpoint).json(&payload);
             if let Some(key) = &self.api_key {
