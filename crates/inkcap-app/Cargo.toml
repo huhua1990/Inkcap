@@ -39,4 +39,9 @@ futures-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 raw-window-handle.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

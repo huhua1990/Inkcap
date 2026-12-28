@@ -1,13 +1,15 @@
-//! V1.1 independent macOS hardware recording & GIF subprocess (`inkcap-rec`).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! V1.1/V1.3 independent native hardware recording & GIF subprocess (`inkcap-rec`).
 //!
 //! Runs completely outside the main `inkcap` tray process:
-//! - Captures via `ScreenCaptureKit` (excluding its own HUD/border/countdown windows)
-//! - Encodes via `AVAssetWriter` + `VideoToolbox` (HEVC default for compact size, H.264 optional)
-//! - Shows a click-through dashed red border, optional 3-2-1 countdown, and frosted mini capsule HUD
-//! - Opens a minimal native AppKit + AVFoundation start/end trim modal on stop
+//! - macOS: `ScreenCaptureKit` + `AVAssetWriter` (`VideoToolbox`) + AppKit trim modal
+//! - Windows: `Windows.Graphics.Capture` + `MediaFoundation` + WASAPI + pure Win32 trim modal
 //! - Exits immediately after export, copy, or discard so the OS reclaims 100% of memory.
 
-use std::ffi::CString;
+#[cfg(target_os = "windows")]
+mod windows_rec;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -16,7 +18,7 @@ use chrono::Local;
 use inkcap_core::{RecordingCodec, RecordingQuality};
 
 #[cfg(target_os = "macos")]
-use std::ffi::c_char;
+use std::ffi::{c_char, CString};
 
 #[derive(Debug, Clone, PartialEq)]
 struct CliOptions {
@@ -397,10 +399,16 @@ fn main() {
         std::process::exit(code);
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let code = windows_rec::run(&opts, &raw_mp4, &cache_dir, out_w, out_h, target_bitrate);
+        std::process::exit(code);
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = (raw_mp4, out_w, out_h, target_bitrate);
-        println!("inkcap-rec: non-macOS hardware recording is deferred past V1.1.");
+        println!("inkcap-rec: hardware recording is supported on macOS and Windows.");
     }
 }
 

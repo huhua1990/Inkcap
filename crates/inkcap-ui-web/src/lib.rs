@@ -160,6 +160,10 @@ impl AiPopoverHandle {
         self.window.id()
     }
 
+    pub fn native_window_ptr(&self) -> *mut std::ffi::c_void {
+        window_native_ptr(&self.window)
+    }
+
     pub fn send_init(&self, init: &AiPopoverInit) {
         if let Ok(json) = serde_json::to_string(init) {
             let script = format!("if (window.__inkcapInit) window.__inkcapInit({json});");
@@ -222,13 +226,14 @@ impl SettingsWindowHandle {
         #[cfg(not(feature = "clipboard"))]
         let cb_meta_json = "null".to_string();
 
+        let platform_name = if cfg!(target_os = "macos") { "macos" } else { "windows" };
         let init_script = match (
             serde_json::to_string(config),
             serde_json::to_string(hotkey_conflicts),
         ) {
             (Ok(cfg_json), Ok(c_json)) => {
                 format!(
-                    "window.__INKCAP_SETTINGS_INIT__ = {{\"config\": {cfg_json}, \"conflicts\": {c_json}, \"has_clipboard_feature\": {has_cb}, \"clipboard_meta\": {cb_meta_json}}};"
+                    "window.__INKCAP_SETTINGS_INIT__ = {{\"platform\": \"{platform_name}\", \"config\": {cfg_json}, \"conflicts\": {c_json}, \"has_clipboard_feature\": {has_cb}, \"clipboard_meta\": {cb_meta_json}}};"
                 )
             }
             _ => String::new(),
@@ -251,6 +256,10 @@ impl SettingsWindowHandle {
 
     pub fn window_id(&self) -> WindowId {
         self.window.id()
+    }
+
+    pub fn native_window_ptr(&self) -> *mut std::ffi::c_void {
+        window_native_ptr(&self.window)
     }
 
     pub fn focus(&self) {
@@ -324,8 +333,13 @@ impl ClipboardPanelHandle {
             .build(event_loop)
             .map_err(|e| UiWebError::Window(e.to_string()))?;
 
+        let platform_name = if cfg!(target_os = "macos") { "macos" } else { "windows" };
         let init_script = serde_json::to_string(state)
-            .map(|json| format!("window.__INKCAP_CLIPBOARD_INIT__ = {json};"))
+            .map(|json| {
+                format!(
+                    "window.__INKCAP_CLIPBOARD_PLATFORM__ = \"{platform_name}\"; window.__INKCAP_CLIPBOARD_INIT__ = {json};"
+                )
+            })
             .unwrap_or_default();
 
         let webview = WebViewBuilder::new()
@@ -353,8 +367,11 @@ impl ClipboardPanelHandle {
 
     #[cfg(target_os = "macos")]
     pub fn ns_window(&self) -> *mut std::ffi::c_void {
-        use tao::platform::macos::WindowExtMacOS;
-        self.window.ns_window()
+        window_native_ptr(&self.window)
+    }
+
+    pub fn native_window_ptr(&self) -> *mut std::ffi::c_void {
+        window_native_ptr(&self.window)
     }
 
     pub fn is_visible(&self) -> bool {
@@ -395,5 +412,23 @@ impl ClipboardPanelHandle {
             );
             let _ = self.webview.evaluate_script(&script);
         }
+    }
+}
+
+fn window_native_ptr(window: &Window) -> *mut std::ffi::c_void {
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::WindowExtMacOS;
+        return window.ns_window();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        return window.hwnd() as *mut std::ffi::c_void;
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = window;
+        std::ptr::null_mut()
     }
 }

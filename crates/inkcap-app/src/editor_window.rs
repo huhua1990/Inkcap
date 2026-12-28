@@ -18,6 +18,8 @@ use tao::window::{Window, WindowBuilder, WindowId};
 
 #[cfg(target_os = "macos")]
 use tao::platform::macos::WindowExtMacOS;
+#[cfg(target_os = "windows")]
+use tao::platform::windows::WindowExtWindows;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorAction {
@@ -29,6 +31,8 @@ pub enum EditorAction {
     PinAndClose,
     RunOcr,
     OpenAiPreset(String),
+    Minimize,
+    ToggleMaximize,
     Close,
 }
 
@@ -88,11 +92,17 @@ impl ShottrEditorSession {
             (avail_w / img_logical_w).min(avail_h / img_logical_h).min(1.0)
         };
 
-        let win = WindowBuilder::new()
+        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+        let mut builder = WindowBuilder::new()
             .with_title("Inkcap")
             .with_inner_size(LogicalSize::new(win_w, win_h))
             .with_min_inner_size(LogicalSize::new(860.0, 400.0))
-            .with_resizable(true)
+            .with_resizable(true);
+        #[cfg(target_os = "windows")]
+        {
+            builder = builder.with_decorations(false);
+        }
+        let win = builder
             .build(event_loop)
             .map_err(|e| format!("editor window failed: {e}"))?;
 
@@ -100,6 +110,11 @@ impl ShottrEditorSession {
         {
             configure_editor_window(win.ns_window());
             set_window_topmost(win.ns_window(), always_on_top);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            configure_editor_window(win.hwnd() as *mut std::ffi::c_void);
+            set_window_topmost(win.hwnd() as *mut std::ffi::c_void, always_on_top);
         }
 
         let win_rc = Rc::new(win);
@@ -474,6 +489,9 @@ impl ShottrEditorSession {
                 self.ai_menu_open = false;
                 EditorAction::OpenAiPreset(id)
             }
+            EditorHitTarget::WindowMinimize => EditorAction::Minimize,
+            EditorHitTarget::WindowMaximize => EditorAction::ToggleMaximize,
+            EditorHitTarget::WindowClose => EditorAction::Close,
         }
     }
 

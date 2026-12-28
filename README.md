@@ -2,19 +2,19 @@
 
 # Inkcap
 
-**轻如羽，快如电 — 原生 macOS 截图 · 批注 · 贴图 · OCR · 外接 AI · 硬编录屏工作台**
+**轻如羽，快如电 — 原生 macOS / Windows 截图 · 批注 · 贴图 · OCR · 外接 AI · 硬编录屏工作台**
 
 *Shottr-grade polish · Snipaste muscle memory · Zero Electron / FFmpeg / ONNX bloat*
 
 [![Release](https://img.shields.io/github/v/release/huhua1990/Inkcap?style=flat-square&color=007AFF&label=Download)](https://github.com/huhua1990/Inkcap/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-000000?style=flat-square&logo=apple)](https://github.com/huhua1990/Inkcap)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2010%2F11-0078D4?style=flat-square)](https://github.com/huhua1990/Inkcap)
 [![License](https://img.shields.io/badge/License-MITNC-7C3AED?style=flat-square)](LICENSE)
 [![Binary](https://img.shields.io/badge/inkcap-5.4%20MB-2ea44f?style=flat-square)](#性能实测)
 [![Recorder](https://img.shields.io/badge/inkcap--rec-512%20KB-2ea44f?style=flat-square)](#性能实测)
 [![Idle RSS](https://img.shields.io/badge/Idle%20RSS-%E2%89%A4%2020%20MB-brightgreen?style=flat-square)](#性能实测)
 
-**[⬇️ 下载最新 macOS 安装包 (.dmg)](https://github.com/huhua1990/Inkcap/releases/latest)**
+**[⬇️ 下载最新安装包（macOS .dmg / Windows .exe & .zip）](https://github.com/huhua1990/Inkcap/releases/latest)**
 
 </div>
 
@@ -75,22 +75,26 @@ cd Inkcap
 # 编译（同时产出 target/release/inkcap 与 target/release/inkcap-rec）
 cargo build --workspace --release
 
-# 打包为 macOS 应用（dist/Inkcap.app 与 dist/Inkcap-1.2.0-arm64.dmg）
+# macOS 打包（dist/Inkcap.app 与 dist/Inkcap-1.3.0-arm64.dmg）
 ./scripts/package-macos.sh
 # 如需 arm64 + x86_64 通用包：
 ./scripts/package-macos.sh --universal
+
+# Windows 打包（PowerShell，产出 base + full 的 .zip 与 NSIS -setup.exe）
+./scripts/package-windows.ps1 -Variant all
 ```
 
-> 首次打开未公证的 Ad-hoc 签名包若被拦截，可执行 `xattr -cr /Applications/Inkcap.app`；首次截图或录屏请在 **系统设置 → 隐私与安全性 → 屏幕录制** 中允许 `Inkcap`。
+> **macOS**：首次打开未公证的 Ad-hoc 签名包若被拦截，可执行 `xattr -cr /Applications/Inkcap.app`；首次截图或录屏请在 **系统设置 → 隐私与安全性 → 屏幕录制** 中允许 `Inkcap`。
+> **Windows 10/11**：支持 `PerMonitorV2` 多屏异构 DPI；设置页/AI/剪贴板面板使用系统 WebView2（Windows 11 已预装）。
 
 ### 常用快捷键
 
-| 动作 | 快捷键 | 动作 | 快捷键 |
-| :--- | :---: | :--- | :---: |
-| 全屏截图 | `⇧⌘1` | 剪贴板贴图 | `F3` |
-| 区域截图 | `⌥⌘A` | 偏好设置 | `⌘,` |
-| 屏幕录制 / 停止 | `⌥⌘R` | 编辑器取色 | `Tab` |
-| 快捷文字 OCR | `⌃⌥⌘O` | 撤销 / 保存 | `⌘Z` / `⌘S` |
+| 动作 | macOS | Windows | 动作 | macOS | Windows |
+| :--- | :---: | :---: | :--- | :---: | :---: |
+| 全屏截图 | `⇧⌘1` | `Ctrl+Shift+1` | 剪贴板贴图 | `F3` | `F3` |
+| 区域截图 | `⌥⌘A` | `Ctrl+Shift+A` | 剪贴板历史（Full） | `⇧⌘V` | `Ctrl+Shift+V` |
+| 屏幕录制 / 停止 | `⌥⌘R` | `Ctrl+Shift+R` | 编辑器取色 | `Tab` | `Tab` |
+| 快捷文字 OCR | `⌃⌥⌘O` | `Ctrl+Alt+O` | 撤销 / 保存 | `⌘Z` / `⌘S` | `Ctrl+Z` / `Ctrl+S` |
 
 ---
 
@@ -99,7 +103,7 @@ cargo build --workspace --release
 - [x] **V1.0 (macOS)** — 截图、Shottr 级编辑器、缩略卡、贴图、原生 Vision OCR、外接 AI
 - [x] **V1.1 (macOS)** — 512 KB 独立硬编录屏子进程 `inkcap-rec`（HEVC/H.264、VFR、AAC 混音、无损快剪 & GIF）
 - [x] **V1.2** — `.app` / `.dmg` 一键打包、真实 LaunchAgent 自启、GitHub Actions 自动发版
-- [ ] **V1.3** — Windows 原生支持（WGC + MediaFoundation + Windows.Media.Ocr）
+- [x] **V1.3** — Windows 原生支持（DXGI/GDI + WGC + MediaFoundation + WASAPI + Windows.Media.Ocr + Full 剪贴板 + ZIP/NSIS）
 
 > 详细设计：[产品需求文档（PRD）](docs/PRD.md) · [零 CDN 交互式原型](docs/prototype/index.html)
 

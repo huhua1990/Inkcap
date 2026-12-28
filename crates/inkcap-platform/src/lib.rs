@@ -86,42 +86,61 @@ pub fn ensure_edit_menu(activate_app: bool) {
 pub fn configure_overlay_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
     macos::configure_overlay_window(native_window_ptr);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::configure_overlay_window(native_window_ptr);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = native_window_ptr;
 }
 
 pub fn configure_pin_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
     macos::configure_pin_window(native_window_ptr);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::configure_pin_window(native_window_ptr);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = native_window_ptr;
 }
 
 pub fn set_window_alpha(native_window_ptr: *mut c_void, alpha: f64) {
     #[cfg(target_os = "macos")]
     macos::set_window_alpha(native_window_ptr, alpha);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::set_window_alpha(native_window_ptr, alpha);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = (native_window_ptr, alpha);
 }
 
 pub fn configure_editor_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
     macos::configure_editor_window(native_window_ptr);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::configure_editor_window(native_window_ptr);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = native_window_ptr;
 }
 
 pub fn configure_thumbnail_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
     macos::configure_thumbnail_window(native_window_ptr);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::configure_thumbnail_window(native_window_ptr);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let _ = native_window_ptr;
+}
+
+pub fn configure_standard_dark_titlebar(native_window_ptr: *mut c_void) {
+    #[cfg(target_os = "windows")]
+    windows::configure_standard_dark_titlebar(native_window_ptr);
+    #[cfg(not(target_os = "windows"))]
     let _ = native_window_ptr;
 }
 
 pub fn set_window_topmost(native_window_ptr: *mut c_void, topmost: bool) {
     #[cfg(target_os = "macos")]
     macos::set_window_topmost(native_window_ptr, topmost);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::set_window_topmost(native_window_ptr, topmost);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = (native_window_ptr, topmost);
 }
 
@@ -130,7 +149,11 @@ pub fn is_system_dark_mode() -> bool {
     {
         return macos::is_system_dark_mode();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::is_system_dark_mode();
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         false
     }
@@ -139,6 +162,8 @@ pub fn is_system_dark_mode() -> bool {
 pub fn open_keyboard_shortcuts_settings() {
     #[cfg(target_os = "macos")]
     macos::open_keyboard_shortcuts_settings();
+    #[cfg(target_os = "windows")]
+    windows::open_keyboard_shortcuts_settings();
 }
 
 pub fn pick_folder_dialog() -> Option<String> {
@@ -146,10 +171,38 @@ pub fn pick_folder_dialog() -> Option<String> {
     {
         return macos::pick_folder_dialog();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::pick_folder_dialog();
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         None
     }
+}
+
+pub fn acquire_single_instance() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::acquire_single_instance();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
+pub fn signal_recorder_stop(pid: u32) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGUSR1);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::signal_recorder_stop(pid);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let _ = pid;
 }
 
 pub fn has_screen_capture_permission() -> bool {
@@ -213,7 +266,11 @@ pub fn sync_launch_at_login(enabled: bool) -> Result<(), PlatformError> {
     {
         return macos::sync_launch_at_login(enabled);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::sync_launch_at_login(enabled);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = enabled;
         Ok(())
@@ -258,7 +315,11 @@ pub fn pasteboard_change_count() -> i64 {
     {
         return macos::clipboard_ext::pasteboard_change_count();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::pasteboard_change_count();
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     0
 }
 
@@ -268,7 +329,11 @@ pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
     {
         return macos::clipboard_ext::read_pasteboard_snapshot(max_image_bytes);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::read_pasteboard_snapshot(max_image_bytes);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = max_image_bytes;
         PasteboardSnapshot::Empty
@@ -281,7 +346,11 @@ pub fn read_pasteboard_text_only() -> Option<String> {
     {
         return macos::clipboard_ext::read_pasteboard_text_only();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::read_pasteboard_text_only();
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     None
 }
 
@@ -291,7 +360,11 @@ pub fn write_pasteboard_text(text: &str) -> i64 {
     {
         return macos::clipboard_ext::write_pasteboard_text(text);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::write_pasteboard_text(text);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = text;
         0
@@ -304,7 +377,11 @@ pub fn write_pasteboard_png(png_bytes: &[u8]) -> i64 {
     {
         return macos::clipboard_ext::write_pasteboard_png(png_bytes);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::write_pasteboard_png(png_bytes);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = png_bytes;
         0
@@ -317,7 +394,11 @@ pub fn write_pasteboard_files(paths: &[String]) -> i64 {
     {
         return macos::clipboard_ext::write_pasteboard_files(paths);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::write_pasteboard_files(paths);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = paths;
         0
@@ -330,7 +411,11 @@ pub fn frontmost_app() -> Option<FrontmostApp> {
     {
         return macos::clipboard_ext::frontmost_app();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::frontmost_app();
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     None
 }
 
@@ -340,7 +425,11 @@ pub fn activate_app_by_pid(pid: i32) -> bool {
     {
         return macos::clipboard_ext::activate_app_by_pid(pid);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::activate_app_by_pid(pid);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = pid;
         false
@@ -351,7 +440,9 @@ pub fn activate_app_by_pid(pid: i32) -> bool {
 pub fn configure_clipboard_panel_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
     macos::clipboard_ext::configure_clipboard_panel_window(native_window_ptr);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::configure_clipboard_panel_window(native_window_ptr);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = native_window_ptr;
 }
 
@@ -361,7 +452,12 @@ pub fn is_accessibility_trusted(prompt: bool) -> bool {
     {
         return macos::clipboard_ext::is_accessibility_trusted(prompt);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = prompt;
+        true
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = prompt;
         false
@@ -380,7 +476,11 @@ pub fn open_url_or_path(target: &str) {
     {
         let _ = std::process::Command::new("open").arg(target).spawn();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::clipboard_ext::open_url_or_path(target);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = target;
 }
 
@@ -388,7 +488,9 @@ pub fn open_url_or_path(target: &str) {
 pub fn reveal_in_finder(path: &str) {
     #[cfg(target_os = "macos")]
     macos::clipboard_ext::reveal_in_finder(path);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::clipboard_ext::reveal_in_explorer(path);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = path;
 }
 
@@ -396,13 +498,17 @@ pub fn reveal_in_finder(path: &str) {
 pub fn send_paste_cmd_v() {
     #[cfg(target_os = "macos")]
     macos::clipboard_ext::send_paste_cmd_v();
+    #[cfg(target_os = "windows")]
+    windows::clipboard_ext::send_paste_ctrl_v();
 }
 
 #[cfg(feature = "clipboard")]
 pub fn send_backspaces(count: usize) {
     #[cfg(target_os = "macos")]
     macos::clipboard_ext::send_backspaces(count);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::clipboard_ext::send_backspaces(count);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = count;
 }
 
@@ -410,7 +516,9 @@ pub fn send_backspaces(count: usize) {
 pub fn send_left_arrows(count: usize) {
     #[cfg(target_os = "macos")]
     macos::clipboard_ext::send_left_arrows(count);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    windows::clipboard_ext::send_left_arrows(count);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = count;
 }
 
@@ -422,7 +530,11 @@ pub fn start_global_key_monitor(
     {
         return macos::clipboard_ext::start_global_key_monitor(handler);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::clipboard_ext::start_global_key_monitor(handler);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = handler;
         false
@@ -433,6 +545,8 @@ pub fn start_global_key_monitor(
 pub fn stop_global_key_monitor() {
     #[cfg(target_os = "macos")]
     macos::clipboard_ext::stop_global_key_monitor();
+    #[cfg(target_os = "windows")]
+    windows::clipboard_ext::stop_global_key_monitor();
 }
 
 #[cfg(test)]

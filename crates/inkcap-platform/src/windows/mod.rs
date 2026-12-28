@@ -1,12 +1,22 @@
-//! Windows platform backend skeleton (reserved for V1.1).
+//! Windows native platform backend (V1.3).
 //!
-//! Planned native bindings:
-//! - Screen capture: DXGI Desktop Duplication / Windows.Graphics.Capture
+//! Pure `windows-rs` bindings:
+//! - Screen capture: DXGI Desktop Duplication with automatic GDI `BitBlt` fallback
 //! - Window enumeration: Win32 `EnumWindows` + `DwmGetWindowAttribute`
 //! - OCR: `Windows.Media.Ocr`
-//! - Secrets: Windows Credential Manager (`CredReadW` / `CredWriteW`)
-//! - Memory backing: `VirtualAlloc` / `VirtualFree`
+//! - Secrets: Windows Credential Manager (`CredReadW` / `CredWriteW` / `CredDeleteW`)
+//! - Memory backing: `VirtualAlloc` / `VirtualFree` (in `inkcap-core`)
 
+pub mod capture;
+#[cfg(feature = "clipboard")]
+pub mod clipboard_ext;
+pub mod ocr;
+pub mod secrets;
+pub mod window_ext;
+
+use std::borrow::Cow;
+
+use arboard::{Clipboard, ImageData};
 use inkcap_core::{DisplayFrame, WindowRect};
 
 use crate::{
@@ -14,51 +24,98 @@ use crate::{
     WindowEnumerator,
 };
 
+pub use window_ext::{
+    acquire_single_instance, configure_editor_window, configure_overlay_window,
+    configure_pin_window, configure_standard_dark_titlebar, configure_thumbnail_window,
+    is_system_dark_mode, open_keyboard_shortcuts_settings, pick_folder_dialog, set_window_alpha,
+    set_window_topmost, signal_recorder_stop, sync_launch_at_login,
+};
+
+#[cfg(feature = "clipboard")]
+pub use window_ext::configure_clipboard_panel_window;
+
 #[derive(Default, Clone, Copy)]
 pub struct WindowsPlatform;
 
 impl ScreenCapturer for WindowsPlatform {
     fn capture_all_displays(&self) -> Result<Vec<DisplayFrame>, PlatformError> {
-        Err(PlatformError::Unsupported("Windows WGC/DXGI capture arrives in V1.1".into()))
+        capture::capture_all_displays()
     }
 }
 
 impl WindowEnumerator for WindowsPlatform {
     fn list_visible_windows(&self) -> Result<Vec<WindowRect>, PlatformError> {
-        Err(PlatformError::Unsupported("Windows EnumWindows arrives in V1.1".into()))
+        capture::list_visible_windows()
     }
 }
 
 impl NativeOcr for WindowsPlatform {
-    fn recognize_text(&self, _rgba: &[u8], _width: u32, _height: u32) -> Result<String, PlatformError> {
-        Err(PlatformError::Unsupported("Windows.Media.Ocr arrives in V1.1".into()))
+    fn recognize_text(&self, rgba: &[u8], width: u32, height: u32) -> Result<String, PlatformError> {
+        self.recognize_text_with_options(rgba, width, height, "zh-Hans", false)
+    }
+
+    fn recognize_text_with_options(
+        &self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        primary_lang: &str,
+        remove_line_breaks: bool,
+    ) -> Result<String, PlatformError> {
+        ocr::recognize_text(rgba, width, height, primary_lang, remove_line_breaks)
     }
 }
 
 impl ClipboardService for WindowsPlatform {
-    fn write_image(&self, _rgba: &[u8], _width: u32, _height: u32) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("Windows clipboard arrives in V1.1".into()))
+    fn write_image(&self, rgba: &[u8], width: u32, height: u32) -> Result<(), PlatformError> {
+        let mut clipboard =
+            Clipboard::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
+        clipboard
+            .set_image(ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: Cow::Borrowed(rgba),
+            })
+            .map_err(|e| PlatformError::Clipboard(e.to_string()))
     }
 
-    fn write_text(&self, _text: &str) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("Windows clipboard arrives in V1.1".into()))
+    fn write_text(&self, text: &str) -> Result<(), PlatformError> {
+        let mut clipboard =
+            Clipboard::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
+        clipboard
+            .set_text(text.to_string())
+            .map_err(|e| PlatformError::Clipboard(e.to_string()))
     }
 
     fn read_content(&self) -> Result<ClipboardContent, PlatformError> {
-        Err(PlatformError::Unsupported("Windows clipboard arrives in V1.1".into()))
+        let mut clipboard =
+            Clipboard::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
+        if let Ok(img) = clipboard.get_image() {
+            return Ok(ClipboardContent::Image {
+                width: img.width as u32,
+                height: img.height as u32,
+                rgba: img.bytes.into_owned(),
+            });
+        }
+        if let Ok(text) = clipboard.get_text() {
+            if !text.trim().is_empty() {
+                return Ok(ClipboardContent::Text(text));
+            }
+        }
+        Ok(ClipboardContent::Empty)
     }
 }
 
 impl SecretStore for WindowsPlatform {
-    fn get_api_key(&self, _provider_id: &str) -> Result<Option<String>, PlatformError> {
-        Err(PlatformError::Unsupported("Windows Credential Manager arrives in V1.1".into()))
+    fn get_api_key(&self, provider_id: &str) -> Result<Option<String>, PlatformError> {
+        secrets::get_api_key(provider_id)
     }
 
-    fn set_api_key(&self, _provider_id: &str, _key: &str) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("Windows Credential Manager arrives in V1.1".into()))
+    fn set_api_key(&self, provider_id: &str, key: &str) -> Result<(), PlatformError> {
+        secrets::set_api_key(provider_id, key)
     }
 
-    fn delete_api_key(&self, _provider_id: &str) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("Windows Credential Manager arrives in V1.1".into()))
+    fn delete_api_key(&self, provider_id: &str) -> Result<(), PlatformError> {
+        secrets::delete_api_key(provider_id)
     }
 }

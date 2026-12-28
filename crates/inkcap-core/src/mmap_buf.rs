@@ -61,9 +61,30 @@ impl MmapFrameBuffer {
             })
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::System::Memory::{
+                VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
+            };
+            let addr = VirtualAlloc(None, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            let ptr = NonNull::new(addr as *mut u8).ok_or_else(|| {
+                format!(
+                    "VirtualAlloc({len}) failed: {}",
+                    std::io::Error::last_os_error()
+                )
+            })?;
+            Ok(Self {
+                ptr,
+                len,
+                is_mmap: true,
+                width,
+                height,
+                scale_factor,
+            })
+        }
+
+        #[cfg(all(not(unix), not(windows)))]
         {
-            // Windows VirtualAlloc/VirtualFree integration is reserved for V1.1.
             let mut v = vec![0u8; len].into_boxed_slice();
             let raw = v.as_mut_ptr();
             std::mem::forget(v);
@@ -156,7 +177,16 @@ impl Drop for MmapFrameBuffer {
             return;
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        if self.is_mmap {
+            unsafe {
+                use windows::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
+                let _ = VirtualFree(self.ptr.as_ptr() as *mut std::ffi::c_void, 0, MEM_RELEASE);
+            }
+            return;
+        }
+
+        #[cfg(all(not(unix), not(windows)))]
         if !self.is_mmap {
             unsafe {
                 let _ = Vec::from_raw_parts(self.ptr.as_ptr(), self.len, self.len);

@@ -326,6 +326,12 @@
     if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
   };
 
+  const isMac = window.__INKCAP_CLIPBOARD_PLATFORM__
+    ? window.__INKCAP_CLIPBOARD_PLATFORM__ === "macos"
+    : /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const modSym = isMac ? "⌘" : "Ctrl+";
+  const delSym = isMac ? "⌘⌫" : "Ctrl+Del";
+
   let state = {
     entries: [],
     snippets: [],
@@ -443,14 +449,14 @@
     pauseBtn.textContent = state.paused ? "已暂停" : "监听中";
 
     const permBtn = document.getElementById("permBtn");
-    permBtn.style.display = state.accessibility_trusted ? "none" : "inline-flex";
+    permBtn.style.display = (isMac && !state.accessibility_trusted) ? "inline-flex" : "none";
 
     const hint = document.getElementById("shortcutHint");
     hint.textContent = tab === "history"
-      ? "↑↓ 选择 · Enter 粘贴 · ⌘C 复制 · ⌘P 钉选 · ⌘E 编辑 · ⌘S 转片段 · ⌘I 问 AI"
+      ? `↑↓ 选择 · Enter 粘贴 · ${modSym}C 复制 · ${modSym}P 钉选 · ${modSym}E 编辑 · ${modSym}S 转片段 · ${modSym}I 问 AI`
       : (tab === "snippets"
-        ? "↑↓ 选择 · Enter 插入 · ⌘C 复制 · ⌘⌫ 删除 · 右上角新建片段"
-        : "↑↓ 选择 · Enter 打开 · ⌘⌫ 删除 · 右上角新建快链");
+        ? `↑↓ 选择 · Enter 插入 · ${modSym}C 复制 · ${delSym} 删除 · 右上角新建片段`
+        : `↑↓ 选择 · Enter 打开 · ${delSym} 删除 · 右上角新建快链`);
   }
 
   function renderList(sel) {
@@ -544,7 +550,7 @@
         const ta = document.getElementById("inlineEditArea");
         ta.oninput = () => editingDraft = ta.value;
         ta.focus();
-        meta.innerHTML = `<span>编辑模式 · ⌘Enter 修改并粘贴</span><span>${editingDraft.length} 字符</span>`;
+        meta.innerHTML = `<span>编辑模式 · ${modSym}Enter 修改并粘贴</span><span>${editingDraft.length} 字符</span>`;
         acts.innerHTML = `
           <button type="button" class="act-btn primary" id="editPasteBtn">保存并粘贴</button>
           <button type="button" class="act-btn" id="editSaveBtn">仅更新</button>
@@ -581,7 +587,7 @@
         body.innerHTML = (sel.files || []).map(p => `
           <div class="file-item">
             <span class="file-path" title="${esc(p)}">${esc(p)}</span>
-            <button type="button" class="act-btn" data-reveal="${esc(p)}">定位</button>
+            <button type="button" class="act-btn" data-reveal="${esc(p)}">${isMac ? "在 Finder 中显示" : "在资源管理器中显示"}</button>
           </div>
         `).join("");
         body.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => sendIpc({ action: "reveal_file", path: b.dataset.reveal }));
@@ -676,7 +682,7 @@
         <input class="form-input" id="fKw" value="${esc(editingForm.keyword)}" placeholder="如：;mail" />
         <label class="form-lbl">内容</label>
         <textarea class="form-area" id="fContent" placeholder="支持 {clipboard} {date} {time} {cursor}">${esc(editingForm.content)}</textarea>
-        <div class="form-hint">提示：{cursor} 决定展开后光标停留的位置；需开启辅助功能权限后支持全局自动展开。</div>
+        <div class="form-hint">提示：{cursor} 决定展开后光标停留的位置${isMac ? "；需开启辅助功能权限后支持全局自动展开。" : "。"}</div>
       `;
       meta.innerHTML = `<span>Snippet 编辑</span>`;
       acts.innerHTML = `

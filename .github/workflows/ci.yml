@@ -1,0 +1,54 @@
+name: CI (macOS & Windows)
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+jobs:
+  check-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run macOS tests (base + full)
+        run: |
+          cargo test --workspace
+          cargo test -p inkcap-clipboard -p inkcap-core -p inkcap-platform -p inkcap-ui-web -p inkcap-app --features inkcap-app/clipboard
+      - name: Release build (base + full)
+        run: |
+          cargo build --workspace --release
+          cargo build --release -p inkcap-app --features inkcap-app/clipboard
+
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+      - name: Run Windows tests (base + full)
+        shell: pwsh
+        run: |
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p inkcap-clipboard -p inkcap-core -p inkcap-platform -p inkcap-ui-web -p inkcap-app --features inkcap-app/clipboard
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package Windows x64 (base + full ZIP & NSIS)
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Variant all
+      - name: Upload Windows test artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkcap-windows-x64-ci
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/SHA256SUMS-windows.txt

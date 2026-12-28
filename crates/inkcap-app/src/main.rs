@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[cfg(feature = "clipboard")]
 mod clipboard_ctrl;
 mod editor_window;
@@ -19,9 +21,11 @@ use inkcap_core::{
     RecordingQuality, Rect, WindowRect,
 };
 use inkcap_platform::{
-    ensure_edit_menu, has_screen_capture_permission, open_keyboard_shortcuts_settings,
-    pick_folder_dialog, request_screen_capture_permission, sync_launch_at_login, ClipboardContent,
-    ClipboardService, DefaultPlatform, NativeOcr, ScreenCapturer, SecretStore, WindowEnumerator,
+    acquire_single_instance, configure_standard_dark_titlebar, ensure_edit_menu,
+    has_screen_capture_permission, open_keyboard_shortcuts_settings, pick_folder_dialog,
+    request_screen_capture_permission, signal_recorder_stop, sync_launch_at_login,
+    ClipboardContent, ClipboardService, DefaultPlatform, NativeOcr, ScreenCapturer, SecretStore,
+    WindowEnumerator,
 };
 use inkcap_render::{
     encode_image_with_options, render_pin_text_card, OverlayPurpose, RecordOverlayOptions,
@@ -96,6 +100,10 @@ struct AiContextState {
 }
 
 fn main() {
+    if !acquire_single_instance() {
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -117,10 +125,17 @@ fn main() {
     let text_renderer = TextRenderer::load_system();
 
     let mut config = AppConfig::load_or_default();
-    if std::env::current_exe()
-        .ok()
-        .map_or(false, |p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
-    {
+    let should_sync_login = std::env::current_exe().ok().map_or(false, |p| {
+        let s = p.to_string_lossy();
+        if cfg!(target_os = "macos") {
+            s.contains(".app/Contents/MacOS/")
+        } else if cfg!(target_os = "windows") {
+            !s.to_ascii_lowercase().contains("\\target\\debug\\")
+        } else {
+            false
+        }
+    });
+    if should_sync_login {
         if let Err(e) = sync_launch_at_login(config.general.launch_at_login) {
             warn!("sync launch_at_login failed: {e}");
         }
@@ -323,7 +338,10 @@ fn main() {
                                 let _ = p.send_event(AppEvent::SettingsIpc(ipc));
                             },
                         ) {
-                            Ok(h) => settings_win = Some(h),
+                            Ok(h) => {
+                                configure_standard_dark_titlebar(h.native_window_ptr());
+                                settings_win = Some(h);
+                            }
                             Err(e) => error!("open settings failed: {e}"),
                         }
                     }
@@ -381,10 +399,7 @@ fn main() {
             Event::UserEvent(AppEvent::ToggleRecord) => {
                 if let Some(child) = rec_child.as_mut() {
                     if let Ok(None) = child.try_wait() {
-                        #[cfg(target_os = "macos")]
-                        unsafe {
-                            libc::kill(child.id() as libc::pid_t, libc::SIGUSR1);
-                        }
+                        signal_recorder_stop(child.id());
                         return;
                     }
                     rec_child = None;
@@ -1273,6 +1288,12 @@ fn main() {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
                                 open_ai_for_image(&config, &platform, &rt, &proxy, elwt, &mut ai_popover, &mut ai_state, &rgba, w, h, &preset_id);
                             }
+                            EditorAction::Minimize => {
+                                ed.window.set_minimized(true);
+                            }
+                            EditorAction::ToggleMaximize => {
+                                ed.window.set_maximized(!ed.window.is_maximized());
+                            }
                             EditorAction::Close => {
                                 // Honor Shottr Advanced "Action when hiding with Esc"
                                 if config.general.esc_copy_image || config.general.esc_save_image {
@@ -1560,15 +1581,7 @@ fn handle_pin_context_action<T: 'static>(
         PIN_CTX_RESET => {
             if let Some(pin) = pins.find_by_id_mut(pin_id) {
                 pin.set_scale(1.0);
-                pin.alpha = 1.0;
-                #[cfg(target_os = "macos")]
-                inkcap_platform::set_window_alpha(
-                    {
-                        use tao::platform::macos::WindowExtMacOS;
-                        pin.window.ns_window()
-                    },
-                    1.0,
-                );
+                pin.reset_alpha();
             }
         }
         PIN_CTX_CLOSE => pins.remove_by_id(pin_id),
@@ -1635,6 +1648,7 @@ fn open_ai_for_image<T: 'static>(
         let _ = p.send_event(AppEvent::AiIpc(ipc));
     }) {
         Ok(handle) => {
+            configure_standard_dark_titlebar(handle.native_window_ptr());
             *ai_popover = Some(handle);
             *ai_state = Some(AiContextState {
                 image_bytes: prepared.bytes,
@@ -1713,6 +1727,7 @@ fn open_ai_for_text<T: 'static>(
         let _ = p.send_event(AppEvent::AiIpc(ipc));
     }) {
         Ok(handle) => {
+            configure_standard_dark_titlebar(handle.native_window_ptr());
             *ai_popover = Some(handle);
             let (sys, usr) = clipboard_text_preset_prompt(preset_id, &text);
             *ai_state = Some(AiContextState {
@@ -1821,7 +1836,7 @@ fn spawn_recorder_subprocess(
         .parent()
         .map(std::path::Path::to_path_buf)
         .ok_or_else(|| "missing exe parent directory".to_string())?;
-    let bin_path = exe_dir.join("inkcap-rec");
+    let bin_path = exe_dir.join(format!("inkcap-rec{}", std::env::consts::EXE_SUFFIX));
     if !bin_path.exists() {
         return Err(format!("inkcap-rec not found at {}", bin_path.display()));
     }
@@ -1876,6 +1891,13 @@ fn spawn_recorder_subprocess(
     }
     if config.recording.copy_after_save {
         cmd.arg("--copy-after-save");
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
     cmd.spawn()

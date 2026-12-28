@@ -97,6 +97,9 @@ pub enum EditorHitTarget {
     Size(StrokeSize),
     ClearAnnotations,
     AiPreset(String),
+    WindowMinimize,
+    WindowMaximize,
+    WindowClose,
 }
 
 #[derive(Debug, Clone)]
@@ -188,7 +191,7 @@ impl EditorLayout {
 
         let btn = 28.0;
         let by = (Self::TOOLBAR_H - btn) * 0.5;
-        let mut x = 80.0; // right of macOS native traffic lights
+        let mut x = if cfg!(target_os = "macos") { 80.0 } else { 14.0 }; // right of macOS native traffic lights on macOS
 
         // Left Shottr export cluster: Copy | Save | Pin | OCR | AI
         let exports = [
@@ -258,7 +261,8 @@ impl EditorLayout {
         let zoom_w = 46.0;
         let size_w = 86.0;
         let color_w = 104.0;
-        layout.zoom_readout_x = win_w - 14.0 - zoom_w;
+        let right_inset = if cfg!(target_os = "macos") { 14.0 } else { 126.0 };
+        layout.zoom_readout_x = win_w - right_inset - zoom_w;
         layout.size_readout_x = layout.zoom_readout_x - 14.0 - size_w;
         let color_x = layout.size_readout_x - 14.0 - color_w;
         layout.show_color_readout = color_x >= tools_end_x + 16.0;
@@ -267,6 +271,25 @@ impl EditorLayout {
             layout.items.push(EditorItem {
                 rect: Rect::new(color_x, 8.0, color_w, Self::TOOLBAR_H - 16.0),
                 target: EditorHitTarget::ColorReadout,
+            });
+        }
+
+        // Borderless Windows caption controls (Minimize / Maximize / Close) flush at top-right
+        if !cfg!(target_os = "macos") {
+            let cap_w = 38.0;
+            let cap_h = Self::TOOLBAR_H;
+            let start_x = win_w - cap_w * 3.0;
+            layout.items.push(EditorItem {
+                rect: Rect::new(start_x, 0.0, cap_w, cap_h),
+                target: EditorHitTarget::WindowMinimize,
+            });
+            layout.items.push(EditorItem {
+                rect: Rect::new(start_x + cap_w, 0.0, cap_w, cap_h),
+                target: EditorHitTarget::WindowMaximize,
+            });
+            layout.items.push(EditorItem {
+                rect: Rect::new(start_x + cap_w * 2.0, 0.0, cap_w, cap_h),
+                target: EditorHitTarget::WindowClose,
             });
         }
 
@@ -677,6 +700,44 @@ pub fn render_editor_window(
                     if hovered { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.accent); }
                     let fg = if hovered { [255, 255, 255, 255] } else { theme.text };
                     draw_icon_text(&mut buf, pw, ph, ix, cy, 9.0 * s, 11.0 * s, 7.0 * s, IconKind::SparkleAi, &preset.title, 11.5 * s, fg, text);
+                }
+            }
+            EditorHitTarget::WindowMinimize => {
+                if hovered {
+                    fill_rect_rgba(&mut buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, theme.hover_bg);
+                }
+                let line_w = 10.0 * s;
+                let line_h = (1.25 * s).max(1.0);
+                fill_rounded(&mut buf, pw, ph, cx - line_w * 0.5, cy - line_h * 0.5, line_w, line_h, 0.5 * s, theme.icon_fg);
+            }
+            EditorHitTarget::WindowMaximize => {
+                if hovered {
+                    fill_rect_rgba(&mut buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, theme.hover_bg);
+                }
+                let box_sz = 9.5 * s;
+                stroke_rounded(&mut buf, pw, ph, cx - box_sz * 0.5, cy - box_sz * 0.5, box_sz, box_sz, 1.0 * s, (1.2 * s).max(1.0), theme.icon_fg);
+            }
+            EditorHitTarget::WindowClose => {
+                let fg = if hovered {
+                    fill_rect_rgba(&mut buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, [232, 17, 35, 255]);
+                    [255, 255, 255, 255]
+                } else {
+                    theme.icon_fg
+                };
+                if let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf, pw, ph) {
+                    let mut pb = tiny_skia::PathBuilder::new();
+                    let d = 4.6 * s;
+                    pb.move_to(cx - d, cy - d);
+                    pb.line_to(cx + d, cy + d);
+                    pb.move_to(cx + d, cy - d);
+                    pb.line_to(cx - d, cy + d);
+                    if let Some(path) = pb.finish() {
+                        let mut paint = Paint::default();
+                        paint.set_color(Color::from_rgba8(fg[0], fg[1], fg[2], fg[3]));
+                        paint.anti_alias = true;
+                        let stroke = Stroke { width: (1.25 * s).max(1.0), ..Stroke::default() };
+                        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                    }
                 }
             }
         }

@@ -14,6 +14,8 @@ use tao::window::{Window, WindowBuilder, WindowId};
 
 #[cfg(target_os = "macos")]
 use tao::platform::macos::WindowExtMacOS;
+#[cfg(target_os = "windows")]
+use tao::platform::windows::WindowExtWindows;
 
 /// Shottr-style floating preview thumbnail card (Screenshot 6).
 pub struct ThumbnailSession {
@@ -38,20 +40,33 @@ impl ThumbnailSession {
         scale_factor: f64,
         auto_hide_secs: u32,
     ) -> Result<Self, String> {
-        // Place neatly in bottom-left area like Shottr
+        // Place neatly in bottom-left area above taskbar
+        let (pos_x, pos_y) = if let Some(mon) = event_loop.primary_monitor() {
+            let sf = mon.scale_factor();
+            let sz = mon.size();
+            let pos = mon.position();
+            let mon_h = sz.height as f64 / sf;
+            let lx = (pos.x as f64 / sf) + 28.0;
+            let ly = (pos.y as f64 / sf) + (mon_h - THUMB_H - 72.0).max(24.0);
+            (lx, ly)
+        } else {
+            (36.0, 420.0)
+        };
         let win = WindowBuilder::new()
             .with_title("Inkcap Thumbnail")
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top(true)
             .with_resizable(false)
-            .with_position(LogicalPosition::new(36.0, 420.0))
+            .with_position(LogicalPosition::new(pos_x, pos_y))
             .with_inner_size(LogicalSize::new(THUMB_W, THUMB_H))
             .build(event_loop)
             .map_err(|e| format!("thumbnail window failed: {e}"))?;
 
         #[cfg(target_os = "macos")]
         configure_thumbnail_window(win.ns_window());
+        #[cfg(target_os = "windows")]
+        configure_thumbnail_window(win.hwnd() as *mut std::ffi::c_void);
 
         let win_rc = Rc::new(win);
         let ctx = Context::new(win_rc.clone()).map_err(|e| format!("thumb ctx: {e}"))?;

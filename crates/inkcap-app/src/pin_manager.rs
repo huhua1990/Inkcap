@@ -11,6 +11,8 @@ use tao::window::{Window, WindowBuilder, WindowId};
 
 #[cfg(target_os = "macos")]
 use tao::platform::macos::WindowExtMacOS;
+#[cfg(target_os = "windows")]
+use tao::platform::windows::WindowExtWindows;
 
 pub const PIN_CTX_COPY: &str = "pin_ctx_copy";
 pub const PIN_CTX_SAVE: &str = "pin_ctx_save";
@@ -74,6 +76,16 @@ impl PinItem {
         self.alpha = (self.alpha + delta).clamp(0.2, 1.0);
         #[cfg(target_os = "macos")]
         set_window_alpha(self.window.ns_window(), self.alpha);
+        #[cfg(target_os = "windows")]
+        set_window_alpha(self.window.hwnd() as *mut std::ffi::c_void, self.alpha);
+    }
+
+    pub fn reset_alpha(&mut self) {
+        self.alpha = 1.0;
+        #[cfg(target_os = "macos")]
+        set_window_alpha(self.window.ns_window(), 1.0);
+        #[cfg(target_os = "windows")]
+        set_window_alpha(self.window.hwnd() as *mut std::ffi::c_void, 1.0);
     }
 
     pub fn show_context_menu(&self) {
@@ -97,6 +109,11 @@ impl PinItem {
                 None,
             );
             let _ = ns_win;
+        }
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use muda::ContextMenu;
+            let _ = menu.show_context_menu_for_hwnd(self.window.hwnd() as isize, None);
         }
     }
 }
@@ -153,6 +170,8 @@ impl PinManager {
 
         #[cfg(target_os = "macos")]
         configure_pin_window(win.ns_window());
+        #[cfg(target_os = "windows")]
+        configure_pin_window(win.hwnd() as *mut std::ffi::c_void);
 
         let win_rc = Rc::new(win);
         let ctx = Context::new(win_rc.clone()).map_err(|e| format!("pin softbuffer ctx: {e}"))?;

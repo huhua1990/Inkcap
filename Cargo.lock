@@ -406,6 +406,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "combine"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1184,6 +1190,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "gio"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1675,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-ai"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1691,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-app"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -1713,11 +1729,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "winresource",
 ]
 
 [[package]]
 name = "inkcap-clipboard"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1731,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-core"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -1740,34 +1757,40 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.27",
  "toml 0.8.23",
+ "windows 0.62.2",
 ]
 
 [[package]]
 name = "inkcap-platform"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "arboard",
  "cc",
+ "image",
  "inkcap-core",
  "libc",
  "thiserror 2.0.27",
+ "windows 0.62.2",
  "xcap",
 ]
 
 [[package]]
 name = "inkcap-rec"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "cc",
  "chrono",
  "dirs 6.0.0",
+ "gif",
  "inkcap-core",
  "libc",
+ "windows 0.62.2",
+ "winresource",
 ]
 
 [[package]]
 name = "inkcap-render"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "fontdue",
  "image",
@@ -1778,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-ui-web"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "inkcap-ai",
  "inkcap-core",
@@ -4828,6 +4851,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml 1.2.3+spec-1.1.0",
+ "version_check",
 ]
 
 [[package]]

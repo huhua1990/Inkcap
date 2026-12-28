@@ -1,4 +1,4 @@
-name: Release macOS DMG
+name: Release macOS & Windows
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-macos:
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -34,26 +34,103 @@ jobs:
           chmod +x scripts/package-macos.sh
           ./scripts/package-macos.sh --variant all --keep-dist
           ./scripts/package-macos.sh --variant all --universal --keep-dist
-          (cd dist && shasum -a 256 *.dmg > SHA256SUMS.txt)
+          (cd dist && shasum -a 256 *.dmg > SHA256SUMS-macos.txt)
           ls -lh dist/
 
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: |
+            dist/*.dmg
+            dist/SHA256SUMS-macos.txt
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Run workspace tests (base + full)
+        shell: pwsh
+        run: |
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p inkcap-clipboard -p inkcap-core -p inkcap-platform -p inkcap-ui-web -p inkcap-app --features inkcap-app/clipboard
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows x64 (base + full ZIP & NSIS)
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Variant all
+
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/SHA256SUMS-windows.txt
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS assets
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-assets
+          path: release-dist
+
+      - name: Download Windows assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-assets
+          path: release-dist
+
+      - name: Merge SHA256SUMS.txt
+        run: |
+          cat release-dist/SHA256SUMS-macos.txt release-dist/SHA256SUMS-windows.txt > release-dist/SHA256SUMS.txt
+          rm -f release-dist/SHA256SUMS-macos.txt release-dist/SHA256SUMS-windows.txt
+          ls -lh release-dist/
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*.dmg
-            dist/SHA256SUMS.txt
+            release-dist/*.dmg
+            release-dist/*.zip
+            release-dist/*.exe
+            release-dist/SHA256SUMS.txt
           body: |
-            ## Inkcap macOS 安装说明
+            ## Inkcap 安装说明（macOS & Windows）
 
-            - **基础版（Base）**：`Inkcap-*-arm64.dmg` / `Inkcap-*-universal.dmg`（不含剪贴板模块，极致轻量）
+            ### macOS
+            - **基础版（Base）**：`Inkcap-*-arm64.dmg` / `Inkcap-*-universal.dmg`（极致轻量，不含剪贴板模块）
             - **全量版（Full）**：`Inkcap-*-full-arm64.dmg` / `Inkcap-*-full-universal.dmg`（含剪贴板历史 / Snippets / Quicklinks）
-            - **Apple Silicon (M1/M2/M3/M4)**：推荐下载 `*-arm64.dmg`（体积更小）
-            - **Intel / 通用**：下载 `*-universal.dmg`
+            - **Apple Silicon (M1/M2/M3/M4)** 推荐 `*-arm64.dmg`；**Intel / 通用** 下载 `*-universal.dmg`。
 
             > 首次打开若因 Ad-hoc 签名被 macOS 拦截，请执行：
             > ```bash
             > xattr -cr /Applications/Inkcap.app
             > ```
             > 首次截图/录屏时，请在 **系统设置 → 隐私与安全性 → 屏幕录制** 中允许 Inkcap。
+
+            ### Windows 10 / 11 (x64)
+            - **安装版（推荐）**：`Inkcap-*-windows-x64-setup.exe`（Base） / `Inkcap-*-full-windows-x64-setup.exe`（Full）
+            - **便携绿色版**：`Inkcap-*-windows-x64.zip`（Base） / `Inkcap-*-full-windows-x64.zip`（Full）
+            - Windows 11 预装 WebView2 运行时；Windows 10 如未安装，安装器会提示前往微软官网获取。

@@ -478,7 +478,12 @@ impl AppConfig {
     }
 
     pub fn expanded_save_dir(&self) -> PathBuf {
-        if let Some(rest) = self.general.save_dir.strip_prefix("~/") {
+        if let Some(rest) = self
+            .general
+            .save_dir
+            .strip_prefix("~/")
+            .or_else(|| self.general.save_dir.strip_prefix("~\\"))
+        {
             if let Some(home) = dirs::home_dir() {
                 return home.join(rest);
             }

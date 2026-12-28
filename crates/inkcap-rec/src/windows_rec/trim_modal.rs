@@ -1,0 +1,839 @@
+use std::ffi::c_void;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use chrono::Local;
+use gif::{Encoder as GifEncoder, Frame as GifFrame, Repeat};
+use windows::core::{w, BOOL, HSTRING};
+use windows::Win32::Foundation::{COLORREF, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
+    FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, StretchDIBits,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
+    FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, PAINTSTRUCT,
+    PS_SOLID, SRCCOPY, TRANSPARENT,
+};
+use windows::Win32::Media::MediaFoundation::{
+    IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSinkWriter, IMFSourceReader,
+    MFCreateAttributes, MFCreateMediaType, MFCreateSinkWriterFromURL,
+    MFCreateSourceReaderFromURL, MFMediaType_Video, MFVideoFormat_RGB32,
+    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READERF_ENDOFSTREAM,
+};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_HDROP;
+use windows::Win32::System::Variant::VT_I8;
+use windows::Win32::UI::Shell::DROPFILES;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    KillTimer, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow, TranslateMessage, MSG,
+    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_SYSMENU,
+};
+
+use crate::windows_rec::is_system_dark_mode;
+use crate::CliOptions;
+
+const TIMER_PLAYBACK: usize = 7;
+
+struct TrimState {
+    raw_mp4: PathBuf,
+    save_dir: PathBuf,
+    filename_prefix: String,
+    copy_after_save: bool,
+    duration: f64,
+    trim_start: f64,
+    trim_end: f64,
+    playhead: f64,
+    playing: bool,
+    format_gif: bool,
+    dark: bool,
+    preview_bgra: Vec<u8>,
+    preview_w: u32,
+    preview_h: u32,
+    drag_mode: u8, // 0=none, 1=left, 2=right, 3=scrub
+    timeline_rc: RECT,
+    btn_play: RECT,
+    btn_mp4: RECT,
+    btn_gif: RECT,
+    btn_discard: RECT,
+    btn_copy: RECT,
+    btn_save: RECT,
+}
+
+static TRIM_CTX: Mutex<Option<TrimState>> = Mutex::new(None);
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn pt_in(r: RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn loword(v: usize) -> i32 {
+    (v & 0xFFFF) as i16 as i32
+}
+
+fn hiword(v: usize) -> i32 {
+    ((v >> 16) & 0xFFFF) as i16 as i32
+}
+
+pub fn run_trim_modal(
+    raw_mp4: &Path,
+    vid_w: u32,
+    vid_h: u32,
+    duration_sec: f64,
+    opts: &CliOptions,
+) {
+    let dark = is_system_dark_mode();
+    let max_prev_w = 720.0;
+    let max_prev_h = 460.0;
+    let aspect = (vid_w.max(1) as f64) / (vid_h.max(1) as f64);
+    let mut prev_w = max_prev_w;
+    let mut prev_h = prev_w / aspect;
+    if prev_h > max_prev_h {
+        prev_h = max_prev_h;
+        prev_w = prev_h * aspect;
+    }
+    let prev_w_i = prev_w.round().max(460.0) as i32;
+    let prev_h_i = prev_h.round().max(260.0) as i32;
+    let win_w = prev_w_i + 32;
+    let win_h = prev_h_i + 150;
+
+    let (init_bgra, iw, ih) = decode_frame_bgra(raw_mp4, 0.0).unwrap_or_else(|| (Vec::new(), vid_w, vid_h));
+
+    if let Ok(mut guard) = TRIM_CTX.lock() {
+        *guard = Some(TrimState {
+            raw_mp4: raw_mp4.to_path_buf(),
+            save_dir: opts.save_dir.clone(),
+            filename_prefix: opts.filename_prefix.clone(),
+            copy_after_save: opts.copy_after_save,
+            duration: duration_sec.max(0.2),
+            trim_start: 0.0,
+            trim_end: duration_sec.max(0.2),
+            playhead: 0.0,
+            playing: false,
+            format_gif: opts.format_gif,
+            dark,
+            preview_bgra: init_bgra,
+            preview_w: iw,
+            preview_h: ih,
+            drag_mode: 0,
+            timeline_rc: RECT::default(),
+            btn_play: RECT::default(),
+            btn_mp4: RECT::default(),
+            btn_gif: RECT::default(),
+            btn_discard: RECT::default(),
+            btn_copy: RECT::default(),
+            btn_save: RECT::default(),
+        });
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut client = RECT::default();
+                let _ = GetClientRect(hwnd, &mut client);
+                if let Ok(mut guard) = TRIM_CTX.lock() {
+                    if let Some(st) = guard.as_mut() {
+                        layout_and_paint(hdc, client, st);
+                    }
+                }
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let x = loword(lparam.0 as usize);
+                let y = hiword(lparam.0 as usize);
+                let mut close_now = false;
+                if let Ok(mut guard) = TRIM_CTX.lock() {
+                    if let Some(st) = guard.as_mut() {
+                        if pt_in(st.btn_play, x, y) {
+                            st.playing = !st.playing;
+                            if st.playing {
+                                unsafe {
+                                    let _ = SetTimer(Some(hwnd), TIMER_PLAYBACK, 100, None);
+                                }
+                            } else {
+                                unsafe {
+                                    let _ = KillTimer(Some(hwnd), TIMER_PLAYBACK);
+                                }
+                            }
+                        } else if pt_in(st.btn_mp4, x, y) {
+                            st.format_gif = false;
+                        } else if pt_in(st.btn_gif, x, y) {
+                            st.format_gif = true;
+                        } else if pt_in(st.btn_discard, x, y) {
+                            close_now = true;
+                        } else if pt_in(st.btn_copy, x, y) {
+                            if let Ok(out_path) = export_output(st, true) {
+                                copy_file_to_clipboard(&out_path);
+                            }
+                            close_now = true;
+                        } else if pt_in(st.btn_save, x, y) {
+                            if let Ok(out_path) = export_output(st, false) {
+                                if st.copy_after_save {
+                                    copy_file_to_clipboard(&out_path);
+                                }
+                            }
+                            close_now = true;
+                        } else if pt_in(st.timeline_rc, x, y) {
+                            let tw = (st.timeline_rc.right - st.timeline_rc.left).max(1) as f64;
+                            let lx = st.timeline_rc.left + ((st.trim_start / st.duration) * tw) as i32;
+                            let rx = st.timeline_rc.left + ((st.trim_end / st.duration) * tw) as i32;
+                            if (x - lx).abs() <= 10 {
+                                st.drag_mode = 1;
+                            } else if (x - rx).abs() <= 10 {
+                                st.drag_mode = 2;
+                            } else {
+                                st.drag_mode = 3;
+                                scrub_to(st, x);
+                            }
+                        }
+                    }
+                }
+                if close_now {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                } else {
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let x = loword(lparam.0 as usize);
+                if let Ok(mut guard) = TRIM_CTX.lock() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.drag_mode != 0 {
+                            let tw = (st.timeline_rc.right - st.timeline_rc.left).max(1) as f64;
+                            let ratio = ((x - st.timeline_rc.left) as f64 / tw).clamp(0.0, 1.0);
+                            let t = ratio * st.duration;
+                            match st.drag_mode {
+                                1 => {
+                                    st.trim_start = t.min(st.trim_end - 0.15).max(0.0);
+                                    st.playhead = st.trim_start;
+                                }
+                                2 => {
+                                    st.trim_end = t.max(st.trim_start + 0.15).min(st.duration);
+                                    st.playhead = st.trim_end;
+                                }
+                                _ => {
+                                    st.playhead = t.clamp(st.trim_start, st.trim_end);
+                                }
+                            }
+                            if let Some((b, w, h)) = decode_frame_bgra(&st.raw_mp4, st.playhead) {
+                                st.preview_bgra = b;
+                                st.preview_w = w;
+                                st.preview_h = h;
+                            }
+                            unsafe {
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if let Ok(mut guard) = TRIM_CTX.lock() {
+                    if let Some(st) = guard.as_mut() {
+                        st.drag_mode = 0;
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                if wparam.0 == TIMER_PLAYBACK {
+                    if let Ok(mut guard) = TRIM_CTX.lock() {
+                        if let Some(st) = guard.as_mut() {
+                            if st.playing {
+                                st.playhead += 0.1;
+                                if st.playhead >= st.trim_end {
+                                    st.playhead = st.trim_start;
+                                }
+                                if let Some((b, w, h)) = decode_frame_bgra(&st.raw_mp4, st.playhead) {
+                                    st.preview_bgra = b;
+                                    st.preview_w = w;
+                                    st.preview_h = h;
+                                }
+                                unsafe {
+                                    let _ = InvalidateRect(Some(hwnd), None, false);
+                                }
+                            }
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                if wparam.0 == 0x1B {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_PLAYBACK);
+                    PostQuitMessage(0);
+                }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst,
+            lpszClassName: w!("InkcapTrimModal"),
+            ..Default::default()
+        });
+        let Ok(hwnd) = CreateWindowExW(
+            Default::default(),
+            w!("InkcapTrimModal"),
+            w!("Inkcap — 快速裁剪"),
+            WS_CAPTION | WS_SYSMENU,
+            160,
+            120,
+            win_w + 16,
+            win_h + 38,
+            None,
+            None,
+            Some(hinst),
+            None,
+        ) else {
+            return;
+        };
+        let dark_val: i32 = if dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_val as *const _ as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let pref = DWMWCP_ROUND.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const _ as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOW);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if let Ok(mut guard) = TRIM_CTX.lock() {
+        *guard = None;
+    }
+}
+
+fn scrub_to(st: &mut TrimState, x: i32) {
+    let tw = (st.timeline_rc.right - st.timeline_rc.left).max(1) as f64;
+    let ratio = ((x - st.timeline_rc.left) as f64 / tw).clamp(0.0, 1.0);
+    st.playhead = (ratio * st.duration).clamp(st.trim_start, st.trim_end);
+    if let Some((b, w, h)) = decode_frame_bgra(&st.raw_mp4, st.playhead) {
+        st.preview_bgra = b;
+        st.preview_w = w;
+        st.preview_h = h;
+    }
+}
+
+unsafe fn layout_and_paint(hdc: windows::Win32::Graphics::Gdi::HDC, client: RECT, st: &mut TrimState) {
+    let bg_col = if st.dark { COLORREF(0x0023_1F1E) } else { COLORREF(0x00F8_F8FA) };
+    let text_col = if st.dark { COLORREF(0x00F5_F5F7) } else { COLORREF(0x001D_1D1F) };
+    let muted_col = if st.dark { COLORREF(0x009D_9898) } else { COLORREF(0x0073_6E6E) };
+    let soft_bg = if st.dark { COLORREF(0x0034_302E) } else { COLORREF(0x00EB_E8E6) };
+
+    let bg = CreateSolidBrush(bg_col);
+    FillRect(hdc, &client, bg);
+    let _ = DeleteObject(bg.into());
+
+    let cw = client.right - client.left;
+    let ch = client.bottom - client.top;
+    let pad = 16;
+    let prev_rect = RECT {
+        left: pad,
+        top: pad,
+        right: cw - pad,
+        bottom: ch - 118,
+    };
+
+    if !st.preview_bgra.is_empty() && st.preview_w > 0 && st.preview_h > 0 {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: st.preview_w as i32,
+                biHeight: -(st.preview_h as i32), // top-down BGRA
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let _ = StretchDIBits(
+            hdc,
+            prev_rect.left,
+            prev_rect.top,
+            prev_rect.right - prev_rect.left,
+            prev_rect.bottom - prev_rect.top,
+            0,
+            0,
+            st.preview_w as i32,
+            st.preview_h as i32,
+            Some(st.preview_bgra.as_ptr() as *const c_void),
+            &bmi,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+
+    // Timeline bar
+    let tl_top = prev_rect.bottom + 14;
+    st.btn_play = RECT { left: pad, top: tl_top, right: pad + 54, bottom: tl_top + 28 };
+    st.timeline_rc = RECT { left: pad + 64, top: tl_top + 2, right: cw - pad, bottom: tl_top + 26 };
+
+    let track_bg = CreateSolidBrush(soft_bg);
+    FillRect(hdc, &st.timeline_rc, track_bg);
+    let _ = DeleteObject(track_bg.into());
+
+    let tw = (st.timeline_rc.right - st.timeline_rc.left).max(1) as f64;
+    let lx = st.timeline_rc.left + ((st.trim_start / st.duration) * tw) as i32;
+    let rx = st.timeline_rc.left + ((st.trim_end / st.duration) * tw) as i32;
+    let px = st.timeline_rc.left + ((st.playhead / st.duration) * tw) as i32;
+
+    let sel_brush = CreateSolidBrush(COLORREF(0x00FF_840A));
+    FillRect(
+        hdc,
+        &RECT {
+            left: lx,
+            top: st.timeline_rc.top,
+            right: rx.max(lx + 4),
+            bottom: st.timeline_rc.bottom,
+        },
+        sel_brush,
+    );
+    let _ = DeleteObject(sel_brush.into());
+
+    // Left / Right handles & playhead
+    let handle_brush = CreateSolidBrush(COLORREF(0x00FF_FFFF));
+    FillRect(hdc, &RECT { left: lx - 3, top: st.timeline_rc.top - 2, right: lx + 3, bottom: st.timeline_rc.bottom + 2 }, handle_brush);
+    FillRect(hdc, &RECT { left: rx - 3, top: st.timeline_rc.top - 2, right: rx + 3, bottom: st.timeline_rc.bottom + 2 }, handle_brush);
+    let _ = DeleteObject(handle_brush.into());
+
+    let ph_brush = CreateSolidBrush(COLORREF(0x0030_3BFF));
+    FillRect(hdc, &RECT { left: px - 1, top: st.timeline_rc.top - 3, right: px + 2, bottom: st.timeline_rc.bottom + 3 }, ph_brush);
+    let _ = DeleteObject(ph_brush.into());
+
+    let font = CreateFontW(
+        14,
+        0,
+        0,
+        0,
+        500,
+        0,
+        0,
+        0,
+        FONT_CHARSET(1),
+        FONT_OUTPUT_PRECISION(0),
+        FONT_CLIP_PRECISION(0),
+        FONT_QUALITY(5),
+        0,
+        w!("Segoe UI"),
+    );
+    let of = SelectObject(hdc, font.into());
+    let _ = SetBkMode(hdc, TRANSPARENT);
+
+    let draw_btn = |r: RECT, label: &str, fill: COLORREF, fg: COLORREF| {
+        let b = CreateSolidBrush(fill);
+        let p = CreatePen(PS_SOLID, 1, fill);
+        let op = SelectObject(hdc, p.into());
+        let ob = SelectObject(hdc, b.into());
+        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, 7, 7);
+        let _ = SelectObject(hdc, op);
+        let _ = SelectObject(hdc, ob);
+        let _ = DeleteObject(b.into());
+        let _ = DeleteObject(p.into());
+        let _ = SetTextColor(hdc, fg);
+        let mut wl = to_wide(label);
+        let wl_len = wl.len() - 1;
+        let mut rr = r;
+        DrawTextW(hdc, &mut wl[..wl_len], &mut rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    };
+
+    draw_btn(st.btn_play, if st.playing { "暂停" } else { "播放" }, soft_bg, text_col);
+
+    // Info row
+    let info_y = tl_top + 36;
+    let clip_len = (st.trim_end - st.trim_start).max(0.0);
+    let est_mb = fs::metadata(&st.raw_mp4)
+        .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+        .unwrap_or(0.0)
+        * (clip_len / st.duration).clamp(0.05, 1.0);
+    let info_txt = if st.format_gif {
+        format!("{:.1}s – {:.1}s ({:.1}s) · GIF 12fps 去重", st.trim_start, st.trim_end, clip_len)
+    } else {
+        format!("{:.1}s – {:.1}s ({:.1}s) · 约 {:.1} MB", st.trim_start, st.trim_end, clip_len, est_mb)
+    };
+    let _ = SetTextColor(hdc, muted_col);
+    let mut winfo = to_wide(&info_txt);
+    let winfo_len = winfo.len() - 1;
+    let mut irc = RECT { left: pad, top: info_y, right: cw - pad, bottom: info_y + 20 };
+    DrawTextW(hdc, &mut winfo[..winfo_len], &mut irc, DT_VCENTER | DT_SINGLELINE);
+
+    // Bottom action bar
+    let by = ch - 46;
+    st.btn_mp4 = RECT { left: pad, top: by, right: pad + 62, bottom: by + 30 };
+    st.btn_gif = RECT { left: pad + 68, top: by, right: pad + 130, bottom: by + 30 };
+    st.btn_save = RECT { left: cw - pad - 96, top: by, right: cw - pad, bottom: by + 30 };
+    st.btn_copy = RECT { left: st.btn_save.left - 90, top: by, right: st.btn_save.left - 8, bottom: by + 30 };
+    st.btn_discard = RECT { left: st.btn_copy.left - 70, top: by, right: st.btn_copy.left - 8, bottom: by + 30 };
+
+    let accent = COLORREF(0x00FF_7A00);
+    draw_btn(st.btn_mp4, "MP4", if !st.format_gif { accent } else { soft_bg }, if !st.format_gif { COLORREF(0x00FF_FFFF) } else { text_col });
+    draw_btn(st.btn_gif, "GIF", if st.format_gif { accent } else { soft_bg }, if st.format_gif { COLORREF(0x00FF_FFFF) } else { text_col });
+    draw_btn(st.btn_discard, "丢弃", soft_bg, text_col);
+    draw_btn(st.btn_copy, "复制文件", soft_bg, text_col);
+    draw_btn(st.btn_save, "保存退出", accent, COLORREF(0x00FF_FFFF));
+
+    let _ = SelectObject(hdc, of);
+    let _ = DeleteObject(font.into());
+}
+
+fn create_rgb32_reader(path: &Path) -> Option<(IMFSourceReader, u32, u32)> {
+    unsafe {
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 1).ok()?;
+        let attrs = attrs?;
+        let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+        let url = HSTRING::from(path.to_string_lossy().as_ref());
+        let reader = MFCreateSourceReaderFromURL(&url, &attrs).ok()?;
+
+        let out_type: IMFMediaType = MFCreateMediaType().ok()?;
+        out_type
+            .SetGUID(&windows::Win32::Media::MediaFoundation::MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .ok()?;
+        out_type
+            .SetGUID(&windows::Win32::Media::MediaFoundation::MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+            .ok()?;
+        reader
+            .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &out_type)
+            .ok()?;
+
+        let cur = reader
+            .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
+            .ok()?;
+        let frame_size = cur
+            .GetUINT64(&windows::Win32::Media::MediaFoundation::MF_MT_FRAME_SIZE)
+            .ok()?;
+        let w = (frame_size >> 32) as u32;
+        let h = (frame_size & 0xFFFF_FFFF) as u32;
+        Some((reader, w.max(1), h.max(1)))
+    }
+}
+
+fn make_i8_propvariant(val: i64) -> PROPVARIANT {
+    let mut pv = PROPVARIANT::default();
+    unsafe {
+        (*pv.Anonymous.Anonymous).vt = VT_I8;
+        (*pv.Anonymous.Anonymous).Anonymous.hVal = val;
+    }
+    pv
+}
+
+fn decode_frame_bgra(path: &Path, time_sec: f64) -> Option<(Vec<u8>, u32, u32)> {
+    let (reader, w, h) = create_rgb32_reader(path)?;
+    unsafe {
+        let pos = make_i8_propvariant((time_sec.max(0.0) * 10_000_000.0) as i64);
+        let _ = reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos);
+
+        let mut flags = 0u32;
+        let mut sample: Option<IMFSample> = None;
+        reader
+            .ReadSample(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut flags),
+                None,
+                Some(&mut sample),
+            )
+            .ok()?;
+        let sample = sample?;
+        let buf: IMFMediaBuffer = sample.ConvertToContiguousBuffer().ok()?;
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        buf.Lock(&mut ptr, None, Some(&mut len)).ok()?;
+        let need = (w as usize) * (h as usize) * 4;
+        let take = (len as usize).min(need);
+        let mut out = vec![0u8; need];
+        std::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), take);
+        let _ = buf.Unlock();
+        Some((out, w, h))
+    }
+}
+
+fn export_output(st: &TrimState, temp_for_copy: bool) -> Result<PathBuf, String> {
+    let ext = if st.format_gif { "gif" } else { "mp4" };
+    let ts = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let dir = if temp_for_copy {
+        std::env::temp_dir().join("inkcap-rec-cache")
+    } else {
+        st.save_dir.clone()
+    };
+    let _ = fs::create_dir_all(&dir);
+    let out_path = dir.join(format!("{}-{ts}.{ext}", st.filename_prefix));
+
+    if st.format_gif {
+        export_gif(&st.raw_mp4, &out_path, st.trim_start, st.trim_end)?;
+    } else if st.trim_start <= 0.08 && st.trim_end >= st.duration - 0.08 {
+        fs::copy(&st.raw_mp4, &out_path).map_err(|e| format!("copy mp4: {e}"))?;
+    } else {
+        export_trimmed_mp4(&st.raw_mp4, &out_path, st.trim_start, st.trim_end)
+            .or_else(|_| fs::copy(&st.raw_mp4, &out_path).map(|_| ()).map_err(|e| e.to_string()))?;
+    }
+    Ok(out_path)
+}
+
+fn export_trimmed_mp4(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<(), String> {
+    unsafe {
+        let src_url = HSTRING::from(src.to_string_lossy().as_ref());
+        let reader = MFCreateSourceReaderFromURL(&src_url, None)
+            .map_err(|e| format!("reader: {e}"))?;
+        let dst_url = HSTRING::from(dst.to_string_lossy().as_ref());
+        let writer: IMFSinkWriter = MFCreateSinkWriterFromURL(&dst_url, None, None)
+            .map_err(|e| format!("writer: {e}"))?;
+
+        let vid_idx = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        let native_vid = reader
+            .GetNativeMediaType(vid_idx, 0)
+            .map_err(|e| format!("native vid type: {e}"))?;
+        let out_vid = writer
+            .AddStream(&native_vid)
+            .map_err(|e| format!("add vid stream: {e}"))?;
+        writer
+            .SetInputMediaType(out_vid, &native_vid, None)
+            .map_err(|e| format!("set vid input: {e}"))?;
+        writer
+            .BeginWriting()
+            .map_err(|e| format!("begin writing: {e}"))?;
+
+        let start_100ns = (start_sec.max(0.0) * 10_000_000.0) as i64;
+        let end_100ns = (end_sec.max(start_sec + 0.1) * 10_000_000.0) as i64;
+        let pos = make_i8_propvariant(start_100ns);
+        let _ = reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos);
+
+        let mut base_ts: Option<i64> = None;
+        loop {
+            let mut flags = 0u32;
+            let mut ts = 0i64;
+            let mut sample: Option<IMFSample> = None;
+            if reader
+                .ReadSample(vid_idx, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
+                .is_err()
+            {
+                break;
+            }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 || ts > end_100ns {
+                break;
+            }
+            if let Some(s) = sample {
+                let b = *base_ts.get_or_insert(ts);
+                let _ = s.SetSampleTime((ts - b).max(0));
+                let _ = writer.WriteSample(out_vid, &s);
+            }
+        }
+        writer.Finalize().map_err(|e| format!("finalize: {e}"))
+    }
+}
+
+fn mean_frame_diff(a: &[u8], b: &[u8], w: u32, h: u32) -> f64 {
+    if a.len() != b.len() || w == 0 || h == 0 {
+        return 255.0;
+    }
+    let sx = (w / 32).max(1) as usize;
+    let sy = (h / 32).max(1) as usize;
+    let mut sum: u64 = 0;
+    let mut cnt: u64 = 0;
+    let stride = (w as usize) * 4;
+    for y in (0..h as usize).step_by(sy) {
+        let row = y * stride;
+        for x in (0..w as usize).step_by(sx) {
+            let o = row + x * 4;
+            sum += (a[o] as i32 - b[o] as i32).unsigned_abs() as u64;
+            sum += (a[o + 1] as i32 - b[o + 1] as i32).unsigned_abs() as u64;
+            sum += (a[o + 2] as i32 - b[o + 2] as i32).unsigned_abs() as u64;
+            cnt += 3;
+        }
+    }
+    if cnt == 0 { 255.0 } else { sum as f64 / cnt as f64 }
+}
+
+fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<(), String> {
+    let (reader, w, h) = create_rgb32_reader(src).ok_or_else(|| "open reader for GIF failed".to_string())?;
+    let max_edge = 800.0;
+    let scale = (max_edge / (w.max(h) as f64)).min(1.0);
+    let gw = ((w as f64 * scale).round() as u32).max(16);
+    let gh = ((h as f64 * scale).round() as u32).max(16);
+
+    let file = File::create(dst).map_err(|e| format!("create gif: {e}"))?;
+    let mut enc = GifEncoder::new(file, gw as u16, gh as u16, &[])
+        .map_err(|e| format!("gif encoder: {e}"))?;
+    enc.set_repeat(Repeat::Infinite).ok();
+
+    let target_step = 1.0 / 12.0; // 12 fps
+    let start_100ns = (start_sec.max(0.0) * 10_000_000.0) as i64;
+    let end_100ns = (end_sec.max(start_sec + 0.1) * 10_000_000.0) as i64;
+    unsafe {
+        let pos = make_i8_propvariant(start_100ns);
+        let _ = reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos);
+    }
+
+    let mut next_sample_t = start_sec;
+    let mut prev_rgba: Option<Vec<u8>> = None;
+    let mut pending_delay_cs: u16 = 0;
+
+    loop {
+        let mut flags = 0u32;
+        let mut ts = 0i64;
+        let mut sample: Option<IMFSample> = None;
+        let ok = unsafe {
+            reader.ReadSample(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut ts),
+                Some(&mut sample),
+            )
+        };
+        if ok.is_err() || (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 || ts > end_100ns {
+            break;
+        }
+        let sec = ts as f64 / 10_000_000.0;
+        if sec + 0.005 < next_sample_t {
+            continue;
+        }
+        next_sample_t = sec + target_step;
+
+        let Some(s) = sample else { continue };
+        let Ok(buf) = (unsafe { s.ConvertToContiguousBuffer() }) else { continue };
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        if unsafe { buf.Lock(&mut ptr, None, Some(&mut len)) }.is_err() {
+            continue;
+        }
+        let mut rgba = vec![0u8; (gw as usize) * (gh as usize) * 4];
+        let src_slice = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+        let src_stride = (w as usize) * 4;
+        for y in 0..gh as usize {
+            let sy = (y * h as usize) / gh as usize;
+            for x in 0..gw as usize {
+                let sx = (x * w as usize) / gw as usize;
+                let si = sy * src_stride + sx * 4;
+                let di = (y * gw as usize + x) * 4;
+                if si + 3 < src_slice.len() {
+                    rgba[di] = src_slice[si + 2];
+                    rgba[di + 1] = src_slice[si + 1];
+                    rgba[di + 2] = src_slice[si];
+                    rgba[di + 3] = 255;
+                }
+            }
+        }
+        unsafe {
+            let _ = buf.Unlock();
+        }
+
+        // Deduplicate near-identical static frames by extending previous frame delay.
+        if let Some(ref prev) = prev_rgba {
+            if mean_frame_diff(prev, &rgba, gw, gh) < 1.8 {
+                pending_delay_cs = pending_delay_cs.saturating_add(8);
+                continue;
+            }
+            let mut frame = GifFrame::from_rgba_speed(gw as u16, gh as u16, &mut prev.clone(), 12);
+            frame.delay = pending_delay_cs.max(8);
+            let _ = enc.write_frame(&frame);
+        }
+        prev_rgba = Some(rgba);
+        pending_delay_cs = 8; // ~12fps
+    }
+
+    if let Some(mut last) = prev_rgba {
+        let mut frame = GifFrame::from_rgba_speed(gw as u16, gh as u16, &mut last, 12);
+        frame.delay = pending_delay_cs.max(8);
+        let _ = enc.write_frame(&frame);
+    }
+    Ok(())
+}
+
+fn copy_file_to_clipboard(path: &Path) {
+    let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+    wide.push(0);
+    wide.push(0);
+    let header_len = std::mem::size_of::<DROPFILES>();
+    let mut buf = vec![0u8; header_len + wide.len() * 2];
+    let header = DROPFILES {
+        pFiles: header_len as u32,
+        fWide: BOOL(1),
+        ..Default::default()
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(&header as *const _ as *const u8, buf.as_mut_ptr(), header_len);
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr() as *const u8,
+            buf.as_mut_ptr().add(header_len),
+            wide.len() * 2,
+        );
+        if OpenClipboard(None).is_ok() {
+            let _ = EmptyClipboard();
+            if let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, buf.len()) {
+                let ptr = GlobalLock(hg) as *mut u8;
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr, buf.len());
+                    let _ = GlobalUnlock(hg);
+                    let _ = SetClipboardData(
+                        CF_HDROP.0 as u32,
+                        Some(windows::Win32::Foundation::HANDLE(hg.0)),
+                    );
+                }
+            }
+            let _ = CloseClipboard();
+        }
+    }
+    let _ = HGLOBAL(std::ptr::null_mut());
+}

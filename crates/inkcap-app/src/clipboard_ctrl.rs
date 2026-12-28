@@ -294,8 +294,7 @@ impl ClipboardController {
             let _ = p.send_event(AppEvent::ClipboardIpc(ipc));
         }) {
             Ok(panel) => {
-                #[cfg(target_os = "macos")]
-                inkcap_platform::configure_clipboard_panel_window(panel.ns_window());
+                inkcap_platform::configure_clipboard_panel_window(panel.native_window_ptr());
                 self.panel = Some(panel);
                 self.panel_hidden_at = None;
             }

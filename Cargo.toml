@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 license-file = "LICENSE"
 rust-version = "1.80"
@@ -61,6 +61,11 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 
 # Build helpers
 cc = "1"
+winresource = "0.1"
+
+# Windows native bindings & GIF encoder
+windows = "0.62"
+gif = "0.13"
 
 # Workspace crates
 inkcap-core = { path = "crates/inkcap-core" }

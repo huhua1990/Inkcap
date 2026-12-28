@@ -17,6 +17,8 @@ use tao::window::{Window, WindowBuilder, WindowId};
 
 #[cfg(target_os = "macos")]
 use tao::platform::macos::WindowExtMacOS;
+#[cfg(target_os = "windows")]
+use tao::platform::windows::WindowExtWindows;
 
 /// Active capture overlay across one or more displays.
 /// Dropping this struct closes all overlay windows and unmaps every `MmapFrameBuffer`.
@@ -72,18 +74,36 @@ impl OverlaySession {
         let mut displays = Vec::with_capacity(frames.len());
         for frame in frames {
             let logical = frame.logical_rect;
-            let win = WindowBuilder::new()
+            let mut builder = WindowBuilder::new()
                 .with_title("Inkcap Overlay")
                 .with_decorations(false)
-                .with_position(LogicalPosition::new(logical.x, logical.y))
-                .with_inner_size(LogicalSize::new(logical.w, logical.h))
                 .with_always_on_top(true)
-                .with_resizable(false)
+                .with_resizable(false);
+            #[cfg(target_os = "windows")]
+            {
+                let px_x = (logical.x * frame.scale_factor).round() as i32;
+                let px_y = (logical.y * frame.scale_factor).round() as i32;
+                builder = builder
+                    .with_position(tao::dpi::PhysicalPosition::new(px_x, px_y))
+                    .with_inner_size(tao::dpi::PhysicalSize::new(
+                        frame.physical_width,
+                        frame.physical_height,
+                    ));
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                builder = builder
+                    .with_position(LogicalPosition::new(logical.x, logical.y))
+                    .with_inner_size(LogicalSize::new(logical.w, logical.h));
+            }
+            let win = builder
                 .build(event_loop)
                 .map_err(|e| format!("overlay window failed: {e}"))?;
 
             #[cfg(target_os = "macos")]
             configure_overlay_window(win.ns_window());
+            #[cfg(target_os = "windows")]
+            configure_overlay_window(win.hwnd() as *mut std::ffi::c_void);
 
             let win_rc = Rc::new(win);
             let ctx = Context::new(win_rc.clone()).map_err(|e| format!("softbuffer ctx: {e}"))?;

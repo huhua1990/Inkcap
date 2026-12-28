@@ -330,7 +330,7 @@
 
     <!-- 2. HOTKEYS (1:1 Shottr Screenshot 2) -->
     <div class="pane" id="pane-hotkeys">
-      <div class="hk-guide">
+      <div class="hk-guide" id="hkGuide">
         <strong>如何接管系统默认截图快捷键</strong>
         1. 前往「系统设置 → 键盘 → 键盘快捷键」<br />
         <button class="soft-btn" id="openSysBtn" style="margin:6px 0">
@@ -373,7 +373,7 @@
         </div>
       </div>
       <div class="form-row">
-        <div class="fl">Retina 截图缩放</div>
+        <div class="fl" id="dpiScaleLabel">Retina 截图缩放</div>
         <div class="fr">
           <label class="chk"><input type="checkbox" id="downscale1x" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>保存时缩小为 1× 尺寸</label>
         </div>
@@ -390,9 +390,9 @@
 
     <!-- 4. EXTERNAL AI -->
     <div class="pane" id="pane-ai">
-      <div class="privacy-pill">
+      <div class="privacy-pill" id="aiPrivacyPill">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-        默认零外联：仅主动触发 AI 时发送。API Key 加密存系统 Keychain。
+        <span id="aiPrivacyTxt">默认零外联：仅主动触发 AI 时发送。API Key 加密存系统 Keychain。</span>
       </div>
       <div class="prov-grid" id="provGrid"></div>
       <div class="form-row"><div class="fl">Base URL</div><div class="fr"><input class="mac-in mono" id="provUrl" style="width:240px" /></div></div>
@@ -591,8 +591,8 @@
           </select>
         </div>
       </div>
-      <hr class="sep" />
-      <div class="form-row">
+      <hr class="sep" id="cbAxSep" />
+      <div class="form-row" id="cbAxRow">
         <div class="fl">辅助功能权限</div>
         <div class="fr">
           <span id="cbAxBadge" style="font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:var(--warn-bg);color:var(--warn-fg)">未授权 · 仅复制</span>
@@ -620,7 +620,7 @@
   const sendIpc = (msg) => {
     if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
   };
-  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  let isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   let cfg = null;
   let conflicts = {};
   let hasClipboardFeature = false;
@@ -703,7 +703,14 @@
         return p.toUpperCase();
       }).join("");
     }
-    return parts.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join("+");
+    return parts.map(p => {
+      const l = p.toLowerCase();
+      if (l === "control" || l === "ctrl") return "Ctrl";
+      if (l === "alt" || l === "option" || l === "opt") return "Alt";
+      if (l === "shift") return "Shift";
+      if (l === "super" || l === "command" || l === "cmd" || l === "meta") return "Win";
+      return p.toUpperCase();
+    }).join("+");
   }
 
   function eventToSpec(e) {
@@ -958,16 +965,39 @@
     toast("AI 配置已保存");
   };
 
+  function applyPlatformCopy() {
+    if (isMac) return;
+    const guide = document.getElementById("hkGuide");
+    if (guide) {
+      guide.innerHTML = `<strong>全局快捷键说明</strong>若某组快捷键显示「冲突」，表示已被系统或其他软件（如微信、QQ、PowerToys）占用。点击右侧胶囊即可重新录制。`;
+    }
+    const dpiLbl = document.getElementById("dpiScaleLabel");
+    if (dpiLbl) dpiLbl.textContent = "高 DPI 截图缩放";
+    const privTxt = document.getElementById("aiPrivacyTxt");
+    if (privTxt) privTxt.textContent = "默认零外联：仅主动触发 AI 时发送。API Key 加密存 Windows 凭据管理器。";
+    const recRetina = document.getElementById("recRetina2x");
+    if (recRetina && recRetina.parentElement) {
+      recRetina.parentElement.lastChild.textContent = "保留高 DPI 原生分辨率";
+    }
+    const axSep = document.getElementById("cbAxSep");
+    const axRow = document.getElementById("cbAxRow");
+    if (axSep) axSep.style.display = "none";
+    if (axRow) axRow.style.display = "none";
+  }
+
   const applyInitialSettings = () => {
     if (window.__INKCAP_SETTINGS_INIT__) {
       const init = window.__INKCAP_SETTINGS_INIT__;
       delete window.__INKCAP_SETTINGS_INIT__;
+      if (init.platform) isMac = init.platform === "macos";
       hasClipboardFeature = !!init.has_clipboard_feature;
+      applyPlatformCopy();
       window.__inkcapLoadSettings(init.config, init.conflicts);
       if (init.clipboard_meta) {
         window.__inkcapUpdateClipboardMeta(init.clipboard_meta);
       }
     } else {
+      applyPlatformCopy();
       requestAnimationFrame(syncWindowHeight);
     }
   };

@@ -30,7 +30,7 @@ mod tests {
         let mut rgba = vec![0u8; 4 * 2 * 4];
         rgba[0..4].copy_from_slice(&[12, 34, 56, 255]);
         let buf = MmapFrameBuffer::from_rgba(4, 2, 2.0, &rgba).expect("mmap alloc");
-        assert!(buf.is_mmap_backed() || cfg!(not(unix)));
+        assert!(buf.is_mmap_backed() || cfg!(all(not(unix), not(windows))));
         assert_eq!(buf.pixel_at(0, 0), Some([12, 34, 56, 255]));
         assert_eq!(buf.pixel_at(4, 0), None);
     }

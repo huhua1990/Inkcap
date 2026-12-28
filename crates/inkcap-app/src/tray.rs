@@ -60,10 +60,14 @@ impl TrayController {
             #[cfg(feature = "clipboard")]
             clipboard_hotkey,
         );
-        let tray = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_tooltip("Inkcap")
-            .with_icon_templated(icon)
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu));
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(icon);
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(icon);
+        let tray = builder
             .build()
             .map_err(|e| format!("failed to create tray icon: {e}"))?;
         Ok(Self {
@@ -270,13 +274,13 @@ fn build_tray_menu(
         "偏好设置…",
         true,
         make_menu_icon(IconKind::Gear, fg),
-        parse_accelerator("Super+Comma"),
+        parse_accelerator(if cfg!(target_os = "macos") { "Super+Comma" } else { "Control+Comma" }),
     ));
     let _ = menu.append(&MenuItem::with_id(
         MENU_QUIT,
         "退出 Inkcap",
         true,
-        parse_accelerator("Super+Q"),
+        parse_accelerator(if cfg!(target_os = "macos") { "Super+Q" } else { "Control+Q" }),
     ));
     menu
 }
@@ -324,10 +328,31 @@ fn build_tray_icon() -> Result<Icon, String> {
             }
             let alpha = ((hits * 255 + 8) / 16).min(255) as u8;
             let idx = (y * size + x) * 4;
-            rgba[idx] = 255;
-            rgba[idx + 1] = 255;
-            rgba[idx + 2] = 255;
-            rgba[idx + 3] = alpha;
+            if cfg!(target_os = "macos") {
+                // macOS uses pure-white template alpha mask tinted by Menu Bar
+                rgba[idx] = 255;
+                rgba[idx + 1] = 255;
+                rgba[idx + 2] = 255;
+                rgba[idx + 3] = alpha;
+            } else {
+                // Windows taskbar can be light or dark: crisp slate squircle with white 'i' cutout
+                // backed by subtle bright interior dot/stem visibility.
+                let ddx = x as f64 + 0.5 - 22.0;
+                let ddy = y as f64 + 0.5 - 15.0;
+                let in_dot = ddx * ddx + ddy * ddy <= 2.35 * 2.35;
+                let in_stem = inside_rounded_rect(x as f64 + 0.5, y as f64 + 0.5, 19.95, 20.0, 24.05, 30.8, 1.5);
+                if in_dot || in_stem {
+                    rgba[idx] = 255;
+                    rgba[idx + 1] = 255;
+                    rgba[idx + 2] = 255;
+                    rgba[idx + 3] = 255;
+                } else if alpha > 0 {
+                    rgba[idx] = 28;
+                    rgba[idx + 1] = 32;
+                    rgba[idx + 2] = 42;
+                    rgba[idx + 3] = alpha;
+                }
+            }
         }
     }
 
