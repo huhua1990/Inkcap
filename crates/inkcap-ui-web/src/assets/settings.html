@@ -261,6 +261,10 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
       录屏
     </button>
+    <button class="ptab" data-pane="clipboard" id="tabClipboard" style="display:none">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="6" y="4.5" width="12" height="16" rx="2.2"/><rect x="9" y="2.5" width="6" height="4" rx="1.2"/><path d="M9 11h6M9 15h4"/></svg>
+      剪贴板
+    </button>
   </nav>
 
   <main>
@@ -540,6 +544,71 @@
         </div>
       </div>
     </div>
+
+    <!-- 7. CLIPBOARD (Only shown in Full build) -->
+    <div class="pane" id="pane-clipboard">
+      <div class="form-row">
+        <div class="fl">剪贴板工具</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="cbEnabled" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>启用剪贴板历史 / 片段 / 快链</label>
+        </div>
+      </div>
+      <div class="form-row top" style="margin-top:-4px;margin-bottom:8px">
+        <div></div>
+        <div class="help-note">关闭后将立即停止后台监听、释放内存索引、销毁面板并注销快捷键（零额外占用）。</div>
+      </div>
+      <div class="form-row">
+        <div class="fl">全局关键词展开</div>
+        <div class="fr">
+          <label class="chk"><input type="checkbox" id="cbAutoExpand" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>输入 Snippet 关键词自动替换</label>
+        </div>
+      </div>
+      <hr class="sep" />
+      <div class="form-row">
+        <div class="fl">历史上限</div>
+        <div class="fr">
+          <input class="mac-in mono" id="cbMaxHist" type="number" min="20" max="2000" style="width:80px;text-align:center" />
+          <span style="font-size:11.5px;color:var(--muted)">条（钉选免淘汰）</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">图片上限</div>
+        <div class="fr">
+          <input class="mac-in mono" id="cbMaxImg" type="number" min="5" max="200" style="width:68px;text-align:center" />
+          <span style="font-size:11.5px;color:var(--muted)">张 · 单图上限</span>
+          <input class="mac-in mono" id="cbMaxImgMb" type="number" min="1" max="50" style="width:58px;text-align:center" />
+          <span style="font-size:11.5px;color:var(--muted)">MB</span>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">面板闲置回收</div>
+        <div class="fr">
+          <select class="mac-sel" id="cbIdleTtl" style="width:160px">
+            <option value="0">关闭后立即销毁</option>
+            <option value="15">15 秒后销毁</option>
+            <option value="20">20 秒后销毁（推荐）</option>
+            <option value="30">30 秒后销毁</option>
+          </select>
+        </div>
+      </div>
+      <hr class="sep" />
+      <div class="form-row">
+        <div class="fl">辅助功能权限</div>
+        <div class="fr">
+          <span id="cbAxBadge" style="font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:var(--warn-bg);color:var(--warn-fg)">未授权 · 仅复制</span>
+          <button type="button" class="soft-btn" id="cbOpenAxBtn" style="height:25px;padding:0 10px;font-size:11px">前往设置</button>
+          <button type="button" class="soft-btn" id="cbRefreshAxBtn" style="height:25px;padding:0 10px;font-size:11px">重新检测</button>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="fl">本地存储与维护</div>
+        <div class="fr">
+          <span id="cbDiskInfo" style="font-size:11.5px;color:var(--muted)">0 条 · 0 KB</span>
+          <button type="button" class="soft-btn" id="cbClearUnpinnedBtn" style="height:25px;padding:0 10px;font-size:11px">清空非钉选</button>
+          <button type="button" class="soft-btn" id="cbClearAllBtn" style="height:25px;padding:0 10px;font-size:11px;color:#ff3b30">清空全部</button>
+        </div>
+      </div>
+    </div>
   </main>
 
   <div class="toast" id="toast">
@@ -554,6 +623,7 @@
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   let cfg = null;
   let conflicts = {};
+  let hasClipboardFeature = false;
   let recKey = null;
   let tt = null;
 
@@ -659,7 +729,8 @@
     if (e.key === "Escape") { recKey = null; renderHotkeys(); return; }
     const spec = eventToSpec(e);
     if (spec) {
-      cfg.hotkeys[recKey] = spec;
+      if (recKey === "clipboard_history" && cfg.clipboard) cfg.clipboard.hotkey = spec;
+      else cfg.hotkeys[recKey] = spec;
       recKey = null;
       renderHotkeys();
       commitCfg("快捷键已更新");
@@ -677,8 +748,11 @@
       ["instant_ocr", "快捷文字 OCR"],
       ["record", "屏幕录制 (V1.1)"],
     ];
+    if (hasClipboardFeature && cfg.clipboard) {
+      defs.push(["clipboard_history", "剪贴板历史"]);
+    }
     document.getElementById("hkCard").innerHTML = defs.map(([k, label]) => {
-      const val = cfg.hotkeys[k] || "";
+      const val = k === "clipboard_history" ? (cfg.clipboard ? (cfg.clipboard.hotkey || "") : "") : (cfg.hotkeys[k] || "");
       const shown = fmtHotkey(val);
       const isRec = recKey === k;
       const cf = conflicts[k] ? `<span class="conflict-tag">冲突</span>` : "";
@@ -706,7 +780,8 @@
     document.querySelectorAll("[data-clr]").forEach(x => {
       x.onclick = (e) => {
         e.stopPropagation();
-        cfg.hotkeys[x.dataset.clr] = "";
+        if (x.dataset.clr === "clipboard_history" && cfg.clipboard) cfg.clipboard.hotkey = "";
+        else cfg.hotkeys[x.dataset.clr] = "";
         if (recKey === x.dataset.clr) recKey = null;
         renderHotkeys();
         commitCfg("已清除快捷键");
@@ -777,9 +852,36 @@
     document.getElementById("recMic").checked = !!c.recording.capture_microphone;
     document.getElementById("recCopyAfterSave").checked = c.recording.copy_after_save !== false;
 
+    if (hasClipboardFeature && c.clipboard) {
+      document.getElementById("tabClipboard").style.display = "flex";
+      document.getElementById("cbEnabled").checked = c.clipboard.enabled !== false;
+      document.getElementById("cbAutoExpand").checked = c.clipboard.snippet_auto_expand !== false;
+      document.getElementById("cbMaxHist").value = c.clipboard.max_history || 200;
+      document.getElementById("cbMaxImg").value = c.clipboard.max_images || 30;
+      document.getElementById("cbMaxImgMb").value = c.clipboard.max_image_mb || 10;
+      document.getElementById("cbIdleTtl").value = String(c.clipboard.panel_idle_ttl_secs ?? 20);
+    }
+
     renderHotkeys();
     renderProviders();
     requestAnimationFrame(syncWindowHeight);
+  };
+
+  window.__inkcapUpdateClipboardMeta = (meta) => {
+    if (!meta) return;
+    const badge = document.getElementById("cbAxBadge");
+    if (meta.accessibility_trusted) {
+      badge.textContent = "已授权 · 支持直贴与自动展开";
+      badge.style.background = "var(--ok-bg)";
+      badge.style.color = "var(--ok-fg)";
+    } else {
+      badge.textContent = "未授权 · 仅复制";
+      badge.style.background = "var(--warn-bg)";
+      badge.style.color = "var(--warn-fg)";
+    }
+    const bytes = meta.disk_bytes || 0;
+    const sizeText = bytes < 1024 ? bytes + " B" : (bytes < 1048576 ? (bytes / 1024).toFixed(1) + " KB" : (bytes / 1048576).toFixed(2) + " MB");
+    document.getElementById("cbDiskInfo").textContent = `${meta.history_count || 0} 条 · ${sizeText}`;
   };
 
   // Auto-save bindings
@@ -817,6 +919,16 @@
 
   document.getElementById("openSysBtn").onclick = () => sendIpc({ action: "open_system_shortcuts" });
   document.getElementById("pickDirBtn").onclick = () => sendIpc({ action: "pick_save_folder" });
+  document.getElementById("cbEnabled").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.enabled = e.target.checked; commitCfg(e.target.checked ? "剪贴板工具已启用" : "剪贴板工具已关闭并释放资源"); } };
+  document.getElementById("cbAutoExpand").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.snippet_auto_expand = e.target.checked; commitCfg("已保存"); } };
+  document.getElementById("cbMaxHist").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.max_history = Math.max(20, Math.min(2000, Number(e.target.value) || 200)); commitCfg("已保存"); } };
+  document.getElementById("cbMaxImg").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.max_images = Math.max(5, Math.min(200, Number(e.target.value) || 30)); commitCfg("已保存"); } };
+  document.getElementById("cbMaxImgMb").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.max_image_mb = Math.max(1, Math.min(50, Number(e.target.value) || 10)); commitCfg("已保存"); } };
+  document.getElementById("cbIdleTtl").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.panel_idle_ttl_secs = Number(e.target.value); commitCfg("已保存"); } };
+  document.getElementById("cbOpenAxBtn").onclick = () => sendIpc({ action: "open_accessibility_settings" });
+  document.getElementById("cbRefreshAxBtn").onclick = () => sendIpc({ action: "refresh_accessibility_status" });
+  document.getElementById("cbClearUnpinnedBtn").onclick = () => { sendIpc({ action: "clear_clipboard_history", keep_pinned: true }); toast("已清空非钉选记录"); };
+  document.getElementById("cbClearAllBtn").onclick = () => { sendIpc({ action: "clear_clipboard_history", keep_pinned: false }); toast("已清空全部记录"); };
   document.getElementById("resetHkBtn").onclick = () => {
     cfg.hotkeys.fullscreen = isMac ? "Shift+Super+1" : "Control+Shift+1";
     cfg.hotkeys.capture = isMac ? "Alt+Super+A" : "Control+Shift+A";
@@ -826,6 +938,9 @@
     cfg.hotkeys.delay_capture = "";
     cfg.hotkeys.instant_ocr = isMac ? "Control+Alt+Super+O" : "Control+Alt+O";
     cfg.hotkeys.record = isMac ? "Alt+Super+R" : "Control+Shift+R";
+    if (hasClipboardFeature && cfg.clipboard) {
+      cfg.clipboard.hotkey = isMac ? "Shift+Super+V" : "Control+Shift+V";
+    }
     renderHotkeys();
     commitCfg("已恢复默认快捷键");
   };
@@ -847,7 +962,11 @@
     if (window.__INKCAP_SETTINGS_INIT__) {
       const init = window.__INKCAP_SETTINGS_INIT__;
       delete window.__INKCAP_SETTINGS_INIT__;
+      hasClipboardFeature = !!init.has_clipboard_feature;
       window.__inkcapLoadSettings(init.config, init.conflicts);
+      if (init.clipboard_meta) {
+        window.__inkcapUpdateClipboardMeta(init.clipboard_meta);
+      }
     } else {
       requestAnimationFrame(syncWindowHeight);
     }

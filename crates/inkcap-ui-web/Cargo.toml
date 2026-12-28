@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 
+[features]
+default = []
+clipboard = ["inkcap-core/clipboard"]
+
 [dependencies]
 inkcap-core.workspace = true
 inkcap-ai.workspace = true

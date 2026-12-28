@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Inkcap Clipboard</title>
+<style>
+  :root {
+    --bg: rgba(248, 248, 250, 0.96);
+    --sidebar: rgba(255, 255, 255, 0.72);
+    --panel: #ffffff;
+    --bar: rgba(242, 242, 245, 0.9);
+    --hover: rgba(0, 0, 0, 0.045);
+    --sel-bg: rgba(0, 122, 255, 0.12);
+    --sel-border: rgba(0, 122, 255, 0.35);
+    --border: rgba(0, 0, 0, 0.10);
+    --sep: rgba(0, 0, 0, 0.075);
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --accent: #007aff;
+    --accent-fg: #ffffff;
+    --ok-bg: rgba(52, 199, 89, 0.14);
+    --ok-fg: #1f7a34;
+    --warn-bg: rgba(255, 149, 0, 0.16);
+    --warn-fg: #b25000;
+    --danger: #ff3b30;
+    --chip-bg: rgba(0, 0, 0, 0.055);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: rgba(28, 29, 34, 0.96);
+      --sidebar: rgba(34, 35, 41, 0.85);
+      --panel: #222328;
+      --bar: rgba(24, 25, 29, 0.92);
+      --hover: rgba(255, 255, 255, 0.06);
+      --sel-bg: rgba(10, 132, 255, 0.22);
+      --sel-border: rgba(10, 132, 255, 0.5);
+      --border: rgba(255, 255, 255, 0.11);
+      --sep: rgba(255, 255, 255, 0.08);
+      --text: #f5f5f7;
+      --muted: #98989d;
+      --accent: #0a84ff;
+      --accent-fg: #ffffff;
+      --ok-bg: rgba(48, 209, 88, 0.16);
+      --ok-fg: #30d158;
+      --warn-bg: rgba(255, 159, 10, 0.20);
+      --warn-fg: #ff9f0a;
+      --danger: #ff453a;
+      --chip-bg: rgba(255, 255, 255, 0.08);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    font-size: 12.5px;
+    border-radius: 14px;
+    border: 0.5px solid var(--border);
+  }
+  button, input, textarea { font-family: inherit; }
+
+  /* Top search & tabs header */
+  .header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px 9px;
+    background: var(--bar);
+    border-bottom: 0.5px solid var(--sep);
+    flex-shrink: 0;
+  }
+  .search-wrap {
+    flex: 1; display: flex; align-items: center; gap: 7px;
+    height: 32px; padding: 0 10px; border-radius: 8px;
+    background: var(--panel); border: 0.5px solid var(--border);
+  }
+  .search-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2.5px rgba(0, 122, 255, 0.16);
+  }
+  .search-in {
+    flex: 1; border: none; background: transparent; color: var(--text);
+    font-size: 13px; outline: none; min-width: 0;
+  }
+  .seg {
+    display: inline-flex; padding: 2px; border-radius: 8px;
+    background: var(--chip-bg); gap: 1px; flex-shrink: 0;
+  }
+  .seg button {
+    border: none; background: transparent; color: var(--muted);
+    padding: 4px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 500;
+    cursor: pointer; white-space: nowrap;
+  }
+  .seg button.active {
+    background: var(--panel); color: var(--text); font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.12);
+  }
+  .hdr-btn {
+    height: 28px; padding: 0 9px; border-radius: 7px;
+    border: 0.5px solid var(--border); background: var(--panel); color: var(--text);
+    font-size: 11.5px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .hdr-btn:hover { background: var(--hover); }
+  .hdr-btn.paused { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
+  .hdr-btn.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+
+  /* Filter pills row */
+  .filters {
+    display: flex; align-items: center; gap: 5px;
+    padding: 6px 12px; border-bottom: 0.5px solid var(--sep);
+    background: var(--bg); flex-shrink: 0;
+  }
+  .filters.hidden { display: none; }
+  .chip {
+    border: none; background: transparent; color: var(--muted);
+    padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 500;
+    cursor: pointer;
+  }
+  .chip:hover { background: var(--chip-bg); color: var(--text); }
+  .chip.active { background: var(--sel-bg); color: var(--accent); font-weight: 600; }
+  .filters-right { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+  .link-btn {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 11px; cursor: pointer; padding: 2px 6px; border-radius: 5px;
+  }
+  .link-btn:hover { background: var(--chip-bg); color: var(--text); }
+  .link-btn.danger:hover { color: var(--danger); }
+
+  /* Main split workspace */
+  .main { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+  .list-col {
+    width: 300px; flex-shrink: 0;
+    border-right: 0.5px solid var(--sep);
+    background: var(--sidebar);
+    overflow-y: auto; padding: 6px;
+  }
+  .row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 8px; border-radius: 8px; cursor: pointer;
+    border: 0.5px solid transparent; margin-bottom: 2px;
+  }
+  .row:hover { background: var(--hover); }
+  .row.selected {
+    background: var(--sel-bg);
+    border-color: var(--sel-border);
+  }
+  .row-ico {
+    width: 26px; height: 26px; border-radius: 6px; flex-shrink: 0;
+    display: grid; place-items: center; background: var(--chip-bg);
+    color: var(--muted); font-size: 10px; font-weight: 700; overflow: hidden;
+  }
+  .row-ico img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .swatch-dot { width: 18px; height: 18px; border-radius: 5px; border: 0.5px solid rgba(0,0,0,0.18); }
+  .row-body { flex: 1; min-width: 0; }
+  .row-title {
+    font-size: 12px; font-weight: 500; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .row-sub {
+    display: flex; align-items: center; gap: 5px;
+    font-size: 10.5px; color: var(--muted); margin-top: 2px;
+  }
+  .pin-mark { color: var(--accent); font-size: 10px; flex-shrink: 0; }
+  .kw-pill {
+    font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 10px;
+    padding: 1px 6px; border-radius: 5px;
+    background: var(--sel-bg); color: var(--accent); font-weight: 600;
+  }
+
+  /* Preview column */
+  .preview-col {
+    flex: 1; display: flex; flex-direction: column; min-width: 0;
+    background: var(--panel); overflow: hidden;
+  }
+  .preview-body {
+    flex: 1; overflow-y: auto; padding: 14px 16px; min-height: 0;
+  }
+  .preview-text {
+    white-space: pre-wrap; word-break: break-word;
+    font-size: 12.5px; line-height: 1.62; color: var(--text);
+    margin: 0; font-family: "SF Mono", ui-monospace, Menlo, "PingFang SC", monospace;
+  }
+  .preview-img-wrap {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 180px; border-radius: 9px; padding: 10px;
+    background: repeating-conic-gradient(rgba(128,128,128,0.10) 0% 25%, transparent 0% 50%) 50% / 14px 14px;
+    border: 0.5px solid var(--sep);
+  }
+  .preview-img-wrap img { max-width: 100%; max-height: 235px; border-radius: 5px; }
+  .color-card {
+    border-radius: 12px; height: 118px; width: 100%;
+    border: 0.5px solid rgba(0,0,0,0.12); margin-bottom: 12px;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12);
+  }
+  .color-meta { font-family: "SF Mono", ui-monospace, monospace; font-size: 13px; font-weight: 600; }
+  .file-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; background: var(--chip-bg); margin-bottom: 6px;
+    font-family: "SF Mono", ui-monospace, monospace; font-size: 11px;
+  }
+  .file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+
+  .edit-area, .form-input, .form-area {
+    width: 100%; border-radius: 8px; padding: 9px 10px;
+    border: 0.5px solid var(--border); background: var(--bg); color: var(--text);
+    font-size: 12px; outline: none;
+  }
+  .edit-area:focus, .form-input:focus, .form-area:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2.5px rgba(0, 122, 255, 0.16);
+  }
+  .edit-area {
+    height: 100%; min-height: 210px; resize: none;
+    font-family: "SF Mono", ui-monospace, Menlo, "PingFang SC", monospace; line-height: 1.55;
+  }
+  .form-lbl { font-size: 11px; font-weight: 600; color: var(--muted); margin: 8px 0 4px; display: block; }
+  .form-area { min-height: 115px; resize: vertical; font-family: "SF Mono", ui-monospace, Menlo, monospace; line-height: 1.5; }
+  .form-hint { font-size: 10.5px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+
+  .meta-bar {
+    padding: 8px 14px; border-top: 0.5px solid var(--sep);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 10.5px; color: var(--muted); flex-shrink: 0;
+  }
+  .acts-bar {
+    padding: 7px 10px; border-top: 0.5px solid var(--sep);
+    background: var(--bar); display: flex; flex-wrap: wrap; gap: 5px;
+    align-items: center; flex-shrink: 0;
+  }
+  .act-btn {
+    height: 26px; padding: 0 9px; border-radius: 6px;
+    border: 0.5px solid var(--border); background: var(--panel); color: var(--text);
+    font-size: 11px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .act-btn:hover { background: var(--hover); }
+  .act-btn.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+  .act-btn.danger:hover { background: rgba(255,59,48,0.14); color: var(--danger); border-color: transparent; }
+  .act-kbd { opacity: 0.65; font-size: 9.5px; font-family: "SF Mono", monospace; }
+
+  /* Inline snippet-save sheet */
+  .inline-sheet {
+    padding: 10px 14px; border-top: 0.5px solid var(--sep);
+    background: var(--bar); display: flex; flex-direction: column; gap: 7px;
+  }
+  .inline-row { display: flex; gap: 8px; }
+
+  /* Empty state */
+  .empty {
+    height: 100%; display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    color: var(--muted); gap: 6px; padding: 24px; text-align: center;
+  }
+
+  /* Bottom status footer */
+  .footer {
+    height: 30px; padding: 0 12px; background: var(--bar);
+    border-top: 0.5px solid var(--sep);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px; color: var(--muted); flex-shrink: 0;
+  }
+  .perm-warn {
+    border: none; background: var(--warn-bg); color: var(--warn-fg);
+    padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+  <header class="header">
+    <div class="search-wrap">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.55;flex-shrink:0"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input class="search-in" id="searchInput" placeholder="搜索剪贴板历史…" autocomplete="off" spellcheck="false" />
+    </div>
+    <div class="seg" id="tabSeg">
+      <button type="button" class="active" data-tab="history">剪贴板</button>
+      <button type="button" data-tab="snippets">片段</button>
+      <button type="button" data-tab="quicklinks">快链</button>
+    </div>
+    <button type="button" class="hdr-btn" id="pauseBtn" title="暂停/恢复剪贴板监听">监听中</button>
+    <button type="button" class="hdr-btn primary" id="newBtn" style="display:none">+ 新建</button>
+  </header>
+
+  <div class="filters" id="filterRow">
+    <button type="button" class="chip active" data-filter="all">全部</button>
+    <button type="button" class="chip" data-filter="pinned">已钉选</button>
+    <button type="button" class="chip" data-filter="text">文本</button>
+    <button type="button" class="chip" data-filter="image">图片</button>
+    <button type="button" class="chip" data-filter="link">链接</button>
+    <button type="button" class="chip" data-filter="color">颜色</button>
+    <button type="button" class="chip" data-filter="files">文件</button>
+    <div class="filters-right">
+      <button type="button" class="link-btn danger" id="clearUnpinnedBtn">清空非钉选</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="list-col" id="listCol"></div>
+    <div class="preview-col">
+      <div class="preview-body" id="previewBody"></div>
+      <div class="inline-sheet" id="saveSnippetSheet" style="display:none">
+        <div style="font-size:11px;font-weight:600">转存为 Snippet 片段</div>
+        <div class="inline-row">
+          <input class="form-input" id="ssName" placeholder="名称（如：公司邮箱）" />
+          <input class="form-input" id="ssKeyword" placeholder="关键词（如：;mail）" style="width:150px" />
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:6px">
+          <button type="button" class="act-btn" id="ssCancel">取消</button>
+          <button type="button" class="act-btn primary" id="ssConfirm">保存片段</button>
+        </div>
+      </div>
+      <div class="meta-bar" id="metaBar"></div>
+      <div class="acts-bar" id="actsBar"></div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span id="shortcutHint">↑↓ 选择 · Enter 粘贴 · ⌘C 复制 · ⌘P 钉选 · ⌘E 编辑 · ⌘S 转片段 · ⌘I 问 AI · Esc 隐藏</span>
+    <button type="button" class="perm-warn" id="permBtn" style="display:none">仅复制模式 · 开启直贴</button>
+  </footer>
+
+<script>
+  const sendIpc = (msg) => {
+    if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
+  };
+
+  let state = {
+    entries: [],
+    snippets: [],
+    quicklinks: [],
+    paused: false,
+    accessibility_trusted: false,
+    clipboard_preview: "",
+  };
+  let tab = "history"; // history | snippets | quicklinks
+  let filter = "all";
+  let query = "";
+  let selectedId = null;
+  let editingEntryId = null;
+  let editingDraft = "";
+  let savingSnippet = false;
+  let editingForm = null; // { kind: 'snippet'|'quicklink', id: string|null, name, keyword, content, template }
+  const fullImgCache = new Map();
+
+  function esc(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function relTime(ms) {
+    const diff = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diff < 10) return "刚刚";
+    if (diff < 60) return diff + "秒前";
+    if (diff < 3600) return Math.floor(diff / 60) + "分钟前";
+    if (diff < 86400) return Math.floor(diff / 3600) + "小时前";
+    const d = new Date(ms);
+    return (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function fmtBytes(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function hexToRgbLabel(hex) {
+    if (!hex || !hex.startsWith("#")) return "";
+    const h = hex.slice(1);
+    if (h.length !== 6 && h.length !== 8) return "";
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+
+  function filteredEntries() {
+    const q = query.trim().toLowerCase();
+    const list = state.entries.filter(e => {
+      const fk = filter;
+      if (fk === "pinned" && !e.pinned) return false;
+      if (fk !== "all" && fk !== "pinned" && e.kind !== fk) return false;
+      if (!q) return true;
+      return (e.preview || "").toLowerCase().includes(q)
+        || (e.text || "").toLowerCase().includes(q)
+        || (e.source_app || "").toLowerCase().includes(q)
+        || (e.color_hex || "").toLowerCase().includes(q)
+        || (e.files || []).some(f => f.toLowerCase().includes(q));
+    });
+    list.sort((a, b) => (b.pinned - a.pinned) || (b.created_at - a.created_at));
+    return list;
+  }
+
+  function filteredSnippets() {
+    const q = query.trim().toLowerCase();
+    return state.snippets.filter(s => !q
+      || (s.name || "").toLowerCase().includes(q)
+      || (s.keyword || "").toLowerCase().includes(q)
+      || (s.content || "").toLowerCase().includes(q));
+  }
+
+  function filteredQuicklinks() {
+    const q = query.trim().toLowerCase();
+    return state.quicklinks.filter(l => !q
+      || (l.name || "").toLowerCase().includes(q)
+      || (l.template || "").toLowerCase().includes(q));
+  }
+
+  function currentList() {
+    if (tab === "history") return filteredEntries();
+    if (tab === "snippets") return filteredSnippets();
+    return filteredQuicklinks();
+  }
+
+  function ensureSelection() {
+    const list = currentList();
+    if (!list.length) { selectedId = null; return null; }
+    let found = list.find(x => x.id === selectedId);
+    if (!found) {
+      found = list[0];
+      selectedId = found.id;
+    }
+    return found;
+  }
+
+  function kindBadgeIcon(e) {
+    if (e.kind === "color") return `<div class="swatch-dot" style="background:${esc(e.color_hex || "#888")}"></div>`;
+    if (e.kind === "image" && e.thumb_data_url) return `<img src="${e.thumb_data_url}" alt="" />`;
+    const map = { text: "T", link: "↗", email: "@", files: "⌘", image: "IMG" };
+    return esc(map[e.kind] || "T");
+  }
+
+  function renderHeaderState() {
+    document.querySelectorAll("#tabSeg button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+    document.getElementById("filterRow").classList.toggle("hidden", tab !== "history");
+    document.getElementById("newBtn").style.display = tab === "history" ? "none" : "inline-flex";
+    const ph = tab === "history" ? "搜索剪贴板历史…" : (tab === "snippets" ? "搜索片段名称或关键词…" : "搜索快捷跳转…");
+    document.getElementById("searchInput").placeholder = ph;
+
+    const pauseBtn = document.getElementById("pauseBtn");
+    pauseBtn.classList.toggle("paused", !!state.paused);
+    pauseBtn.textContent = state.paused ? "已暂停" : "监听中";
+
+    const permBtn = document.getElementById("permBtn");
+    permBtn.style.display = state.accessibility_trusted ? "none" : "inline-flex";
+
+    const hint = document.getElementById("shortcutHint");
+    hint.textContent = tab === "history"
+      ? "↑↓ 选择 · Enter 粘贴 · ⌘C 复制 · ⌘P 钉选 · ⌘E 编辑 · ⌘S 转片段 · ⌘I 问 AI"
+      : (tab === "snippets"
+        ? "↑↓ 选择 · Enter 插入 · ⌘C 复制 · ⌘⌫ 删除 · 右上角新建片段"
+        : "↑↓ 选择 · Enter 打开 · ⌘⌫ 删除 · 右上角新建快链");
+  }
+
+  function renderList(sel) {
+    const col = document.getElementById("listCol");
+    const list = currentList();
+    if (!list.length) {
+      const msg = tab === "history" ? "暂无匹配的剪贴板记录" : (tab === "snippets" ? "暂无文本片段，点右上角新建" : "暂无快捷跳转，点右上角新建");
+      col.innerHTML = `<div class="empty">${msg}</div>`;
+      return;
+    }
+
+    if (tab === "history") {
+      col.innerHTML = list.map(e => `
+        <div class="row ${sel && sel.id === e.id ? "selected" : ""}" data-id="${esc(e.id)}">
+          <div class="row-ico">${kindBadgeIcon(e)}</div>
+          <div class="row-body">
+            <div class="row-title">${esc(e.preview)}</div>
+            <div class="row-sub">
+              ${e.pinned ? `<span class="pin-mark">★</span>` : ""}
+              <span>${esc(e.source_app || "系统")}</span>
+              <span>·</span>
+              <span>${relTime(e.created_at)}</span>
+            </div>
+          </div>
+        </div>
+      `).join("");
+    } else if (tab === "snippets") {
+      col.innerHTML = list.map(s => `
+        <div class="row ${sel && sel.id === s.id ? "selected" : ""}" data-id="${esc(s.id)}">
+          <div class="row-ico">S</div>
+          <div class="row-body">
+            <div class="row-title">${esc(s.name)}</div>
+            <div class="row-sub">
+              ${s.keyword ? `<span class="kw-pill">${esc(s.keyword)}</span>` : ""}
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((s.content || "").replace(/\s+/g, " ").slice(0, 42))}</span>
+            </div>
+          </div>
+        </div>
+      `).join("");
+    } else {
+      col.innerHTML = list.map(l => `
+        <div class="row ${sel && sel.id === l.id ? "selected" : ""}" data-id="${esc(l.id)}">
+          <div class="row-ico">↗</div>
+          <div class="row-body">
+            <div class="row-title">${esc(l.name)}</div>
+            <div class="row-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.template)}</div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    col.querySelectorAll(".row").forEach(el => {
+      el.onclick = () => {
+        selectedId = el.dataset.id;
+        editingEntryId = null;
+        savingSnippet = false;
+        editingForm = null;
+        renderAll();
+      };
+      el.ondblclick = () => {
+        selectedId = el.dataset.id;
+        triggerPrimaryAction();
+      };
+    });
+
+    const activeRow = col.querySelector(".row.selected");
+    if (activeRow) activeRow.scrollIntoView({ block: "nearest" });
+  }
+
+  function renderPreview(sel) {
+    const body = document.getElementById("previewBody");
+    const meta = document.getElementById("metaBar");
+    const acts = document.getElementById("actsBar");
+    document.getElementById("saveSnippetSheet").style.display = savingSnippet ? "flex" : "none";
+
+    if (editingForm) {
+      renderForm(body, meta, acts);
+      return;
+    }
+
+    if (!sel) {
+      body.innerHTML = `<div class="empty">选择左侧条目预览或操作</div>`;
+      meta.innerHTML = "";
+      acts.innerHTML = "";
+      return;
+    }
+
+    if (tab === "history") {
+      if (editingEntryId === sel.id) {
+        body.innerHTML = `<textarea class="edit-area" id="inlineEditArea">${esc(editingDraft)}</textarea>`;
+        const ta = document.getElementById("inlineEditArea");
+        ta.oninput = () => editingDraft = ta.value;
+        ta.focus();
+        meta.innerHTML = `<span>编辑模式 · ⌘Enter 修改并粘贴</span><span>${editingDraft.length} 字符</span>`;
+        acts.innerHTML = `
+          <button type="button" class="act-btn primary" id="editPasteBtn">保存并粘贴</button>
+          <button type="button" class="act-btn" id="editSaveBtn">仅更新</button>
+          <button type="button" class="act-btn" id="editCancelBtn">取消</button>
+        `;
+        document.getElementById("editPasteBtn").onclick = () => {
+          sendIpc({ action: "paste_entry", id: sel.id, edited_text: editingDraft });
+          editingEntryId = null;
+        };
+        document.getElementById("editSaveBtn").onclick = () => {
+          sendIpc({ action: "update_entry_text", id: sel.id, text: editingDraft });
+          editingEntryId = null;
+          renderAll();
+        };
+        document.getElementById("editCancelBtn").onclick = () => { editingEntryId = null; renderAll(); };
+        return;
+      }
+
+      if (sel.kind === "image") {
+        const cached = fullImgCache.get(sel.id) || sel.thumb_data_url || "";
+        if (!fullImgCache.has(sel.id)) {
+          sendIpc({ action: "request_image_preview", id: sel.id });
+        }
+        body.innerHTML = `<div class="preview-img-wrap">${cached ? `<img id="previewImgEl" src="${cached}" />` : `<span>加载中…</span>`}</div>`;
+      } else if (sel.kind === "color") {
+        const hex = sel.color_hex || sel.text || "#000000";
+        body.innerHTML = `
+          <div class="color-card" style="background:${esc(hex)}"></div>
+          <div class="color-meta">${esc(hex)}</div>
+          <div style="color:var(--muted);margin-top:5px;font-family:'SF Mono',monospace;font-size:12px">${esc(hexToRgbLabel(hex))}</div>
+          <pre class="preview-text" style="margin-top:12px;opacity:0.8">${esc(sel.text || "")}</pre>
+        `;
+      } else if (sel.kind === "files") {
+        body.innerHTML = (sel.files || []).map(p => `
+          <div class="file-item">
+            <span class="file-path" title="${esc(p)}">${esc(p)}</span>
+            <button type="button" class="act-btn" data-reveal="${esc(p)}">定位</button>
+          </div>
+        `).join("");
+        body.querySelectorAll("[data-reveal]").forEach(b => b.onclick = () => sendIpc({ action: "reveal_file", path: b.dataset.reveal }));
+      } else {
+        body.innerHTML = `<pre class="preview-text">${esc(sel.text || "")}</pre>`;
+      }
+
+      const detailParts = [esc(sel.source_app || "系统")];
+      if (sel.kind === "image") detailParts.push(`${sel.image_width || 0}×${sel.image_height || 0}`);
+      detailParts.push(fmtBytes(sel.byte_size || 0));
+      detailParts.push(relTime(sel.created_at));
+      meta.innerHTML = `<span>${detailParts.join(" · ")}</span><span>${sel.pinned ? "已钉选 · 免淘汰" : ""}</span>`;
+
+      const isTextLike = sel.kind !== "image" && sel.kind !== "files";
+      acts.innerHTML = `
+        <button type="button" class="act-btn primary" id="actPaste">粘贴 <span class="act-kbd">↵</span></button>
+        <button type="button" class="act-btn" id="actCopy">复制</button>
+        <button type="button" class="act-btn" id="actPin">${sel.pinned ? "取消钉选" : "钉选"}</button>
+        ${isTextLike ? `<button type="button" class="act-btn" id="actEdit">编辑</button>` : ""}
+        ${isTextLike ? `<button type="button" class="act-btn" id="actSnippet">存片段</button>` : ""}
+        ${sel.kind === "link" ? `<button type="button" class="act-btn" id="actOpenUrl">打开链接</button>` : ""}
+        ${(sel.kind === "image" || isTextLike) ? `<button type="button" class="act-btn" id="actAi">问 AI</button>` : ""}
+        ${sel.kind === "image" ? `<button type="button" class="act-btn" id="actOcr">OCR</button>` : ""}
+        ${(sel.kind === "image" || isTextLike) ? `<button type="button" class="act-btn" id="actPinScreen">贴图</button>` : ""}
+        <button type="button" class="act-btn danger" id="actDel">删除</button>
+      `;
+      document.getElementById("actPaste").onclick = () => sendIpc({ action: "paste_entry", id: sel.id, edited_text: null });
+      document.getElementById("actCopy").onclick = () => sendIpc({ action: "copy_entry", id: sel.id, edited_text: null });
+      document.getElementById("actPin").onclick = () => sendIpc({ action: "toggle_pin", id: sel.id });
+      const ae = document.getElementById("actEdit"); if (ae) ae.onclick = () => { editingEntryId = sel.id; editingDraft = sel.text || ""; renderAll(); };
+      const asn = document.getElementById("actSnippet"); if (asn) asn.onclick = () => openSaveSnippetSheet(sel);
+      const aou = document.getElementById("actOpenUrl"); if (aou) aou.onclick = () => sendIpc({ action: "open_url", url: sel.text || "" });
+      const aai = document.getElementById("actAi"); if (aai) aai.onclick = () => sendIpc({ action: "send_to_ai", id: sel.id });
+      const aocr = document.getElementById("actOcr"); if (aocr) aocr.onclick = () => sendIpc({ action: "run_ocr", id: sel.id });
+      const aps = document.getElementById("actPinScreen"); if (aps) aps.onclick = () => sendIpc({ action: "pin_to_screen", id: sel.id });
+      document.getElementById("actDel").onclick = () => sendIpc({ action: "delete_entry", id: sel.id });
+    } else if (tab === "snippets") {
+      body.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+          <strong style="font-size:14px">${esc(sel.name)}</strong>
+          ${sel.keyword ? `<span class="kw-pill">${esc(sel.keyword)}</span>` : ""}
+        </div>
+        <pre class="preview-text">${esc(sel.content)}</pre>
+        <div class="form-hint" style="margin-top:14px">可用占位符：{clipboard} 当前剪贴板 · {date} 日期 · {time} 时间 · {cursor} 光标位置</div>
+      `;
+      meta.innerHTML = `<span>${(sel.content || "").length} 字符</span><span>${sel.keyword ? "输入关键词全局自动展开" : "未绑定关键词"}</span>`;
+      acts.innerHTML = `
+        <button type="button" class="act-btn primary" id="snInsert">插入 <span class="act-kbd">↵</span></button>
+        <button type="button" class="act-btn" id="snEdit">编辑</button>
+        <button type="button" class="act-btn danger" id="snDel">删除</button>
+      `;
+      document.getElementById("snInsert").onclick = () => sendIpc({ action: "insert_snippet", id: sel.id });
+      document.getElementById("snEdit").onclick = () => {
+        editingForm = { kind: "snippet", id: sel.id, name: sel.name, keyword: sel.keyword, content: sel.content };
+        renderAll();
+      };
+      document.getElementById("snDel").onclick = () => sendIpc({ action: "delete_snippet", id: sel.id });
+    } else {
+      const previewUrl = (sel.template || "")
+        .replaceAll("{clipboard}", encodeURIComponent((state.clipboard_preview || "").trim()))
+        .replaceAll("{raw}", (state.clipboard_preview || "").trim());
+      body.innerHTML = `
+        <strong style="font-size:14px;display:block;margin-bottom:10px">${esc(sel.name)}</strong>
+        <div class="form-lbl">URL 模板</div>
+        <pre class="preview-text">${esc(sel.template)}</pre>
+        <div class="form-lbl" style="margin-top:14px">当前剪贴板实时预览</div>
+        <pre class="preview-text" style="color:var(--accent)">${esc(previewUrl)}</pre>
+        <div class="form-hint" style="margin-top:12px">{clipboard} 自动 URL 编码 · {raw} 原样拼接</div>
+      `;
+      meta.innerHTML = `<span>Quicklink</span><span>回车直接用系统默认应用打开</span>`;
+      acts.innerHTML = `
+        <button type="button" class="act-btn primary" id="qlOpen">打开 <span class="act-kbd">↵</span></button>
+        <button type="button" class="act-btn" id="qlEdit">编辑</button>
+        <button type="button" class="act-btn danger" id="qlDel">删除</button>
+      `;
+      document.getElementById("qlOpen").onclick = () => sendIpc({ action: "open_quicklink", id: sel.id });
+      document.getElementById("qlEdit").onclick = () => {
+        editingForm = { kind: "quicklink", id: sel.id, name: sel.name, template: sel.template };
+        renderAll();
+      };
+      document.getElementById("qlDel").onclick = () => sendIpc({ action: "delete_quicklink", id: sel.id });
+    }
+  }
+
+  function renderForm(body, meta, acts) {
+    if (editingForm.kind === "snippet") {
+      body.innerHTML = `
+        <strong style="font-size:13.5px">${editingForm.id ? "编辑片段" : "新建文本片段"}</strong>
+        <label class="form-lbl">名称</label>
+        <input class="form-input" id="fName" value="${esc(editingForm.name)}" placeholder="如：常用回复 / 邮箱 / 命令模板" />
+        <label class="form-lbl">自动展开关键词（建议前缀 ; 或 ! 防误触）</label>
+        <input class="form-input" id="fKw" value="${esc(editingForm.keyword)}" placeholder="如：;mail" />
+        <label class="form-lbl">内容</label>
+        <textarea class="form-area" id="fContent" placeholder="支持 {clipboard} {date} {time} {cursor}">${esc(editingForm.content)}</textarea>
+        <div class="form-hint">提示：{cursor} 决定展开后光标停留的位置；需开启辅助功能权限后支持全局自动展开。</div>
+      `;
+      meta.innerHTML = `<span>Snippet 编辑</span>`;
+      acts.innerHTML = `
+        <button type="button" class="act-btn primary" id="fSave">保存片段</button>
+        <button type="button" class="act-btn" id="fCancel">取消</button>
+      `;
+      document.getElementById("fName").focus();
+      document.getElementById("fSave").onclick = () => {
+        const name = document.getElementById("fName").value.trim();
+        const keyword = document.getElementById("fKw").value.trim();
+        const content = document.getElementById("fContent").value;
+        if (!name || !content) return;
+        sendIpc({ action: "upsert_snippet", id: editingForm.id, name, keyword, content });
+        editingForm = null;
+        renderAll();
+      };
+      document.getElementById("fCancel").onclick = () => { editingForm = null; renderAll(); };
+    } else {
+      body.innerHTML = `
+        <strong style="font-size:13.5px">${editingForm.id ? "编辑快捷跳转" : "新建快捷跳转"}</strong>
+        <label class="form-lbl">名称</label>
+        <input class="form-input" id="fName" value="${esc(editingForm.name)}" placeholder="如：GitHub 搜索 / Jira 工单" />
+        <label class="form-lbl">目标 URL / Scheme 模板</label>
+        <input class="form-input" id="fTpl" value="${esc(editingForm.template)}" placeholder="如：https://github.com/search?q={clipboard}" />
+        <div class="form-hint">{clipboard} 自动对剪贴板内容执行 URL 编码；{raw} 原样替换。</div>
+      `;
+      meta.innerHTML = `<span>Quicklink 编辑</span>`;
+      acts.innerHTML = `
+        <button type="button" class="act-btn primary" id="fSave">保存快链</button>
+        <button type="button" class="act-btn" id="fCancel">取消</button>
+      `;
+      document.getElementById("fName").focus();
+      document.getElementById("fSave").onclick = () => {
+        const name = document.getElementById("fName").value.trim();
+        const template = document.getElementById("fTpl").value.trim();
+        if (!name || !template) return;
+        sendIpc({ action: "upsert_quicklink", id: editingForm.id, name, template });
+        editingForm = null;
+        renderAll();
+      };
+      document.getElementById("fCancel").onclick = () => { editingForm = null; renderAll(); };
+    }
+  }
+
+  function openSaveSnippetSheet(sel) {
+    if (!sel || sel.kind === "image" || sel.kind === "files") return;
+    savingSnippet = true;
+    document.getElementById("ssName").value = (sel.preview || "").slice(0, 20);
+    document.getElementById("ssKeyword").value = "";
+    renderPreview(sel);
+    document.getElementById("ssName").focus();
+  }
+
+  function triggerPrimaryAction() {
+    const sel = ensureSelection();
+    if (!sel) return;
+    if (tab === "history") sendIpc({ action: "paste_entry", id: sel.id, edited_text: null });
+    else if (tab === "snippets") sendIpc({ action: "insert_snippet", id: sel.id });
+    else sendIpc({ action: "open_quicklink", id: sel.id });
+  }
+
+  function renderAll() {
+    renderHeaderState();
+    const sel = ensureSelection();
+    renderList(sel);
+    renderPreview(sel);
+  }
+
+  // Event bindings
+  document.getElementById("searchInput").oninput = (e) => {
+    query = e.target.value;
+    selectedId = null;
+    renderAll();
+  };
+  document.querySelectorAll("#tabSeg button").forEach(b => {
+    b.onclick = () => {
+      tab = b.dataset.tab;
+      selectedId = null;
+      editingEntryId = null;
+      savingSnippet = false;
+      editingForm = null;
+      renderAll();
+      document.getElementById("searchInput").focus();
+    };
+  });
+  document.querySelectorAll(".chip").forEach(c => {
+    c.onclick = () => {
+      filter = c.dataset.filter;
+      document.querySelectorAll(".chip").forEach(x => x.classList.toggle("active", x.dataset.filter === filter));
+      selectedId = null;
+      renderAll();
+    };
+  });
+  document.getElementById("pauseBtn").onclick = () => sendIpc({ action: "toggle_pause" });
+  document.getElementById("clearUnpinnedBtn").onclick = () => sendIpc({ action: "clear_history", keep_pinned: true });
+  document.getElementById("permBtn").onclick = () => sendIpc({ action: "open_accessibility_settings" });
+  document.getElementById("newBtn").onclick = () => {
+    editingEntryId = null;
+    savingSnippet = false;
+    editingForm = tab === "snippets"
+      ? { kind: "snippet", id: null, name: "", keyword: "", content: "" }
+      : { kind: "quicklink", id: null, name: "", template: "" };
+    renderAll();
+  };
+  document.getElementById("ssCancel").onclick = () => { savingSnippet = false; renderAll(); };
+  document.getElementById("ssConfirm").onclick = () => {
+    const sel = ensureSelection();
+    const name = document.getElementById("ssName").value.trim();
+    const keyword = document.getElementById("ssKeyword").value.trim();
+    if (!sel || !name) return;
+    sendIpc({ action: "save_as_snippet", name, keyword, content: sel.text || "" });
+    savingSnippet = false;
+    renderAll();
+  };
+
+  window.addEventListener("keydown", (e) => {
+    const inTextarea = document.activeElement && document.activeElement.tagName === "TEXTAREA";
+    const inFormInput = editingForm && (document.activeElement.tagName === "INPUT" || inTextarea);
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (editingForm) { editingForm = null; renderAll(); return; }
+      if (savingSnippet) { savingSnippet = false; renderAll(); return; }
+      if (editingEntryId) { editingEntryId = null; renderAll(); return; }
+      sendIpc({ action: "hide" });
+      return;
+    }
+
+    if (editingEntryId && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      sendIpc({ action: "paste_entry", id: editingEntryId, edited_text: editingDraft });
+      editingEntryId = null;
+      return;
+    }
+
+    if (inFormInput || savingSnippet || editingEntryId) return;
+
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const order = ["history", "snippets", "quicklinks"];
+      const idx = order.indexOf(tab);
+      const next = e.shiftKey ? (idx + 2) % 3 : (idx + 1) % 3;
+      tab = order[next];
+      selectedId = null;
+      renderAll();
+      return;
+    }
+
+    const list = currentList();
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!list.length) return;
+      const idx = list.findIndex(x => x.id === selectedId);
+      selectedId = list[(idx + 1) % list.length].id;
+      renderAll();
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!list.length) return;
+      const idx = list.findIndex(x => x.id === selectedId);
+      selectedId = list[(idx - 1 + list.length) % list.length].id;
+      renderAll();
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerPrimaryAction();
+      return;
+    }
+
+    if (!(e.metaKey || e.ctrlKey)) return;
+    const sel = ensureSelection();
+    if (!sel) return;
+    const k = e.key.toLowerCase();
+
+    if (k === "c" && !e.shiftKey) {
+      if (window.getSelection && window.getSelection().toString()) return;
+      e.preventDefault();
+      if (tab === "history") sendIpc({ action: "copy_entry", id: sel.id, edited_text: null });
+      else if (tab === "snippets") sendIpc({ action: "insert_snippet", id: sel.id });
+    } else if (k === "p" && e.shiftKey && tab === "history") {
+      e.preventDefault();
+      sendIpc({ action: "pin_to_screen", id: sel.id });
+    } else if (k === "p" && tab === "history") {
+      e.preventDefault();
+      sendIpc({ action: "toggle_pin", id: sel.id });
+    } else if (k === "e" && tab === "history" && sel.kind !== "image" && sel.kind !== "files") {
+      e.preventDefault();
+      editingEntryId = sel.id;
+      editingDraft = sel.text || "";
+      renderAll();
+    } else if (k === "s" && tab === "history" && sel.kind !== "image" && sel.kind !== "files") {
+      e.preventDefault();
+      openSaveSnippetSheet(sel);
+    } else if (k === "i" && tab === "history" && sel.kind !== "files") {
+      e.preventDefault();
+      sendIpc({ action: "send_to_ai", id: sel.id });
+    } else if (k === "o" && tab === "history" && sel.kind === "image") {
+      e.preventDefault();
+      sendIpc({ action: "run_ocr", id: sel.id });
+    } else if (e.key === "Backspace" || e.key === "Delete") {
+      e.preventDefault();
+      if (tab === "history") sendIpc({ action: "delete_entry", id: sel.id });
+      else if (tab === "snippets") sendIpc({ action: "delete_snippet", id: sel.id });
+      else sendIpc({ action: "delete_quicklink", id: sel.id });
+    }
+  });
+
+  window.__inkcapClipboardSetState = (next) => {
+    state = next || state;
+    renderAll();
+  };
+
+  window.__inkcapClipboardSetImagePreview = (id, dataUrl) => {
+    if (dataUrl) fullImgCache.set(id, dataUrl);
+    if (tab === "history" && selectedId === id && dataUrl) {
+      const el = document.getElementById("previewImgEl");
+      if (el) el.src = dataUrl;
+    }
+  };
+
+  window.__inkcapClipboardFocusSearch = () => {
+    editingEntryId = null;
+    savingSnippet = false;
+    editingForm = null;
+    const inp = document.getElementById("searchInput");
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  };
+
+  const applyInit = () => {
+    if (window.__INKCAP_CLIPBOARD_INIT__) {
+      state = window.__INKCAP_CLIPBOARD_INIT__;
+      delete window.__INKCAP_CLIPBOARD_INIT__;
+    }
+    renderAll();
+    document.getElementById("searchInput").focus();
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", applyInit);
+  } else {
+    applyInit();
+  }
+</script>
+</body>
+</html>
