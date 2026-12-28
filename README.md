@@ -6,12 +6,15 @@
 
 *Shottr-grade polish · Snipaste muscle memory · Zero Electron / FFmpeg / ONNX bloat*
 
+[![Release](https://img.shields.io/github/v/release/huhua1990/Inkcap?style=flat-square&color=007AFF&label=Download)](https://github.com/huhua1990/Inkcap/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-000000?style=flat-square&logo=apple)](https://github.com/huhua1990/Inkcap)
 [![License](https://img.shields.io/badge/License-MITNC-7C3AED?style=flat-square)](LICENSE)
 [![Binary](https://img.shields.io/badge/inkcap-5.4%20MB-2ea44f?style=flat-square)](#性能实测)
 [![Recorder](https://img.shields.io/badge/inkcap--rec-512%20KB-2ea44f?style=flat-square)](#性能实测)
 [![Idle RSS](https://img.shields.io/badge/Idle%20RSS-%E2%89%A4%2020%20MB-brightgreen?style=flat-square)](#性能实测)
+
+**[⬇️ 下载最新 macOS 安装包 (.dmg)](https://github.com/huhua1990/Inkcap/releases/latest)**
 
 </div>
 
