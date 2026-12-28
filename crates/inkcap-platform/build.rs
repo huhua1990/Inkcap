@@ -13,5 +13,16 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=Vision");
         println!("cargo:rustc-link-lib=framework=Security");
+
+        if std::env::var("CARGO_FEATURE_CLIPBOARD").is_ok() {
+            println!("cargo:rerun-if-changed=src/macos/clipboard_bridge.m");
+            cc::Build::new()
+                .file("src/macos/clipboard_bridge.m")
+                .flag("-fobjc-arc")
+                .flag("-Wno-deprecated-declarations")
+                .compile("inkcap_macos_clipboard_bridge");
+
+            println!("cargo:rustc-link-lib=framework=ApplicationServices");
+        }
     }
 }

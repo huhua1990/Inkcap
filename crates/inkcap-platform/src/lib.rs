@@ -226,6 +226,215 @@ pub type DefaultPlatform = macos::MacPlatform;
 #[cfg(target_os = "windows")]
 pub type DefaultPlatform = windows::WindowsPlatform;
 
+#[cfg(feature = "clipboard")]
+#[derive(Debug, Clone)]
+pub enum PasteboardSnapshot {
+    Files(Vec<String>),
+    ImagePng(Vec<u8>),
+    Text(String),
+    Concealed,
+    Empty,
+}
+
+#[cfg(feature = "clipboard")]
+#[derive(Debug, Clone)]
+pub struct FrontmostApp {
+    pub pid: i32,
+    pub name: String,
+    pub bundle_id: String,
+}
+
+#[cfg(feature = "clipboard")]
+#[derive(Debug, Clone)]
+pub enum KeyMonitorEvent {
+    Reset,
+    Backspace,
+    Chars(String),
+}
+
+#[cfg(feature = "clipboard")]
+pub fn pasteboard_change_count() -> i64 {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::pasteboard_change_count();
+    }
+    #[cfg(not(target_os = "macos"))]
+    0
+}
+
+#[cfg(feature = "clipboard")]
+pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::read_pasteboard_snapshot(max_image_bytes);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = max_image_bytes;
+        PasteboardSnapshot::Empty
+    }
+}
+
+#[cfg(feature = "clipboard")]
+pub fn read_pasteboard_text_only() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::read_pasteboard_text_only();
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+#[cfg(feature = "clipboard")]
+pub fn write_pasteboard_text(text: &str) -> i64 {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::write_pasteboard_text(text);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = text;
+        0
+    }
+}
+
+#[cfg(feature = "clipboard")]
+pub fn write_pasteboard_png(png_bytes: &[u8]) -> i64 {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::write_pasteboard_png(png_bytes);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = png_bytes;
+        0
+    }
+}
+
+#[cfg(feature = "clipboard")]
+pub fn write_pasteboard_files(paths: &[String]) -> i64 {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::write_pasteboard_files(paths);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = paths;
+        0
+    }
+}
+
+#[cfg(feature = "clipboard")]
+pub fn frontmost_app() -> Option<FrontmostApp> {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::frontmost_app();
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+#[cfg(feature = "clipboard")]
+pub fn activate_app_by_pid(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::activate_app_by_pid(pid);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+#[cfg(feature = "clipboard")]
+pub fn configure_clipboard_panel_window(native_window_ptr: *mut c_void) {
+    #[cfg(target_os = "macos")]
+    macos::clipboard_ext::configure_clipboard_panel_window(native_window_ptr);
+    #[cfg(not(target_os = "macos"))]
+    let _ = native_window_ptr;
+}
+
+#[cfg(feature = "clipboard")]
+pub fn is_accessibility_trusted(prompt: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::is_accessibility_trusted(prompt);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = prompt;
+        false
+    }
+}
+
+#[cfg(feature = "clipboard")]
+pub fn open_accessibility_settings() {
+    #[cfg(target_os = "macos")]
+    macos::clipboard_ext::open_accessibility_settings();
+}
+
+#[cfg(feature = "clipboard")]
+pub fn open_url_or_path(target: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(target).spawn();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = target;
+}
+
+#[cfg(feature = "clipboard")]
+pub fn reveal_in_finder(path: &str) {
+    #[cfg(target_os = "macos")]
+    macos::clipboard_ext::reveal_in_finder(path);
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+}
+
+#[cfg(feature = "clipboard")]
+pub fn send_paste_cmd_v() {
+    #[cfg(target_os = "macos")]
+    macos::clipboard_ext::send_paste_cmd_v();
+}
+
+#[cfg(feature = "clipboard")]
+pub fn send_backspaces(count: usize) {
+    #[cfg(target_os = "macos")]
+    macos::clipboard_ext::send_backspaces(count);
+    #[cfg(not(target_os = "macos"))]
+    let _ = count;
+}
+
+#[cfg(feature = "clipboard")]
+pub fn send_left_arrows(count: usize) {
+    #[cfg(target_os = "macos")]
+    macos::clipboard_ext::send_left_arrows(count);
+    #[cfg(not(target_os = "macos"))]
+    let _ = count;
+}
+
+#[cfg(feature = "clipboard")]
+pub fn start_global_key_monitor(
+    handler: impl Fn(KeyMonitorEvent) + Send + Sync + 'static,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::clipboard_ext::start_global_key_monitor(handler);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = handler;
+        false
+    }
+}
+
+#[cfg(feature = "clipboard")]
+pub fn stop_global_key_monitor() {
+    #[cfg(target_os = "macos")]
+    macos::clipboard_ext::stop_global_key_monitor();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

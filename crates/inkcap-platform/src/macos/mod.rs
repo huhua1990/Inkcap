@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
+#[cfg(feature = "clipboard")]
+pub mod clipboard_ext;
+
 use arboard::{Clipboard, ImageData};
 use inkcap_core::{DisplayFrame, MmapFrameBuffer, Rect, WindowRect};
 use xcap::{Monitor, Window};
