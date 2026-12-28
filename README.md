@@ -72,11 +72,13 @@ cd Inkcap
 # 编译（同时产出 target/release/inkcap 与 target/release/inkcap-rec）
 cargo build --workspace --release
 
-# 启动（菜单栏常驻，无 Dock 图标）
-./target/release/inkcap
+# 打包为 macOS 应用（dist/Inkcap.app 与 dist/Inkcap-1.2.0-arm64.dmg）
+./scripts/package-macos.sh
+# 如需 arm64 + x86_64 通用包：
+./scripts/package-macos.sh --universal
 ```
 
-> 首次截图或录屏请在 **系统设置 → 隐私与安全性 → 屏幕录制** 中允许终端 / `inkcap`。
+> 首次打开未公证的 Ad-hoc 签名包若被拦截，可执行 `xattr -cr /Applications/Inkcap.app`；首次截图或录屏请在 **系统设置 → 隐私与安全性 → 屏幕录制** 中允许 `Inkcap`。
 
 ### 常用快捷键
 
@@ -93,7 +95,7 @@ cargo build --workspace --release
 
 - [x] **V1.0 (macOS)** — 截图、Shottr 级编辑器、缩略卡、贴图、原生 Vision OCR、外接 AI
 - [x] **V1.1 (macOS)** — 512 KB 独立硬编录屏子进程 `inkcap-rec`（HEVC/H.264、VFR、AAC 混音、无损快剪 & GIF）
-- [ ] **V1.2** — `.app` / `.dmg` 一键打包与签名发布
+- [x] **V1.2** — `.app` / `.dmg` 一键打包、真实 LaunchAgent 自启、GitHub Actions 自动发版
 - [ ] **V1.3** — Windows 原生支持（WGC + MediaFoundation + Windows.Media.Ocr）
 
 > 详细设计：[产品需求文档（PRD）](docs/PRD.md) · [零 CDN 交互式原型](docs/prototype/index.html)
