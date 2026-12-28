@@ -1,0 +1,76 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/inkcap-core",
+    "crates/inkcap-platform",
+    "crates/inkcap-render",
+    "crates/inkcap-ai",
+    "crates/inkcap-ui-web",
+    "crates/inkcap-app",
+    "crates/inkcap-rec",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.80"
+
+[workspace.dependencies]
+# Serialization & errors
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+anyhow = "1"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Async & utils
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+futures-util = "0.3"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+libc = "0.2"
+base64 = "0.22"
+
+# Image & 2D rendering
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+tiny-skia = "0.12"
+softbuffer = "0.4"
+fontdue = "0.9"
+
+# Windowing, WebView, tray & hotkeys
+tao = "0.38"
+wry = "0.58"
+tray-icon = "0.29"
+muda = "0.22"
+global-hotkey = "0.11"
+raw-window-handle = "0.6"
+
+# Platform capture & clipboard
+xcap = "0.11"
+arboard = "3.7"
+
+# Networking (external AI)
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+
+# Build helpers
+cc = "1"
+
+# Workspace crates
+inkcap-core = { path = "crates/inkcap-core" }
+inkcap-platform = { path = "crates/inkcap-platform" }
+inkcap-render = { path = "crates/inkcap-render" }
+inkcap-ai = { path = "crates/inkcap-ai" }
+inkcap-ui-web = { path = "crates/inkcap-ui-web" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"
+panic = "abort"

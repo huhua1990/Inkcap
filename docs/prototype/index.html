@@ -1,0 +1,1930 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Inkcap · Shottr 风格 UI 交互原型</title>
+<style>
+  /* ================= SHOTTR / MACOS SEQUOIA DESIGN TOKENS ================= */
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: "SF Mono", ui-monospace, "Menlo", "Monaco", Consolas, monospace;
+
+    /* Default: macOS Light (Shottr signature crisp light minimalism) */
+    --shell-bg: #e9ebee;
+    --shell-bar: rgba(255, 255, 255, 0.86);
+    --shell-border: rgba(0, 0, 0, 0.09);
+    --shell-text: #1d1d1f;
+    --shell-muted: #6e6e73;
+
+    /* Window & Toolbar surfaces */
+    --win-bg: #ffffff;
+    --win-toolbar: rgba(246, 246, 248, 0.90);
+    --win-subbar: rgba(250, 250, 252, 0.94);
+    --win-canvas: #eceef1;
+    --win-canvas-dot: rgba(0, 0, 0, 0.075);
+    --win-group: #f7f7f9;
+    --win-card: #ffffff;
+    --win-hover: rgba(0, 0, 0, 0.055);
+    --win-active: rgba(0, 122, 255, 0.13);
+    --win-input: #ffffff;
+    --win-border: rgba(0, 0, 0, 0.10);
+    --win-hairline: rgba(0, 0, 0, 0.075);
+    --win-text: #1d1d1f;
+    --win-muted: #6e6e73;
+    --win-shadow: 0 24px 60px rgba(0, 0, 0, 0.14), 0 4px 14px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.08);
+    --pop-bg: rgba(248, 248, 250, 0.88);
+    --pop-shadow: 0 18px 44px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+
+    /* System accents */
+    --accent: #007aff;
+    --accent-hover: #0066d6;
+    --green: #248a3d;
+    --green-bg: rgba(52, 199, 89, 0.14);
+    --blue-bg: rgba(0, 122, 255, 0.12);
+    --amber: #b25000;
+    --amber-bg: rgba(255, 149, 0, 0.15);
+    --red: #ff3b30;
+    --code-bg: #15171c;
+    --code-fg: #e5e7eb;
+
+    /* Compact floating HUD (frosted glass adaptive in Shottr) */
+    --hud-bg: rgba(28, 29, 33, 0.84);
+    --hud-border: rgba(255, 255, 255, 0.15);
+    --hud-text: #f5f5f7;
+    --hud-muted: #a1a1a6;
+  }
+
+  html[data-theme="dark"] {
+    --shell-bg: #141518;
+    --shell-bar: rgba(28, 29, 33, 0.86);
+    --shell-border: rgba(255, 255, 255, 0.09);
+    --shell-text: #f5f5f7;
+    --shell-muted: #98989d;
+
+    --win-bg: #1e1f23;
+    --win-toolbar: rgba(38, 39, 44, 0.90);
+    --win-subbar: rgba(31, 32, 36, 0.94);
+    --win-canvas: #16171a;
+    --win-canvas-dot: rgba(255, 255, 255, 0.07);
+    --win-group: #26272c;
+    --win-card: #2c2d33;
+    --win-hover: rgba(255, 255, 255, 0.08);
+    --win-active: rgba(10, 132, 255, 0.24);
+    --win-input: #17181c;
+    --win-border: rgba(255, 255, 255, 0.11);
+    --win-hairline: rgba(255, 255, 255, 0.08);
+    --win-text: #f5f5f7;
+    --win-muted: #98989d;
+    --win-shadow: 0 28px 70px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.10);
+    --pop-bg: rgba(36, 37, 42, 0.88);
+    --pop-shadow: 0 20px 48px rgba(0, 0, 0, 0.56), 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+
+    --accent: #0a84ff;
+    --accent-hover: #2d96ff;
+    --green: #30d158;
+    --green-bg: rgba(48, 209, 88, 0.16);
+    --blue-bg: rgba(10, 132, 255, 0.20);
+    --amber: #ff9f0a;
+    --amber-bg: rgba(255, 159, 10, 0.18);
+    --red: #ff453a;
+    --code-bg: #111216;
+    --code-fg: #e5e7eb;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    font-family: var(--font-sans);
+    background: var(--shell-bg);
+    color: var(--shell-text);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  button, input, select { font-family: inherit; }
+
+  /* ================= PROTOTYPE TOP BAR ================= */
+  .proto-bar {
+    height: 48px;
+    padding: 0 14px;
+    background: var(--shell-bar);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border-bottom: 1px solid var(--shell-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: relative;
+    z-index: 100;
+  }
+  .proto-brand { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .brand-mark {
+    width: 22px; height: 22px; border-radius: 6px;
+    background: #1d1d1f; color: #fff;
+    display: grid; place-items: center;
+  }
+  html[data-theme="dark"] .brand-mark { background: #f5f5f7; color: #1d1d1f; }
+  .proto-brand strong { font-size: 13px; letter-spacing: -0.015em; }
+  .proto-tag {
+    font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 5px;
+    background: var(--blue-bg); color: var(--accent);
+  }
+
+  .scene-tabs {
+    display: flex; align-items: center; gap: 2px;
+    background: var(--win-hover);
+    padding: 3px; border-radius: 8px;
+    overflow-x: auto; scrollbar-width: none;
+  }
+  .scene-tabs::-webkit-scrollbar { display: none; }
+  .scene-tab {
+    border: none; background: transparent; color: var(--shell-muted);
+    font-size: 11.5px; font-weight: 500;
+    padding: 5px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+    transition: background 0.14s, color 0.14s;
+  }
+  .scene-tab:hover { color: var(--shell-text); }
+  .scene-tab.active {
+    background: var(--win-bg); color: var(--shell-text);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px var(--win-hairline);
+  }
+
+  .proto-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .rss-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; font-family: var(--font-mono);
+    padding: 4px 9px; border-radius: 999px;
+    background: var(--green-bg); color: var(--green);
+    font-weight: 600; white-space: nowrap;
+  }
+  .rss-badge.warn { background: var(--amber-bg); color: var(--amber); }
+  .rss-badge.hot { background: var(--blue-bg); color: var(--accent); }
+  .rss-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .rss-sub { font-family: var(--font-sans); font-weight: 500; opacity: 0.85; }
+  .theme-btn {
+    height: 28px; padding: 0 10px; border-radius: 7px;
+    border: 1px solid var(--win-border); background: var(--win-card); color: var(--win-text);
+    font-size: 11.5px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .theme-btn:hover { background: var(--win-hover); }
+
+  /* ================= STAGE & SCENES ================= */
+  .stage-wrap { position: relative; height: calc(100vh - 48px); width: 100%; overflow: hidden; }
+  .scene { display: none; position: absolute; inset: 0; overflow: hidden; }
+  .scene.active { display: block; }
+
+  /* Clean macOS Sonoma/Sequoia-inspired calm wallpaper */
+  .desktop {
+    position: absolute; inset: 0; user-select: none; overflow: hidden;
+    background:
+      radial-gradient(ellipse 75% 60% at 15% 15%, rgba(164, 202, 245, 0.55), transparent 62%),
+      radial-gradient(ellipse 68% 58% at 88% 82%, rgba(196, 181, 253, 0.44), transparent 64%),
+      linear-gradient(155deg, #dce5f2 0%, #e7e9f0 52%, #dddceb 100%);
+  }
+  html[data-theme="dark"] .desktop {
+    background:
+      radial-gradient(ellipse 70% 55% at 18% 18%, rgba(56, 98, 168, 0.34), transparent 60%),
+      radial-gradient(ellipse 64% 52% at 84% 80%, rgba(91, 69, 152, 0.30), transparent 62%),
+      linear-gradient(155deg, #16181f 0%, #111318 55%, #16141e 100%);
+  }
+
+  /* macOS native menu bar */
+  .menubar {
+    position: absolute; top: 0; left: 0; right: 0; height: 26px; padding: 0 12px;
+    background: rgba(255, 255, 255, 0.58);
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    border-bottom: 0.5px solid rgba(0, 0, 0, 0.10);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: #1d1d1f; z-index: 30;
+  }
+  html[data-theme="dark"] .menubar {
+    background: rgba(22, 23, 27, 0.62);
+    border-bottom-color: rgba(255, 255, 255, 0.10);
+    color: #f5f5f7;
+  }
+  .mb-g { display: flex; align-items: center; gap: 13px; }
+  .mb-strong { font-weight: 700; }
+  .mb-tray-btn {
+    border: none; background: transparent; color: inherit;
+    padding: 2px 7px; border-radius: 4px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 500;
+  }
+  .mb-tray-btn:hover, .mb-tray-btn.open { background: rgba(0, 122, 255, 0.22); }
+
+  /* Subtle background windows (dual contrast light doc + dark IDE) */
+  .bg-wins {
+    position: absolute; inset: 42px 38px 28px 38px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 22px; align-items: center;
+    pointer-events: none;
+  }
+  .mock-win {
+    height: min(500px, calc(100% - 20px));
+    border-radius: 11px; overflow: hidden;
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+    display: flex; flex-direction: column;
+  }
+  .mock-win.light { background: #fff; color: #1d1d1f; }
+  .mock-win.dark { background: #14161b; color: #e5e7eb; box-shadow: 0 20px 52px rgba(0,0,0,0.30), 0 0 0 0.5px rgba(255,255,255,0.12); }
+  .mw-bar {
+    height: 30px; padding: 0 11px; display: flex; align-items: center; gap: 6px;
+    font-size: 11px; font-weight: 500; flex-shrink: 0;
+  }
+  .mock-win.light .mw-bar { background: #f4f5f7; border-bottom: 0.5px solid #e5e7eb; color: #6e6e73; }
+  .mock-win.dark .mw-bar { background: #1d1f26; border-bottom: 0.5px solid rgba(255,255,255,0.08); color: #8e8e93; }
+  .tl { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .tl-r { background: #ff5f57; } .tl-y { background: #febc2e; } .tl-g { background: #28c840; }
+
+  .doc-pad { padding: 18px 22px; font-size: 12px; line-height: 1.6; }
+  .doc-pad h3 { margin: 0 0 6px; font-size: 15.5px; letter-spacing: -0.015em; }
+  .doc-pad table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 11.5px; }
+  .doc-pad th { text-align: left; padding: 6px 8px; background: #f7f7f9; border-bottom: 1px solid #d1d5db; color: #3a3a3c; }
+  .doc-pad td { padding: 6px 8px; border-bottom: 0.5px solid #e5e7eb; color: #515154; }
+  .doc-eq {
+    margin: 10px 0; padding: 9px 12px; border-radius: 7px;
+    background: #f7f7f9; border: 0.5px solid #e5e7eb;
+    text-align: center; font-family: Georgia, serif; font-size: 13.5px;
+  }
+  .ide-pad { padding: 14px 16px; font-family: var(--font-mono); font-size: 11px; line-height: 1.7; flex: 1; }
+  .ide-term {
+    padding: 10px 16px; background: #0c0e12; border-top: 0.5px solid rgba(255,255,255,0.08);
+    font-family: var(--font-mono); font-size: 10.5px; line-height: 1.6;
+  }
+  .kw { color: #c084fc; } .fn { color: #60a5fa; } .tp { color: #fbbf24; } .cm { color: #64748b; } .err { color: #ff6961; }
+
+  /* Subtle floating hint */
+  .hint-pill {
+    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
+    padding: 5px 13px; border-radius: 999px;
+    background: var(--pop-bg);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    box-shadow: var(--pop-shadow);
+    color: var(--win-text); font-size: 11px;
+    display: flex; align-items: center; gap: 9px; white-space: nowrap; z-index: 45;
+  }
+  .kbd {
+    font-family: var(--font-mono); font-size: 10px; padding: 1px 5px;
+    border-radius: 4px; background: var(--win-hover); border: 0.5px solid var(--win-border);
+  }
+
+  /* ================= SCENE 1: NATIVE MACOS MENU BAR TRAY ================= */
+  .tray-pop {
+    position: absolute; top: 32px; right: 72px; width: 274px;
+    background: var(--pop-bg);
+    backdrop-filter: blur(30px) saturate(180%);
+    -webkit-backdrop-filter: blur(30px) saturate(180%);
+    border-radius: 11px; box-shadow: var(--pop-shadow);
+    padding: 5px; z-index: 50; display: none; color: var(--win-text);
+  }
+  .tray-pop.open { display: block; animation: fadePop 0.12s ease-out; }
+  @keyframes fadePop { from { opacity: 0; transform: translateY(-4px) scale(0.985); } to { opacity: 1; transform: none; } }
+  .menu-row {
+    width: 100%; border: none; background: transparent; color: inherit;
+    padding: 5.5px 10px; border-radius: 6px; font-size: 12.5px;
+    display: flex; align-items: center; justify-content: space-between; cursor: pointer; text-align: left;
+  }
+  .menu-row:hover { background: var(--accent); color: #fff; }
+  .menu-row:hover .menu-sc { color: rgba(255,255,255,0.85); }
+  .menu-l { display: flex; align-items: center; gap: 8px; }
+  .menu-sc { font-family: var(--font-mono); font-size: 11px; color: var(--win-muted); }
+  .menu-sep { height: 0.5px; background: var(--win-border); margin: 4px 8px; }
+  .delay-sub { display: none; padding: 3px 10px 5px 28px; gap: 6px; }
+  .delay-sub.open { display: flex; }
+  .seg-mini {
+    border: 0.5px solid var(--win-border); background: var(--win-card); color: var(--win-text);
+    padding: 2.5px 9px; border-radius: 5px; font-size: 11px; cursor: pointer;
+  }
+  .seg-mini:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .hist-hdr {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 3px 10px 4px; font-size: 10.5px; font-weight: 600; color: var(--win-muted);
+  }
+  .hist-clr { border: none; background: transparent; color: var(--win-muted); font-size: 10.5px; cursor: pointer; }
+  .hist-clr:hover { color: var(--red); }
+  .hist-list { max-height: 270px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+  .hist-row {
+    display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; cursor: pointer;
+  }
+  .hist-row:hover { background: var(--accent); color: #fff; }
+  .hist-row:hover .hist-sub { color: rgba(255,255,255,0.82); }
+  .hist-thumb { width: 38px; height: 24px; border-radius: 4px; border: 0.5px solid rgba(0,0,0,0.16); flex-shrink: 0; }
+  .hist-meta { min-width: 0; flex: 1; }
+  .hist-t { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hist-sub { font-size: 10px; font-family: var(--font-mono); color: var(--win-muted); }
+
+  .hist-prev {
+    position: absolute; top: 196px; right: 356px; width: 268px;
+    background: var(--pop-bg);
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    border-radius: 11px; box-shadow: var(--pop-shadow);
+    padding: 9px; z-index: 49; display: none; color: var(--win-text);
+  }
+  .hist-prev.show { display: block; animation: fadePop 0.12s ease-out; }
+  .hp-canvas {
+    height: 132px; border-radius: 7px; padding: 11px; margin-bottom: 8px;
+    border: 0.5px solid var(--win-border); display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .hp-btns { display: flex; gap: 6px; }
+  .mac-btn {
+    height: 27px; padding: 0 11px; border-radius: 6px;
+    border: 0.5px solid var(--win-border); background: var(--win-card); color: var(--win-text);
+    font-size: 11.5px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  }
+  .mac-btn:hover { background: var(--win-hover); }
+  .mac-btn.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+  .mac-btn.primary:hover { background: var(--accent-hover); }
+  .mac-btn.danger { background: rgba(255,59,48,0.14); border-color: transparent; color: var(--red); }
+
+  /* ================= SCENE 2: SHOTTR TWO-STAGE CAPTURE ================= */
+  .cap-mode-switch {
+    position: absolute; top: 36px; left: 50%; transform: translateX(-50%);
+    display: inline-flex; padding: 3px; border-radius: 999px;
+    background: var(--pop-bg);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: var(--pop-shadow); z-index: 60; gap: 2px;
+  }
+  .cm-btn {
+    border: none; background: transparent; color: var(--win-muted);
+    font-size: 11px; font-weight: 600; padding: 4px 12px; border-radius: 999px; cursor: pointer;
+  }
+  .cm-btn.active { background: var(--accent); color: #fff; }
+
+  /* Stage 2A: Full-screen 1px Hairline Crosshair Selection */
+  .crosshair-layer { position: absolute; inset: 26px 0 0 0; display: none; z-index: 28; cursor: crosshair; }
+  .crosshair-layer.active { display: block; }
+  .ch-line-h, .ch-line-v { position: absolute; background: rgba(0, 122, 255, 0.72); pointer-events: none; z-index: 32; }
+  .ch-line-h { left: 0; right: 0; height: 1px; top: 44%; }
+  .ch-line-v { top: 0; bottom: 0; width: 1px; left: 52%; }
+  .ch-sel {
+    position: absolute; left: 16%; top: 18%; width: 66%; height: 58%;
+    border: 1.5px solid var(--accent);
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28);
+    cursor: move; z-index: 30;
+  }
+  .ch-dim {
+    position: absolute; top: -25px; left: 0;
+    padding: 2px 7px; border-radius: 5px;
+    background: var(--hud-bg); color: #fff; font-family: var(--font-mono); font-size: 10.5px;
+    white-space: nowrap; pointer-events: none;
+  }
+  .ch-handle {
+    position: absolute; width: 7px; height: 7px; border-radius: 50%;
+    background: #fff; border: 1.5px solid var(--accent); transform: translate(-50%, -50%);
+  }
+  .ch-loupe {
+    position: absolute; width: 126px; border-radius: 10px; overflow: hidden;
+    background: var(--hud-bg); color: #f5f5f7;
+    border: 0.5px solid var(--hud-border);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+    pointer-events: none; z-index: 35;
+  }
+  .ch-grid { display: grid; grid-template-columns: repeat(11, 1fr); grid-template-rows: repeat(7, 1fr); height: 78px; }
+  .ch-cell { border: 0.3px solid rgba(255,255,255,0.06); }
+  .ch-cell.ctr { border: 1.5px solid #0a84ff; z-index: 2; }
+  .ch-lmeta { padding: 5px 8px; font-family: var(--font-mono); font-size: 9.8px; line-height: 1.45; }
+  .ch-quick-pill {
+    position: absolute; bottom: -40px; right: 0;
+    display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 9px;
+    background: var(--pop-bg);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    box-shadow: var(--pop-shadow);
+  }
+
+  /* Stage 2B: Shottr Iconic Unified Top-Toolbar Editor Window */
+  .editor-backdrop {
+    position: absolute; inset: 26px 0 0 0; display: none;
+    align-items: center; justify-content: center; padding: 50px 24px 36px; z-index: 30;
+  }
+  .editor-backdrop.active { display: flex; }
+  .shottr-win {
+    width: min(980px, 94vw);
+    height: min(600px, calc(100% - 10px));
+    border-radius: 13px; overflow: hidden;
+    background: var(--win-bg);
+    box-shadow: var(--win-shadow);
+    display: flex; flex-direction: column; position: relative;
+  }
+  .st-toolbar {
+    height: 46px; padding: 0 12px; flex-shrink: 0;
+    background: var(--win-toolbar);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border-bottom: 0.5px solid var(--win-border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .st-left { display: flex; align-items: center; gap: 9px; min-width: 165px; }
+  .st-res {
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--win-muted);
+    padding: 2px 7px; border-radius: 5px; background: var(--win-hover); white-space: nowrap;
+  }
+  .st-tools {
+    display: flex; align-items: center; gap: 2px;
+    background: var(--win-hover); padding: 2.5px; border-radius: 8px;
+  }
+  .st-tool {
+    width: 30px; height: 26px; border: none; border-radius: 6px;
+    background: transparent; color: var(--win-text);
+    display: grid; place-items: center; cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .st-tool:hover { background: var(--win-card); }
+  .st-tool.active { background: var(--accent); color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.18); }
+  .st-tool:disabled { opacity: 0.32; cursor: not-allowed; }
+  .st-tdiv { width: 0.5px; height: 16px; background: var(--win-border); margin: 0 3px; }
+  .st-right { display: flex; align-items: center; gap: 5px; position: relative; }
+  .st-act {
+    height: 27px; padding: 0 8px; border-radius: 6px;
+    border: 0.5px solid transparent; background: transparent; color: var(--win-text);
+    font-size: 11.5px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  }
+  .st-act:hover { background: var(--win-hover); }
+  .st-act.ai { color: #7c3aed; background: rgba(124, 58, 237, 0.10); }
+  html[data-theme="dark"] .st-act.ai { color: #c4b5fd; background: rgba(139, 92, 246, 0.22); }
+  .st-act.primary { background: var(--accent); color: #fff; padding: 0 11px; font-weight: 600; }
+  .st-act.primary:hover { background: var(--accent-hover); }
+
+  /* Contextual 34px Secondary Strip (expands only when a drawing tool is active) */
+  .st-subbar {
+    height: 0; overflow: hidden; opacity: 0;
+    background: var(--win-subbar);
+    border-bottom: 0 solid var(--win-hairline);
+    display: flex; align-items: center; justify-content: center; gap: 14px;
+    transition: height 0.16s ease, opacity 0.14s ease; flex-shrink: 0;
+  }
+  .st-subbar.open { height: 36px; opacity: 1; border-bottom-width: 0.5px; }
+  .seg-ctrl {
+    display: inline-flex; background: var(--win-hover); padding: 2px; border-radius: 6px; gap: 1px;
+  }
+  .seg-btn {
+    border: none; background: transparent; color: var(--win-muted);
+    font-size: 11px; font-weight: 500; padding: 2.5px 9px; border-radius: 5px; cursor: pointer;
+  }
+  .seg-btn.active { background: var(--win-card); color: var(--win-text); box-shadow: 0 1px 2px rgba(0,0,0,0.12); }
+  .sw-row { display: flex; align-items: center; gap: 6px; }
+  .sw {
+    width: 15px; height: 15px; border-radius: 50%; border: 1px solid rgba(0,0,0,0.16);
+    cursor: pointer; padding: 0; transition: transform 0.1s;
+  }
+  .sw:hover { transform: scale(1.12); }
+  .sw.active { box-shadow: 0 0 0 2px var(--win-bg), 0 0 0 3.5px var(--accent); }
+  .sz-row { display: flex; align-items: center; gap: 3px; }
+  .sz-btn {
+    width: 24px; height: 22px; border: none; border-radius: 5px;
+    background: transparent; display: grid; place-items: center; cursor: pointer;
+  }
+  .sz-btn.active { background: var(--win-hover); }
+  .sz-dot { border-radius: 50%; background: var(--win-text); display: block; }
+  .sub-div { width: 0.5px; height: 16px; background: var(--win-border); }
+  .sub-clear {
+    border: none; background: transparent; color: var(--win-muted);
+    font-size: 11px; cursor: pointer; padding: 2px 6px; border-radius: 5px;
+  }
+  .sub-clear:hover { color: var(--red); background: rgba(255,59,48,0.12); }
+
+  /* Shottr neutral canvas viewport cradling the screenshot */
+  .st-viewport {
+    flex: 1; background-color: var(--win-canvas);
+    background-image: radial-gradient(var(--win-canvas-dot) 1px, transparent 1px);
+    background-size: 16px 16px;
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px; position: relative; overflow: hidden;
+  }
+  .shot-frame {
+    position: relative; width: 780px; max-width: 100%; height: 360px;
+    border-radius: 6px; overflow: hidden;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.16);
+    display: grid; grid-template-columns: 1fr 1fr; background: #fff;
+  }
+  .sf-left { padding: 16px 18px; background: #fff; color: #1d1d1f; font-size: 11px; line-height: 1.55; border-right: 0.5px solid #e5e7eb; }
+  .sf-left h4 { margin: 0 0 6px; font-size: 13.5px; }
+  .sf-left table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 10.5px; }
+  .sf-left th { text-align: left; padding: 4px 6px; background: #f5f5f7; border-bottom: 1px solid #d1d5db; }
+  .sf-left td { padding: 4px 6px; border-bottom: 0.5px solid #e5e7eb; color: #515154; }
+  .sf-eq { margin-top: 8px; padding: 7px; border-radius: 5px; background: #f7f7f9; border: 0.5px solid #e5e7eb; text-align: center; font-family: Georgia, serif; font-size: 12px; }
+  .sf-right { padding: 14px 16px; background: #14161b; color: #e5e7eb; font-family: var(--font-mono); font-size: 10.2px; line-height: 1.65; display: flex; flex-direction: column; justify-content: space-between; }
+  .anno-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: default; }
+  .inline-txt {
+    position: absolute; min-width: 108px; padding: 3px 7px; border-radius: 4px;
+    border: 1.5px dashed var(--accent); background: rgba(255,255,255,0.92);
+    color: #ff3b30; font-size: 15px; font-weight: 700; outline: none; display: none; z-index: 15;
+  }
+  .zoom-pill {
+    position: absolute; right: 12px; bottom: 10px;
+    padding: 2px 8px; border-radius: 5px;
+    background: var(--pop-bg); border: 0.5px solid var(--win-border);
+    font-family: var(--font-mono); font-size: 10px; color: var(--win-muted);
+  }
+  .ai-drop {
+    position: absolute; top: 38px; right: 78px; width: 192px;
+    background: var(--pop-bg);
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    border-radius: 10px; box-shadow: var(--pop-shadow);
+    padding: 4px; display: none; z-index: 50;
+  }
+  .ai-drop.open { display: block; animation: fadePop 0.12s ease-out; }
+  .ai-drop button {
+    width: 100%; border: none; background: transparent; color: var(--win-text);
+    padding: 6px 9px; border-radius: 6px; font-size: 12px; cursor: pointer;
+    display: flex; align-items: center; gap: 7px; text-align: left;
+  }
+  .ai-drop button:hover { background: var(--accent); color: #fff; }
+  .ocr-toast {
+    position: absolute; top: 58px; left: 50%; transform: translateX(-50%);
+    padding: 8px 13px; border-radius: 9px;
+    background: var(--pop-bg);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: var(--pop-shadow); font-size: 11.5px;
+    display: none; align-items: center; gap: 10px; z-index: 55;
+  }
+  .ocr-toast.show { display: flex; animation: fadePop 0.14s ease-out; }
+
+  /* ================= SCENE 3: PIN TO SCREEN ================= */
+  .pin-card {
+    position: absolute; border-radius: 9px; overflow: hidden; cursor: grab;
+    box-shadow: 0 22px 54px rgba(0,0,0,0.28), 0 0 0 0.5px rgba(0,0,0,0.22);
+    transform-origin: top left; z-index: 25;
+  }
+  .pin-card:active { cursor: grabbing; }
+  .pin-zoom-tag {
+    position: absolute; top: 7px; right: 7px; padding: 2px 6px; border-radius: 5px;
+    background: var(--hud-bg); color: #fff; font-family: var(--font-mono); font-size: 10px;
+    opacity: 0; transition: opacity 0.16s; pointer-events: none;
+  }
+  .pin-card:hover .pin-zoom-tag, .pin-card.zooming .pin-zoom-tag { opacity: 1; }
+  .pin-hover-bar {
+    position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px;
+    background: var(--hud-bg); color: #f5f5f7; font-size: 10px;
+    opacity: 0; transition: opacity 0.16s; white-space: nowrap;
+  }
+  .pin-card:hover .pin-hover-bar { opacity: 1; }
+  .pin-hover-bar input { width: 68px; accent-color: #0a84ff; }
+  .pin-ctx {
+    position: absolute; width: 172px; background: var(--pop-bg);
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    border-radius: 10px; box-shadow: var(--pop-shadow);
+    padding: 4px; z-index: 80; display: none;
+  }
+  .pin-ctx.show { display: block; animation: fadePop 0.1s ease-out; }
+  .pin-ctx button {
+    width: 100%; border: none; background: transparent; color: var(--win-text);
+    padding: 5.5px 9px; border-radius: 6px; font-size: 12px;
+    display: flex; justify-content: space-between; cursor: pointer;
+  }
+  .pin-ctx button:hover { background: var(--accent); color: #fff; }
+  .pin-ctx button.dng:hover { background: var(--red); }
+
+  /* ================= SCENE 4: EXTERNAL AI COMPANION SHEET ================= */
+  .center-stage {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: var(--shell-bg);
+  }
+  .ai-sheet {
+    width: min(650px, 94vw); height: min(540px, 86vh);
+    background: var(--win-bg); color: var(--win-text);
+    border-radius: 13px; box-shadow: var(--win-shadow);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .ai-head {
+    height: 46px; padding: 0 12px; background: var(--win-toolbar);
+    border-bottom: 0.5px solid var(--win-border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .src-pill {
+    border: none; border-radius: 999px; padding: 3.5px 9px; font-size: 11px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .src-pill.local { background: var(--green-bg); color: var(--green); }
+  .src-pill.cloud { background: var(--blue-bg); color: var(--accent); }
+  .ai-seg-bar {
+    padding: 8px 14px; border-bottom: 0.5px solid var(--win-hairline);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .ai-body { flex: 1; padding: 16px 20px; overflow-y: auto; font-size: 13px; line-height: 1.65; }
+  .ai-q {
+    display: inline-block; padding: 6px 11px; border-radius: 10px 10px 3px 10px;
+    background: var(--blue-bg); font-size: 12px; margin-bottom: 10px;
+  }
+  .ai-body table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12px; }
+  .ai-body th { text-align: left; padding: 6px 9px; background: var(--win-group); border-bottom: 1px solid var(--win-border); }
+  .ai-body td { padding: 6px 9px; border-bottom: 0.5px solid var(--win-hairline); }
+  .ai-code {
+    margin: 10px 0; border-radius: 8px; overflow: hidden;
+    background: var(--code-bg); color: var(--code-fg);
+  }
+  .ai-code-h {
+    padding: 5px 11px; font-family: var(--font-mono); font-size: 10.5px; color: #98989d;
+    display: flex; justify-content: space-between; align-items: center;
+    background: rgba(255,255,255,0.05); border-bottom: 0.5px solid rgba(255,255,255,0.08);
+  }
+  .ai-code pre { margin: 0; padding: 11px 13px; font-family: var(--font-mono); font-size: 11.2px; overflow-x: auto; line-height: 1.56; }
+  .cp-btn {
+    border: 0.5px solid rgba(255,255,255,0.20); background: rgba(255,255,255,0.08);
+    color: #fff; font-size: 10px; padding: 2px 7px; border-radius: 5px; cursor: pointer;
+  }
+  .cp-btn:hover { background: var(--accent); border-color: var(--accent); }
+  .ai-eq {
+    margin: 10px 0; padding: 11px 14px; border-radius: 8px;
+    background: var(--win-group); border: 0.5px solid var(--win-border);
+    text-align: center; font-family: Georgia, serif; font-size: 15px;
+  }
+  .caret { display: inline-block; width: 6px; height: 13px; background: var(--accent); vertical-align: -2px; margin-left: 2px; animation: blink 0.8s step-end infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .ai-foot {
+    padding: 9px 14px; background: var(--win-toolbar); border-top: 0.5px solid var(--win-border);
+    display: flex; gap: 7px; align-items: center;
+  }
+  .mac-input, .mac-select {
+    height: 30px; padding: 0 10px; border-radius: 7px;
+    border: 0.5px solid var(--win-border); background: var(--win-input); color: var(--win-text);
+    font-size: 12px; outline: none;
+  }
+  .mac-input:focus, .mac-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--blue-bg); }
+  .destroyed {
+    display: none; text-align: center; max-width: 360px; padding: 32px 26px;
+    background: var(--win-bg); border-radius: 13px; box-shadow: var(--win-shadow);
+  }
+  .destroyed.show { display: block; animation: fadePop 0.16s ease-out; }
+
+  /* ================= SCENE 5: SHOTTR CLASSIC TOP ICON-TAB PREFERENCES ================= */
+  .prefs-win {
+    width: min(620px, 94vw); max-height: 86vh;
+    background: var(--win-bg); border-radius: 13px; box-shadow: var(--win-shadow);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .prefs-titlebar {
+    padding: 10px 14px 0; background: var(--win-toolbar);
+    border-bottom: 0.5px solid var(--win-border);
+  }
+  .prefs-toprow { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .prefs-tabs { display: flex; justify-content: center; gap: 8px; padding-bottom: 8px; }
+  .ptab {
+    border: none; background: transparent; color: var(--win-muted);
+    padding: 6px 14px 7px; border-radius: 8px; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    font-size: 11px; font-weight: 500; min-width: 82px;
+  }
+  .ptab:hover { background: var(--win-hover); color: var(--win-text); }
+  .ptab.active { background: var(--win-active); color: var(--accent); font-weight: 600; }
+  .prefs-body { padding: 18px 22px 22px; overflow-y: auto; background: var(--win-group); flex: 1; }
+  .pref-pane { display: none; }
+  .pref-pane.active { display: block; animation: fadePop 0.12s ease-out; }
+  .grp-label { font-size: 11px; font-weight: 600; color: var(--win-muted); padding: 0 6px 6px; }
+  .inset-grp {
+    background: var(--win-card); border: 0.5px solid var(--win-border);
+    border-radius: 10px; overflow: hidden; margin-bottom: 14px;
+  }
+  .irow {
+    padding: 10px 13px; display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; border-bottom: 0.5px solid var(--win-hairline); font-size: 12.5px;
+  }
+  .irow:last-child { border-bottom: none; }
+  .idesc { font-size: 11px; color: var(--win-muted); margin-top: 2px; }
+  .sw-mac {
+    position: relative; width: 34px; height: 20px; border-radius: 999px;
+    border: none; background: rgba(120,120,128,0.28); cursor: pointer; flex-shrink: 0;
+  }
+  .sw-mac::after {
+    content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%;
+    background: #fff; top: 2px; left: 2px; transition: transform 0.15s;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.24);
+  }
+  .sw-mac.on { background: #34c759; }
+  .sw-mac.on::after { transform: translateX(14px); }
+  .hk-badge {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    padding: 3px 9px; border-radius: 6px;
+    background: var(--win-group); border: 0.5px solid var(--win-border);
+  }
+  .warn-chip {
+    border: none; border-radius: 999px; padding: 2px 7px; font-size: 10px; font-weight: 600;
+    background: var(--amber-bg); color: var(--amber); cursor: pointer;
+  }
+  .prov-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-bottom: 12px; }
+  .prov-btn {
+    border: 0.5px solid var(--win-border); background: var(--win-card); color: var(--win-text);
+    border-radius: 8px; padding: 8px 6px; font-size: 11px; font-weight: 600; cursor: pointer; text-align: center;
+  }
+  .prov-btn small { display: block; font-size: 9.5px; font-weight: 400; color: var(--win-muted); margin-top: 2px; }
+  .prov-btn.active { border-color: var(--accent); background: var(--blue-bg); color: var(--accent); }
+
+  /* ================= SCENE 6: V1.1 RECORDING & TRIM SHEET ================= */
+  .rec-box {
+    position: absolute; left: 11%; top: 96px; width: 78%; height: calc(100% - 160px); max-height: 440px;
+    border: 1.5px dashed var(--red); border-radius: 5px;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.22); pointer-events: none; z-index: 22;
+  }
+  .rec-capsule {
+    position: absolute; top: 44px; left: 50%; transform: translateX(-50%);
+    height: 36px; padding: 0 6px 0 13px; border-radius: 999px;
+    background: var(--hud-bg); color: #f5f5f7;
+    border: 0.5px solid var(--hud-border);
+    backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+    box-shadow: 0 14px 34px rgba(0,0,0,0.34);
+    display: flex; align-items: center; gap: 8px; z-index: 40;
+  }
+  .rdot { width: 8px; height: 8px; border-radius: 50%; background: #ff453a; animation: pulse 1.2s infinite; }
+  .rdot.paused { background: #ff9f0a; animation: none; }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+  .rtimer { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; min-width: 40px; }
+  .rbtn {
+    height: 25px; padding: 0 8px; border-radius: 999px; border: none;
+    background: transparent; color: #d1d1d6; font-size: 11px; cursor: pointer;
+  }
+  .rbtn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+  .rbtn.on { background: rgba(10,132,255,0.28); color: #8ec5ff; }
+  .rstop {
+    height: 25px; padding: 0 11px; border-radius: 999px; border: none;
+    background: #ff453a; color: #fff; font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .trim-mask {
+    position: absolute; inset: 0; background: rgba(0, 0, 0, 0.34);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    display: none; align-items: center; justify-content: center; z-index: 60; padding: 20px;
+  }
+  .trim-mask.show { display: flex; }
+  .trim-sheet {
+    width: min(620px, 94vw); background: var(--win-bg); color: var(--win-text);
+    border-radius: 13px; box-shadow: var(--win-shadow); overflow: hidden;
+  }
+  .trim-prev {
+    margin: 14px 16px 10px; height: 214px; border-radius: 9px;
+    background: linear-gradient(145deg, #1a1e28, #101218); color: #e5e7eb;
+    padding: 14px; position: relative; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .play-fab {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 44px; height: 44px; border-radius: 50%;
+    border: 0.5px solid rgba(255,255,255,0.3); background: rgba(0,0,0,0.58);
+    color: #fff; font-size: 15px; cursor: pointer;
+  }
+  .film {
+    position: relative; height: 42px; border-radius: 8px;
+    background: linear-gradient(90deg, #273244, #3b4b63 22%, #243b55 50%, #3a3264 78%, #1e2430);
+    user-select: none; margin: 0 16px;
+  }
+  .f-shade { position: absolute; top: 0; bottom: 0; background: rgba(0,0,0,0.62); pointer-events: none; }
+  .f-box { position: absolute; top: 0; bottom: 0; border-top: 2px solid var(--accent); border-bottom: 2px solid var(--accent); pointer-events: none; }
+  .f-hdl {
+    position: absolute; top: -2px; bottom: -2px; width: 12px; border-radius: 5px;
+    background: var(--accent); transform: translateX(-50%); cursor: ew-resize; z-index: 4;
+  }
+  .f-hdl::after { content: ""; position: absolute; left: 5px; top: 12px; bottom: 12px; width: 2px; border-radius: 2px; background: #fff; }
+  .f-head { position: absolute; top: -3px; bottom: -3px; width: 2px; background: #ffd60a; pointer-events: none; z-index: 3; }
+
+  /* Toast */
+  .toast {
+    position: fixed; bottom: 22px; right: 22px; padding: 8px 14px; border-radius: 9px;
+    background: var(--hud-bg); color: #fff; font-size: 12px;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.32); z-index: 999;
+    opacity: 0; transform: translateY(8px); pointer-events: none; transition: all 0.16s;
+  }
+  .toast.show { opacity: 1; transform: none; }
+
+  @media (max-width: 900px) {
+    .bg-wins { grid-template-columns: 1fr; }
+    .mock-win.dark { display: none; }
+    .shot-frame { grid-template-columns: 1fr; }
+    .sf-right { display: none; }
+    .prov-row { grid-template-columns: repeat(2, 1fr); }
+    .hist-prev { display: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="proto-bar">
+  <div class="proto-brand">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+        <path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><circle cx="12" cy="12" r="2.6"/>
+      </svg>
+    </div>
+    <strong>Inkcap</strong>
+    <span class="proto-tag">Shottr 风格原型</span>
+  </div>
+
+  <nav class="scene-tabs" id="sceneTabs">
+    <button class="scene-tab" data-scene="tray">1. 托盘 &amp; 历史</button>
+    <button class="scene-tab active" data-scene="capture">2. 框选 &amp; 编辑器</button>
+    <button class="scene-tab" data-scene="pin">3. 贴图 (Pin)</button>
+    <button class="scene-tab" data-scene="ai">4. AI 伴生浮窗</button>
+    <button class="scene-tab" data-scene="settings">5. 偏好设置</button>
+    <button class="scene-tab" data-scene="record">6. 录屏 &amp; 快剪</button>
+  </nav>
+
+  <div class="proto-right">
+    <div class="rss-badge warn" id="rssBadge">
+      <span class="rss-dot"></span>
+      <span id="rssVal">64.2 MB</span>
+      <span class="rss-sub" id="rssSub">编辑画布</span>
+    </div>
+    <button class="theme-btn" id="themeBtn">
+      <span id="themeIcon">🌙</span>
+      <span id="themeText">深色</span>
+    </button>
+  </div>
+</header>
+
+<main class="stage-wrap">
+
+  <!-- ================= SCENE 1: TRAY & MEMORY HISTORY ================= -->
+  <section class="scene" id="scene-tray">
+    <div class="desktop">
+      <div class="menubar">
+        <div class="mb-g"><span class="mb-strong">Finder</span><span>文件</span><span>编辑</span><span>显示</span><span>窗口</span></div>
+        <div class="mb-g">
+          <button class="mb-tray-btn open" id="trayBtn">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+              <path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><circle cx="12" cy="12" r="2.5"/>
+            </svg>
+            <span>Inkcap</span>
+          </button>
+          <span>Wi‑Fi</span><span>96%</span><span>19:57</span>
+        </div>
+      </div>
+
+      <div class="bg-wins" id="bgWins1"></div>
+
+      <div class="tray-pop open" id="trayPop">
+        <button class="menu-row" id="mCapture"><span class="menu-l">快捷截图</span><span class="menu-sc">⌥⌘A</span></button>
+        <button class="menu-row" id="mPin"><span class="menu-l">贴图（剪贴板）</span><span class="menu-sc">F3</span></button>
+        <button class="menu-row" id="mDelay"><span class="menu-l">延迟截图</span><span class="menu-sc">▸</span></button>
+        <div class="delay-sub" id="delaySub">
+          <button class="seg-mini" data-d="3">3 秒</button>
+          <button class="seg-mini" data-d="5">5 秒</button>
+        </div>
+        <button class="menu-row" id="mRec"><span class="menu-l">屏幕录制 (V1.1)</span><span class="menu-sc">⌥⌘R</span></button>
+        <div class="menu-sep"></div>
+        <div class="hist-hdr"><span id="histLbl">内存历史（10/10）</span><button class="hist-clr" id="histClr">清空</button></div>
+        <div class="hist-list" id="histList"></div>
+        <div class="menu-sep"></div>
+        <button class="menu-row" id="mPrefs"><span class="menu-l">偏好设置…</span><span class="menu-sc">⌘,</span></button>
+        <button class="menu-row" id="mQuit"><span class="menu-l">退出 Inkcap</span><span class="menu-sc">⌘Q</span></button>
+      </div>
+
+      <div class="hist-prev" id="histPrev">
+        <div class="hp-canvas" id="hpCanvas"></div>
+        <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:10px;color:var(--win-muted);margin-bottom:7px">
+          <span id="hpRes">1560×720</span><span id="hpTime">刚刚</span>
+        </div>
+        <div class="hp-btns">
+          <button class="mac-btn" style="flex:1" id="hpCopy">复制</button>
+          <button class="mac-btn primary" style="flex:1" id="hpPin">贴图</button>
+        </div>
+      </div>
+
+      <div class="hint-pill"><span>macOS 原生磨砂菜单 · 悬停历史项预览 · 重启自动清空无数据库</span></div>
+    </div>
+  </section>
+
+  <!-- ================= SCENE 2: SHOTTR CROSSHAIR <-> UNIFIED EDITOR ================= -->
+  <section class="scene active" id="scene-capture">
+    <div class="desktop">
+      <div class="menubar">
+        <div class="mb-g"><span class="mb-strong">Inkcap</span><span>文件</span><span>编辑</span><span>批注</span><span>窗口</span></div>
+        <div class="mb-g"><span>Retina 2×</span><span>19:57</span></div>
+      </div>
+
+      <div class="bg-wins" id="bgWins2"></div>
+
+      <!-- Switch between Shottr's two signature phases -->
+      <div class="cap-mode-switch">
+        <button class="cm-btn" id="cmCrosshair">① 十字准星框选态</button>
+        <button class="cm-btn active" id="cmEditor">② Shottr 编辑器窗</button>
+      </div>
+
+      <!-- Stage 2A: Crosshair Selection -->
+      <div class="crosshair-layer" id="crosshairLayer">
+        <div class="ch-line-h" id="chH"></div>
+        <div class="ch-line-v" id="chV"></div>
+        <div class="ch-sel" id="chSel">
+          <div class="ch-dim" id="chDim">1560 × 720 px · 2×</div>
+          <div class="ch-handle" style="left:0;top:0"></div><div class="ch-handle" style="left:50%;top:0"></div><div class="ch-handle" style="left:100%;top:0"></div>
+          <div class="ch-handle" style="left:100%;top:50%"></div><div class="ch-handle" style="left:100%;top:100%"></div><div class="ch-handle" style="left:50%;top:100%"></div>
+          <div class="ch-handle" style="left:0;top:100%"></div><div class="ch-handle" style="left:0;top:50%"></div>
+          <div class="ch-quick-pill">
+            <button class="mac-btn" id="chDirectCopy">直接复制</button>
+            <button class="mac-btn primary" id="chEnterEdit">进入编辑器 ↩</button>
+          </div>
+        </div>
+        <div class="ch-loupe" id="chLoupe" style="right:28px;top:38px">
+          <div class="ch-grid" id="chGrid"></div>
+          <div class="ch-lmeta">
+            <div id="chCoord">X: 742  Y: 318</div>
+            <div style="display:flex;align-items:center;gap:5px"><span id="chDot" style="width:9px;height:9px;border-radius:2px;background:#007aff;display:inline-block"></span><span id="chHex">#007AFF</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Stage 2B: Shottr Unified Top-Toolbar Editor Window -->
+      <div class="editor-backdrop active" id="editorBackdrop">
+        <div class="shottr-win">
+          <div class="st-toolbar">
+            <div class="st-left">
+              <span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span>
+              <span class="st-res">1560 × 720 · 2×</span>
+            </div>
+
+            <div class="st-tools" id="stTools">
+              <button class="st-tool" data-tool="rect" title="矩形 / 椭圆">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="5" width="16" height="14" rx="2.5"/></svg>
+              </button>
+              <button class="st-tool" data-tool="arrow" title="箭头">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 19 19 5M19 5h-7M19 5v7"/></svg>
+              </button>
+              <button class="st-tool" data-tool="pen" title="画笔 / 荧光笔">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </button>
+              <button class="st-tool" data-tool="mosaic" title="马赛克 / 模糊">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9.3h16M4 14.6h16M9.3 4v16M14.6 4v16"/><rect x="9.3" y="9.3" width="5.3" height="5.3" fill="currentColor" opacity=".45"/></svg>
+              </button>
+              <button class="st-tool" data-tool="text" title="文字">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 6h14M12 6v13M9 19h6"/></svg>
+              </button>
+              <button class="st-tool" data-tool="step" title="步骤序号">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M10 9.6 12 8" stroke-linecap="round"/></svg>
+              </button>
+              <div class="st-tdiv"></div>
+              <button class="st-tool" id="undoBtn" title="撤销" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+              </button>
+              <button class="st-tool" id="redoBtn" title="重做" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+              </button>
+            </div>
+
+            <div class="st-right">
+              <button class="st-act" id="edPinBtn" title="贴图到桌面">Pin</button>
+              <button class="st-act" id="edOcrBtn" title="Vision OCR">OCR</button>
+              <button class="st-act ai" id="edAiBtn" title="外接 AI">✦ AI</button>
+              <button class="st-act" id="edSaveBtn" title="保存 PNG">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>
+              </button>
+              <button class="st-act primary" id="edCopyBtn">复制</button>
+
+              <div class="ai-drop" id="aiDrop">
+                <button data-p="translate">🌐 翻译成中文</button>
+                <button data-p="table">📊 提取表格与代码</button>
+                <button data-p="latex">∑ 公式转 LaTeX</button>
+                <button data-p="error">🛠 解释报错 / 提问</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Contextual secondary strip (only shown when drawing tool active) -->
+          <div class="st-subbar" id="stSubbar">
+            <div class="seg-ctrl" id="subSeg"></div>
+            <div class="sub-div" id="subDiv"></div>
+            <div class="sw-row" id="swRow"></div>
+            <div class="sub-div"></div>
+            <div class="sz-row" id="szRow"></div>
+            <div class="sub-div"></div>
+            <button class="sub-clear" id="clearAnno">清空</button>
+          </div>
+
+          <div class="st-viewport">
+            <div class="shot-frame" id="shotFrame">
+              <div class="sf-left">
+                <h4>Latency Budget · Inkcap</h4>
+                <p style="margin:0 0 6px;color:#515154">Frame capture runs synchronously while window enumeration completes asynchronously.</p>
+                <table>
+                  <thead><tr><th>Stage</th><th>Target</th><th>Notes</th></tr></thead>
+                  <tbody>
+                    <tr><td>Idle RSS</td><td>≤ 20 MB</td><td>Native core</td></tr>
+                    <tr><td>First Frame</td><td>≤ 50 ms</td><td>SCK → blit</td></tr>
+                    <tr><td>AI Popover</td><td>0 MB idle</td><td>wry destroy</td></tr>
+                  </tbody>
+                </table>
+                <div class="sf-eq">T<sub>total</sub> = max(T<sub>cap</sub>, T<sub>enum</sub>) + T<sub>blit</sub> ≤ 50 ms</div>
+              </div>
+              <div class="sf-right">
+                <div>
+                  <div><span class="cm">// exporter.rs</span></div>
+                  <div><span class="kw">pub fn</span> <span class="fn">export_physical</span>(frame: &amp;<span class="tp">Frame</span>) {</div>
+                  <div>&nbsp;&nbsp;<span class="kw">let</span> px = frame.<span class="fn">take_mmap_buffer</span>();</div>
+                  <div>&nbsp;&nbsp;<span class="cm">// ^^^^^ E0507 borrow error</span></div>
+                  <div>&nbsp;&nbsp;surface.<span class="fn">blit</span>(&amp;px);</div>
+                  <div>}</div>
+                </div>
+                <div style="background:#0c0e12;padding:8px 10px;border-radius:6px;border:0.5px solid rgba(255,255,255,0.08)">
+                  <div class="err">error[E0507]: cannot move out of `*frame`</div>
+                  <div style="color:#fbbf24">help: borrow slice instead of moving</div>
+                </div>
+              </div>
+              <canvas class="anno-canvas" id="annoCanvas"></canvas>
+              <input type="text" class="inline-txt" id="inlineTxt" placeholder="输入文字回车" />
+            </div>
+            <div class="zoom-pill">100% · 实际大小</div>
+          </div>
+
+          <div class="ocr-toast" id="ocrToast">
+            <strong style="color:var(--green)">✓ Vision OCR</strong>
+            <span>已离线提取 86 字并复制</span>
+            <button style="border:none;background:transparent;color:var(--win-muted);cursor:pointer" id="ocrClose">×</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hint-pill">
+        <span>点击顶部工具栏图标展开 36px 上下文参数条并在画布上绘制</span>
+        <span>·</span>
+        <span>顶部可切回 <strong>① 十字准星框选态</strong></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SCENE 3: PIN TO SCREEN ================= -->
+  <section class="scene" id="scene-pin">
+    <div class="desktop" id="pinDesk">
+      <div class="menubar">
+        <div class="mb-g"><span class="mb-strong">Inkcap Pin</span><span>置顶浮窗 · 滚轮缩放 · Opt+滚轮调透明度</span></div>
+        <div class="mb-g"><button class="mb-tray-btn" id="restorePins">恢复贴图</button></div>
+      </div>
+      <div class="bg-wins" id="bgWins3" style="opacity:0.55"></div>
+
+      <div class="pin-card" id="pin1" data-scale="1" style="left:110px;top:110px;background:#14161b;color:#e5e7eb;width:370px;padding:13px 15px;font-family:var(--font-mono);font-size:11px;line-height:1.65">
+        <div class="pin-zoom-tag">100%</div>
+        <div style="display:flex;justify-content:space-between;color:#8e8e93;font-size:10px;margin-bottom:6px;padding-bottom:5px;border-bottom:0.5px solid rgba(255,255,255,0.08)">
+          <span>exporter.rs</span><span>780×310 px</span>
+        </div>
+        <div class="err">error[E0507]: cannot move out of `*frame`</div>
+        <div style="color:#94a3b8">142 | let px = frame.take_mmap_buffer();</div>
+        <div style="color:#30d158;margin-top:4px">help: borrow `&amp;[u8]` mmap slice</div>
+        <div class="pin-hover-bar">
+          <span>透明</span><input type="range" min="25" max="100" value="100" data-op="pin1" /><span>右键菜单</span>
+        </div>
+      </div>
+
+      <div class="pin-card" id="pin2" data-scale="1" style="left:560px;top:180px;background:#fffdf4;color:#1d1d1f;width:292px;padding:13px 15px;font-size:12px;line-height:1.6">
+        <div class="pin-zoom-tag">100%</div>
+        <div style="font-size:10px;font-weight:700;color:#b25000;margin-bottom:5px;display:flex;justify-content:space-between">
+          <span>F3 剪贴板文本</span><span>纯文本</span>
+        </div>
+        <div>• 闲置常驻 RSS ≤ 20 MB</div>
+        <div>• 热键呼出首帧 ≤ 50 ms</div>
+        <div>• AI / 录屏退出即归零</div>
+        <div class="pin-hover-bar">
+          <span>透明</span><input type="range" min="25" max="100" value="100" data-op="pin2" /><span>右键菜单</span>
+        </div>
+      </div>
+
+      <div class="pin-ctx" id="pinCtx">
+        <button data-a="copy"><span>复制内容</span><span style="opacity:.55">⌘C</span></button>
+        <button data-a="save"><span>另存为…</span><span style="opacity:.55">⌘S</span></button>
+        <button data-a="ocr"><span>系统 OCR</span></button>
+        <button data-a="ai"><span>✦ 问 AI</span></button>
+        <button data-a="reset"><span>重置 100%</span></button>
+        <div class="menu-sep"></div>
+        <button class="dng" data-a="close"><span>关闭贴图</span><span style="opacity:.6">Esc</span></button>
+      </div>
+
+      <div class="hint-pill"><span>拖拽移动 · 滚轮缩放 · 右键打开 macOS 磨砂菜单</span></div>
+    </div>
+  </section>
+
+  <!-- ================= SCENE 4: EXTERNAL AI COMPANION SHEET ================= -->
+  <section class="scene" id="scene-ai">
+    <div class="center-stage">
+      <div class="ai-sheet" id="aiSheet">
+        <div class="ai-head">
+          <div style="display:flex;align-items:center;gap:9px">
+            <span class="tl tl-r" id="aiCloseDot" style="cursor:pointer" title="关闭销毁"></span>
+            <span class="tl tl-y"></span><span class="tl tl-g"></span>
+            <button class="src-pill local" id="aiSrcBtn" title="切换本地/云端来源">
+              <span style="width:6px;height:6px;border-radius:50%;background:currentColor"></span>
+              <span id="aiSrcTxt">本地 · Ollama / qwen2.5-vl:7b</span>
+            </button>
+          </div>
+          <span style="font-size:10.5px;color:var(--win-muted);font-family:var(--font-mono)">1568px WebP</span>
+        </div>
+
+        <div class="ai-seg-bar">
+          <div class="seg-ctrl" id="aiSeg">
+            <button class="seg-btn active" data-t="error">解释报错</button>
+            <button class="seg-btn" data-t="table">表格与代码</button>
+            <button class="seg-btn" data-t="latex">公式 LaTeX</button>
+            <button class="seg-btn" data-t="translate">翻译成中文</button>
+          </div>
+          <button class="mac-btn" style="height:24px;font-size:10.5px;padding:0 8px" id="aiCloseBtn">关窗销毁</button>
+        </div>
+
+        <div class="ai-body" id="aiBody"></div>
+
+        <form class="ai-foot" id="aiForm">
+          <input class="mac-input" style="flex:1;height:32px" id="aiInput" placeholder="继续围绕截图追问…（回车发送）" />
+          <button type="button" class="mac-btn danger" id="aiStop" style="display:none;height:32px">停止</button>
+          <button type="submit" class="mac-btn primary" id="aiSend" style="height:32px">发送</button>
+        </form>
+      </div>
+
+      <div class="destroyed" id="aiDestroyed">
+        <h3 style="margin:0 0 6px;font-size:15px">WebView 浮窗已销毁</h3>
+        <p style="margin:0 0 16px;font-size:12px;color:var(--win-muted);line-height:1.6">
+          <code>wry</code> 进程已彻底释放，Inkcap 内存回落至 <strong>15.4 MB</strong>。
+        </p>
+        <button class="mac-btn primary" id="aiReopen">重新打开 AI 浮窗</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SCENE 5: SHOTTR CLASSIC TOP ICON-TAB PREFERENCES ================= -->
+  <section class="scene" id="scene-settings">
+    <div class="center-stage">
+      <div class="prefs-win">
+        <div class="prefs-titlebar">
+          <div class="prefs-toprow">
+            <div style="display:flex;gap:6px"><span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span></div>
+            <strong style="font-size:12.5px">Inkcap 设置</strong>
+            <span style="width:42px"></span>
+          </div>
+          <div class="prefs-tabs" id="prefTabs">
+            <button class="ptab active" data-p="general">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>
+              常规与存储
+            </button>
+            <button class="ptab" data-p="hotkeys">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h2M11 9h2M16 9h2M6 13h2M11 13h2M16 13h2M8 16h8"/></svg>
+              快捷键
+            </button>
+            <button class="ptab" data-p="ai">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2Z"/></svg>
+              外接 AI
+            </button>
+            <button class="ptab" data-p="record">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+              录屏 V1.1
+            </button>
+          </div>
+        </div>
+
+        <div class="prefs-body">
+          <div class="pref-pane active" id="pp-general">
+            <div class="grp-label">启动与捕获行为</div>
+            <div class="inset-grp">
+              <div class="irow"><div><strong>开机自启（菜单栏常驻）</strong><div class="idesc">不显示 Dock 图标</div></div><button class="sw-mac on" data-sw></button></div>
+              <div class="irow"><div><strong>记住上次选区</strong></div><button class="sw-mac on" data-sw></button></div>
+              <div class="irow"><div><strong>默认取色格式（按 C）</strong></div><select class="mac-select"><option>HEX（#007AFF）</option><option>RGB（0, 122, 255）</option></select></div>
+            </div>
+            <div class="grp-label">文件存储与内存历史</div>
+            <div class="inset-grp">
+              <div class="irow"><div><strong>默认保存路径</strong></div><input class="mac-input" style="width:210px;font-family:var(--font-mono)" value="~/Pictures/Inkcap/" /></div>
+              <div class="irow" style="flex-direction:column;align-items:stretch;gap:6px">
+                <div style="display:flex;justify-content:space-between"><strong>命名模板</strong><span class="idesc">{date} {time} {w} {h} {seq}</span></div>
+                <input class="mac-input" id="tplIn" style="font-family:var(--font-mono)" value="Inkcap_{date}_{time}_{w}x{h}" />
+                <div id="tplOut" style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent)">Inkcap_2026-12-28_19-57-00_1920x1080.png</div>
+              </div>
+              <div class="irow">
+                <div><strong>内存历史上限</strong><div class="idesc">退出清空，无本地数据库</div></div>
+                <div style="display:flex;align-items:center;gap:8px"><input type="range" id="hRange" min="1" max="20" value="10" style="width:100px;accent-color:var(--accent)" /><span id="hVal" style="font-family:var(--font-mono);font-size:11px;width:36px">10 条</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pref-pane" id="pp-hotkeys">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <div class="grp-label" style="padding:0">全局热键与冲突检测</div>
+              <div class="seg-ctrl" id="hkSeg">
+                <button class="seg-btn active" data-os="mac">macOS</button>
+                <button class="seg-btn" data-os="win">Windows</button>
+              </div>
+            </div>
+            <div class="inset-grp" id="hkGrp"></div>
+          </div>
+
+          <div class="pref-pane" id="pp-ai">
+            <div style="padding:8px 11px;border-radius:8px;background:var(--green-bg);color:var(--green);font-size:11.5px;margin-bottom:12px">
+              默认零外联：仅在主动点击 AI 预设时请求。API Key 加密存系统 Keychain。
+            </div>
+            <div class="prov-row" id="provRow">
+              <button class="prov-btn active" data-p="ollama">Ollama<small>本地免 Key</small></button>
+              <button class="prov-btn" data-p="openai">OpenAI 兼容<small>DeepSeek / 通义</small></button>
+              <button class="prov-btn" data-p="gemini">Gemini<small>原生协议</small></button>
+              <button class="prov-btn" data-p="claude">Claude<small>Anthropic</small></button>
+            </div>
+            <div class="inset-grp">
+              <div class="irow"><strong>Base URL</strong><input class="mac-input" id="pUrl" style="width:265px;font-family:var(--font-mono)" value="http://127.0.0.1:11434/v1" /></div>
+              <div class="irow"><div><strong>API Key（Keychain）</strong><div class="idesc" id="pKeyNote">本地服务免填</div></div><input class="mac-input" id="pKey" type="password" style="width:210px" placeholder="无需填写" disabled /></div>
+              <div class="irow"><strong>模型名称</strong><input class="mac-input" id="pModel" style="width:210px;font-family:var(--font-mono)" value="qwen2.5-vl:7b" /></div>
+              <div class="irow"><strong>发图长边压缩</strong><select class="mac-select"><option>1024 px</option><option selected>1568 px（推荐）</option><option>2048 px</option></select></div>
+            </div>
+          </div>
+
+          <div class="pref-pane" id="pp-record">
+            <div class="grp-label">独立子进程 inkcap-rec（录完退出 = 0 MB）</div>
+            <div class="inset-grp">
+              <div class="irow"><strong>默认格式</strong><select class="mac-select"><option selected>MP4（系统硬编）</option><option>GIF（调色板动图）</option></select></div>
+              <div class="irow"><strong>帧率</strong><select class="mac-select"><option selected>30 fps</option><option>60 fps</option></select></div>
+              <div class="irow"><strong>默认录制系统音</strong><button class="sw-mac on" data-sw></button></div>
+              <div class="irow"><strong>默认录制麦克风</strong><button class="sw-mac" data-sw></button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SCENE 6: V1.1 RECORDING & TRIM SHEET ================= -->
+  <section class="scene" id="scene-record">
+    <div class="desktop">
+      <div class="menubar">
+        <div class="mb-g"><span class="mb-strong">inkcap-rec (V1.1)</span><span>ScreenCaptureKit + VideoToolbox</span></div>
+        <div class="mb-g"><span id="recTop" style="color:var(--red);font-weight:600">● 录制中</span></div>
+      </div>
+      <div class="bg-wins" id="bgWins6"></div>
+      <div class="rec-box" id="recBox"></div>
+      <div class="rec-capsule" id="recCap">
+        <span class="rdot" id="rDot"></span>
+        <span class="rtimer" id="rTimer">00:14</span>
+        <button class="rbtn on" id="rSys">系统音</button>
+        <button class="rbtn" id="rMic">麦克风</button>
+        <button class="rbtn" id="rPause">暂停</button>
+        <button class="rstop" id="rStop">■ 停止</button>
+      </div>
+
+      <div class="trim-mask" id="trimMask">
+        <div class="trim-sheet">
+          <div class="st-toolbar" style="height:40px">
+            <div style="display:flex;align-items:center;gap:6px"><span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span><span style="margin-left:6px;font-size:12px;font-weight:600">首尾快剪 · inkcap-rec</span></div>
+            <span class="st-res">1920 × 1080 · 30 fps</span>
+          </div>
+          <div class="trim-prev">
+            <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:10px;color:#98989d">
+              <span>preview</span><span id="tPrevTime">00:02.4</span>
+            </div>
+            <div style="font-family:var(--font-mono);font-size:11.5px;color:#cbd5e1;margin-left:8px">
+              <div>$ ./target/release/inkcap</div>
+              <div style="color:#30d158">Overlay first frame frozen in 28.4 ms</div>
+            </div>
+            <button class="play-fab" id="tPlay">▶</button>
+            <div style="height:3px;border-radius:3px;background:rgba(255,255,255,0.16);overflow:hidden"><div id="tProg" style="height:100%;width:15%;background:#0a84ff"></div></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;padding:0 16px 6px;font-family:var(--font-mono);font-size:11px;color:var(--win-muted)">
+            <span id="tRange">00:02.4 – 00:11.8</span>
+            <span id="tDur" style="color:var(--accent);font-weight:600">有效 9.4s</span>
+          </div>
+          <div class="film" id="film">
+            <div class="f-shade" id="shL" style="left:0;border-radius:8px 0 0 8px"></div>
+            <div class="f-shade" id="shR" style="right:0;border-radius:0 8px 8px 0"></div>
+            <div class="f-box" id="fBox"></div>
+            <div class="f-head" id="fHead"></div>
+            <div class="f-hdl" id="hL"></div>
+            <div class="f-hdl" id="hR"></div>
+          </div>
+          <div style="padding:12px 16px;margin-top:12px;border-top:0.5px solid var(--win-border);background:var(--win-toolbar);display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <div style="display:flex;align-items:center;gap:8px">
+              <div class="seg-ctrl" id="fmtSeg">
+                <button class="seg-btn active" data-f="mp4">MP4 硬编</button>
+                <button class="seg-btn" data-f="gif">GIF 动图</button>
+              </div>
+              <span id="tSize" style="font-family:var(--font-mono);font-size:11px;color:var(--win-muted)">约 2.6 MB</span>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="mac-btn" id="tDiscard">丢弃</button>
+              <button class="mac-btn" id="tCopy">复制</button>
+              <button class="mac-btn primary" id="tSave">保存并回收</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="trim-mask" id="recDoneMask">
+        <div class="destroyed show">
+          <h3 style="margin:0 0 6px;font-size:15px" id="recDoneT">已导出并回收子进程</h3>
+          <p style="margin:0 0 16px;font-size:12px;color:var(--win-muted);line-height:1.6" id="recDoneD"><code>inkcap-rec</code> 已退出，主进程常驻 <strong>15.4 MB</strong>。</p>
+          <button class="mac-btn primary" id="rRestart">重新录制演示</button>
+        </div>
+      </div>
+
+      <div class="hint-pill" id="recHint"><span>点击框外胶囊 <strong>■ 停止</strong> 打开 macOS 原生首尾快剪 Sheet</span></div>
+    </div>
+  </section>
+
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  /* ================= SHARED BACKGROUND WINDOWS ================= */
+  const bgHTML = `
+    <div class="mock-win light">
+      <div class="mw-bar"><span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span><span style="margin-left:6px">docs.inkcap.dev · 性能预算</span></div>
+      <div class="doc-pad">
+        <h3>Screen Capture Latency Budget</h3>
+        <p style="margin:0 0 8px;color:#515154">Frame capture runs synchronously while window enumeration runs in parallel.</p>
+        <table>
+          <thead><tr><th>Stage</th><th>Target</th><th>Strategy</th></tr></thead>
+          <tbody>
+            <tr><td>Idle RSS</td><td>≤ 20 MB</td><td>Native core, no WebView</td></tr>
+            <tr><td>First Frame</td><td>≤ 50 ms</td><td>SCK → blit</td></tr>
+            <tr><td>AI Window</td><td>0 MB idle</td><td>On-demand wry destroy</td></tr>
+          </tbody>
+        </table>
+        <div class="doc-eq">T<sub>total</sub> = max(T<sub>cap</sub>, T<sub>enum</sub>) + T<sub>blit</sub> ≤ 50 ms</div>
+      </div>
+    </div>
+    <div class="mock-win dark">
+      <div class="mw-bar"><span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span><span style="margin-left:6px">exporter.rs — Inkcap</span></div>
+      <div class="ide-pad">
+        <div><span class="cm">// Keep interaction logical, export 1:1 physical pixels</span></div>
+        <div><span class="kw">pub fn</span> <span class="fn">export_physical</span>(frame: &amp;<span class="tp">DisplayFrame</span>) {</div>
+        <div>&nbsp;&nbsp;<span class="kw">let</span> scale = frame.scale_factor;</div>
+        <div>&nbsp;&nbsp;<span class="kw">let</span> px = frame.<span class="fn">take_mmap_buffer</span>();</div>
+        <div>&nbsp;&nbsp;surface.<span class="fn">blit_rgba</span>(&amp;px, scale);</div>
+        <div>}</div>
+      </div>
+      <div class="ide-term">
+        <div style="color:#64748b">$ cargo check -p inkcap-render</div>
+        <div class="err">error[E0507]: cannot move out of `*frame`</div>
+        <div style="color:#fbbf24">help: borrow the mmap slice instead</div>
+      </div>
+    </div>
+  `;
+  ["bgWins1", "bgWins2", "bgWins3", "bgWins6"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = bgHTML;
+  });
+
+  /* ================= TOAST / RSS / THEME ================= */
+  let toastT = null;
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastT);
+    toastT = setTimeout(() => el.classList.remove("show"), 2300);
+  }
+  function setRss(v, sub, mode = "") {
+    document.getElementById("rssVal").textContent = v;
+    document.getElementById("rssSub").textContent = sub;
+    document.getElementById("rssBadge").className = "rss-badge" + (mode ? " " + mode : "");
+  }
+
+  document.getElementById("themeBtn").onclick = () => {
+    const isLight = document.documentElement.getAttribute("data-theme") === "light";
+    document.documentElement.setAttribute("data-theme", isLight ? "dark" : "light");
+    document.getElementById("themeIcon").textContent = isLight ? "☀️" : "🌙";
+    document.getElementById("themeText").textContent = isLight ? "浅色" : "深色";
+  };
+
+  /* ================= SCENE TABS ================= */
+  let curScene = "capture";
+  function goScene(s) {
+    curScene = s;
+    document.querySelectorAll(".scene-tab").forEach(b => b.classList.toggle("active", b.dataset.scene === s));
+    document.querySelectorAll(".scene").forEach(sec => sec.classList.toggle("active", sec.id === "scene-" + s));
+    if (s === "tray") setRss("15.4 MB", "闲置常驻");
+    else if (s === "capture") {
+      setRss("64.2 MB", "编辑画布", "warn");
+      requestAnimationFrame(() => { resizeCanvas(); redraw(); });
+    } else if (s === "pin") setRss("19.8 MB", "2 张贴图");
+    else if (s === "ai") {
+      const dead = document.getElementById("aiDestroyed").classList.contains("show");
+      setRss(dead ? "15.4 MB" : "53.4 MB", dead ? "已销毁" : "+38MB wry", dead ? "" : "hot");
+    } else if (s === "settings") setRss("47.2 MB", "+32MB 设置窗", "hot");
+    else if (s === "record") {
+      const dead = document.getElementById("recDoneMask").classList.contains("show");
+      setRss(dead ? "15.4 MB" : "67.4 MB", dead ? "已退出" : "inkcap-rec", dead ? "" : "warn");
+    }
+  }
+  document.querySelectorAll(".scene-tab").forEach(b => b.onclick = () => goScene(b.dataset.scene));
+
+  /* ================= SCENE 1: TRAY & HISTORY ================= */
+  const histSeed = [
+    { t: "exporter.rs 报错栈", r: "1560×720", tm: "刚刚", bg: "#14161b", fg: "#ff6961", s: "error[E0507]: cannot move out of `*frame`" },
+    { t: "性能预算表", r: "1280×640", tm: "2m 前", bg: "#f7f7f9", fg: "#1d1d1f", s: "Idle RSS ≤ 20 MB · First Frame ≤ 50 ms" },
+    { t: "Latency 公式", r: "840×260", tm: "9m 前", bg: "#eff6ff", fg: "#1d4ed8", s: "T_total = max(T_cap, T_enum) + T_blit" },
+    { t: "Workspace 目录", r: "1420×880", tm: "18m 前", bg: "#1e293b", fg: "#93c5fd", s: "crates/inkcap-core\ncrates/inkcap-render" },
+    { t: "Keychain API", r: "1080×360", tm: "41m 前", bg: "#172554", fg: "#c084fc", s: "fn get_api_key(&self, id: &str)" },
+    { t: "Ollama 本地端点", r: "680×240", tm: "1h 前", bg: "#064e3b", fg: "#6ee7b7", s: "http://127.0.0.1:11434/v1" },
+    { t: "配色 Token 笔记", r: "960×540", tm: "1h 前", bg: "#27272a", fg: "#f4f4f5", s: "--accent: #007aff" },
+    { t: "macOS 权限提示", r: "760×440", tm: "2h 前", bg: "#f3f4f6", fg: "#374151", s: "允许 Inkcap 录制此屏幕" },
+    { t: "GIF 调色板笔记", r: "820×310", tm: "2h 前", bg: "#2e1065", fg: "#d8b4fe", s: "12 fps · ordered dither" },
+    { t: "Nginx 502 日志", r: "1100×420", tm: "3h 前", bg: "#1c1917", fg: "#fbbf24", s: "upstream prematurely closed connection" }
+  ];
+  let hist = histSeed.slice();
+  const hList = document.getElementById("histList");
+  const hPrev = document.getElementById("histPrev");
+  function renderHist() {
+    document.getElementById("histLbl").textContent = `内存历史（${hist.length}/10）`;
+    if (!hist.length) {
+      hList.innerHTML = `<div style="padding:14px;text-align:center;font-size:11px;color:var(--win-muted)">已清空</div>`;
+      hPrev.classList.remove("show"); return;
+    }
+    hList.innerHTML = hist.map((x, i) => `
+      <div class="hist-row" data-i="${i}">
+        <div class="hist-thumb" style="background:${x.bg}"></div>
+        <div class="hist-meta"><div class="hist-t">${x.t}</div><div class="hist-sub">${x.r} · ${x.tm}</div></div>
+      </div>`).join("");
+    hList.querySelectorAll(".hist-row").forEach(row => {
+      row.onmouseenter = () => {
+        const it = hist[Number(row.dataset.i)];
+        const cv = document.getElementById("hpCanvas");
+        cv.style.background = it.bg; cv.style.color = it.fg;
+        cv.innerHTML = `<strong style="font-size:11px">${it.t}</strong><pre style="margin:0;font-family:var(--font-mono);font-size:10px;white-space:pre-wrap">${it.s}</pre>`;
+        document.getElementById("hpRes").textContent = it.r;
+        document.getElementById("hpTime").textContent = it.tm;
+        hPrev.classList.add("show");
+      };
+      row.onclick = () => toast(`已复制「${hist[Number(row.dataset.i)].t}」`);
+    });
+  }
+  renderHist();
+  document.getElementById("trayPop").onmouseleave = () => setTimeout(() => { if (!hPrev.matches(":hover")) hPrev.classList.remove("show"); }, 120);
+  hPrev.onmouseleave = () => hPrev.classList.remove("show");
+  document.getElementById("trayBtn").onclick = () => {
+    const o = document.getElementById("trayPop").classList.toggle("open");
+    document.getElementById("trayBtn").classList.toggle("open", o);
+    if (!o) hPrev.classList.remove("show");
+  };
+  document.getElementById("hpCopy").onclick = () => toast("已复制历史截图");
+  document.getElementById("hpPin").onclick = () => { hPrev.classList.remove("show"); goScene("pin"); toast("已贴到桌面"); };
+  document.getElementById("mCapture").onclick = () => goScene("capture");
+  document.getElementById("mPin").onclick = () => { goScene("pin"); toast("已贴剪贴板文本 (F3)"); };
+  document.getElementById("mDelay").onclick = () => document.getElementById("delaySub").classList.toggle("open");
+  document.querySelectorAll(".delay-sub .seg-mini").forEach(b => b.onclick = () => { toast(`${b.dataset.d} 秒后开始截图…`); setTimeout(() => goScene("capture"), 650); });
+  document.getElementById("mRec").onclick = () => goScene("record");
+  document.getElementById("mPrefs").onclick = () => goScene("settings");
+  document.getElementById("histClr").onclick = () => { hist = []; renderHist(); toast("已清空内存历史"); };
+  document.getElementById("mQuit").onclick = () => { hist = histSeed.slice(); renderHist(); toast("演示：退出即销毁所有内存历史"); };
+
+  /* ================= SCENE 2: SHOTTR CROSSHAIR & EDITOR ================= */
+  const chLayer = document.getElementById("crosshairLayer");
+  const edBack = document.getElementById("editorBackdrop");
+  function setCapMode(mode) {
+    const isEd = mode === "editor";
+    document.getElementById("cmCrosshair").classList.toggle("active", !isEd);
+    document.getElementById("cmEditor").classList.toggle("active", isEd);
+    chLayer.classList.toggle("active", !isEd);
+    edBack.classList.toggle("active", isEd);
+    if (isEd) requestAnimationFrame(() => { resizeCanvas(); redraw(); });
+  }
+  document.getElementById("cmCrosshair").onclick = () => setCapMode("crosshair");
+  document.getElementById("cmEditor").onclick = () => setCapMode("editor");
+  document.getElementById("chEnterEdit").onclick = () => setCapMode("editor");
+  document.getElementById("chDirectCopy").onclick = () => { toast("已直出复制并释放 mmap 帧缓冲（→ 15.4 MB）"); setRss("15.4 MB", "已释放"); };
+
+  // Build 11x7 loupe grid
+  const chGrid = document.getElementById("chGrid");
+  const chPalette = ["#dce5f2", "#007aff", "#1d1d1f", "#ffffff", "#ff3b30", "#34c759", "#64748b"];
+  const chCells = [];
+  for (let i = 0; i < 77; i++) {
+    const d = document.createElement("div");
+    d.className = "ch-cell" + (i === 38 ? " ctr" : "");
+    chGrid.appendChild(d); chCells.push(d);
+  }
+  let curHex = "#007AFF";
+  chLayer.addEventListener("mousemove", (e) => {
+    const r = chLayer.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    document.getElementById("chH").style.top = y + "px";
+    document.getElementById("chV").style.left = x + "px";
+    document.getElementById("chCoord").textContent = `X: ${Math.round(x * 2)}  Y: ${Math.round(y * 2)}`;
+    const idx = Math.abs(Math.floor(x / 100) + Math.floor(y / 80)) % chPalette.length;
+    curHex = chPalette[idx].toUpperCase();
+    document.getElementById("chDot").style.background = curHex;
+    document.getElementById("chHex").textContent = curHex;
+    chCells.forEach((c, i) => c.style.background = i === 38 ? curHex : chPalette[(idx + (i % 4 === 0 ? 1 : 0)) % chPalette.length]);
+  });
+  window.addEventListener("keydown", (e) => {
+    if (curScene === "capture" && chLayer.classList.contains("active") && e.key.toLowerCase() === "c") {
+      toast(`已复制取色值 ${curHex}`);
+    }
+  });
+
+  // Shottr Editor HiDPI Canvas
+  const shotFrame = document.getElementById("shotFrame");
+  const canvas = document.getElementById("annoCanvas");
+  const ctx = canvas.getContext("2d");
+  const inlineTxt = document.getElementById("inlineTxt");
+  const subbar = document.getElementById("stSubbar");
+  const SW = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#007aff", "#1d1d1f"];
+  const toolState = {
+    rect:   { sub: "rect", color: "#007aff", size: 2, subs: [["rect", "矩形"], ["ellipse", "椭圆"]] },
+    arrow:  { sub: "arrow", color: "#ff3b30", size: 2, subs: null },
+    pen:    { sub: "pen", color: "#007aff", size: 2, subs: [["pen", "画笔"], ["hl", "荧光笔"]] },
+    mosaic: { sub: "mosaic", color: "#ff3b30", size: 2, subs: [["mosaic", "马赛克"], ["blur", "模糊"]] },
+    text:   { sub: "text", color: "#ff3b30", size: 2, subs: null },
+    step:   { sub: "step", color: "#ff3b30", size: 2, subs: null }
+  };
+  let curTool = null;
+  let shapes = [
+    { type: "rect", x1: 22, y1: 72, x2: 368, y2: 186, color: "#007aff", size: 2 },
+    { type: "arrow", x1: 420, y1: 92, x2: 520, y2: 132, color: "#ff3b30", size: 2 },
+    { type: "step", x: 536, y: 138, num: 1, color: "#ff3b30", size: 2 }
+  ];
+  let redo = [], draft = null;
+
+  function resizeCanvas() {
+    const w = shotFrame.clientWidth || 780, h = shotFrame.clientHeight || 360;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function drawOne(s) {
+    const lw = s.size === 1 ? 1.8 : s.size === 2 ? 3 : 5;
+    ctx.save();
+    if (s.type === "rect") {
+      ctx.strokeStyle = s.color; ctx.lineWidth = lw;
+      const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2), w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
+      ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, 4); else ctx.rect(x, y, w, h); ctx.stroke();
+    } else if (s.type === "ellipse") {
+      ctx.strokeStyle = s.color; ctx.lineWidth = lw;
+      ctx.beginPath(); ctx.ellipse((s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2, Math.max(1, Math.abs(s.x2 - s.x1) / 2), Math.max(1, Math.abs(s.y2 - s.y1) / 2), 0, 0, Math.PI * 2); ctx.stroke();
+    } else if (s.type === "arrow") {
+      ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = lw; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
+      const a = Math.atan2(s.y2 - s.y1, s.x2 - s.x1), hd = 9 + lw * 2;
+      ctx.beginPath(); ctx.moveTo(s.x2, s.y2);
+      ctx.lineTo(s.x2 - hd * Math.cos(a - 0.45), s.y2 - hd * Math.sin(a - 0.45));
+      ctx.lineTo(s.x2 - hd * Math.cos(a + 0.45), s.y2 - hd * Math.sin(a + 0.45));
+      ctx.closePath(); ctx.fill();
+    } else if (s.type === "pen" || s.type === "hl") {
+      if (s.pts.length < 2) { ctx.restore(); return; }
+      ctx.strokeStyle = s.color; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      ctx.lineWidth = s.type === "hl" ? lw * 5 : lw;
+      ctx.globalAlpha = s.type === "hl" ? 0.34 : 1;
+      ctx.beginPath(); ctx.moveTo(s.pts[0].x, s.pts[0].y);
+      s.pts.slice(1).forEach(p => ctx.lineTo(p.x, p.y)); ctx.stroke();
+    } else if (s.type === "mosaic" || s.type === "blur") {
+      const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2), w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
+      if (s.type === "blur") {
+        ctx.fillStyle = "rgba(148,163,184,0.52)"; ctx.fillRect(x, y, w, h);
+      } else {
+        const c = s.size === 1 ? 6 : s.size === 2 ? 10 : 14;
+        for (let py = y; py < y + h; py += c) {
+          for (let px = x; px < x + w; px += c) {
+            const g = 110 + Math.round((Math.abs(Math.sin(px * 11.3 + py * 73.1)) % 1) * 105);
+            ctx.fillStyle = `rgb(${g},${g + 4},${Math.min(255, g + 9)})`;
+            ctx.fillRect(px, py, Math.min(c, x + w - px), Math.min(c, y + h - py));
+          }
+        }
+      }
+    } else if (s.type === "step") {
+      const r = s.size === 1 ? 11 : s.size === 2 ? 13.5 : 16;
+      ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = "#fff"; ctx.font = `700 ${Math.round(r)}px -apple-system, sans-serif`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(String(s.num), s.x, s.y + 0.5);
+    } else if (s.type === "text") {
+      const fs = s.size === 1 ? 13 : s.size === 2 ? 16 : 20;
+      ctx.font = `700 ${fs}px -apple-system, sans-serif`; ctx.textBaseline = "top";
+      ctx.fillStyle = s.color; ctx.fillText(s.text, s.x, s.y);
+    }
+    ctx.restore();
+  }
+  function redraw() {
+    ctx.clearRect(0, 0, shotFrame.clientWidth || 780, shotFrame.clientHeight || 360);
+    shapes.forEach(drawOne); if (draft) drawOne(draft);
+    document.getElementById("undoBtn").disabled = !shapes.length;
+    document.getElementById("redoBtn").disabled = !redo.length;
+  }
+  function renderSubbar() {
+    if (!curTool) { subbar.classList.remove("open"); return; }
+    const st = toolState[curTool];
+    subbar.classList.add("open");
+    const seg = document.getElementById("subSeg"), div = document.getElementById("subDiv");
+    if (st.subs) {
+      seg.style.display = "inline-flex"; div.style.display = "block";
+      seg.innerHTML = st.subs.map(([v, l]) => `<button class="seg-btn ${st.sub === v ? "active" : ""}" data-s="${v}">${l}</button>`).join("");
+      seg.querySelectorAll(".seg-btn").forEach(b => b.onclick = () => { st.sub = b.dataset.s; renderSubbar(); });
+    } else { seg.style.display = "none"; div.style.display = "none"; }
+    document.getElementById("swRow").innerHTML = SW.map(c => `<button class="sw ${st.color === c ? "active" : ""}" style="background:${c}" data-c="${c}"></button>`).join("");
+    document.querySelectorAll("#swRow .sw").forEach(b => b.onclick = () => { st.color = b.dataset.c; renderSubbar(); });
+    document.getElementById("szRow").innerHTML = [1, 2, 3].map(sz => {
+      const d = sz === 1 ? 5 : sz === 2 ? 8 : 12;
+      return `<button class="sz-btn ${st.size === sz ? "active" : ""}" data-z="${sz}"><span class="sz-dot" style="width:${d}px;height:${d}px"></span></button>`;
+    }).join("");
+    document.querySelectorAll("#szRow .sz-btn").forEach(b => b.onclick = () => { st.size = Number(b.dataset.z); renderSubbar(); });
+  }
+  document.querySelectorAll("#stTools [data-tool]").forEach(btn => {
+    btn.onclick = () => {
+      document.getElementById("aiDrop").classList.remove("open");
+      const t = btn.dataset.tool;
+      curTool = curTool === t ? null : t;
+      document.querySelectorAll("#stTools [data-tool]").forEach(b => b.classList.toggle("active", b.dataset.tool === curTool));
+      canvas.style.cursor = curTool ? "crosshair" : "default";
+      renderSubbar();
+    };
+  });
+  document.getElementById("undoBtn").onclick = () => { if (shapes.length) { redo.push(shapes.pop()); redraw(); } };
+  document.getElementById("redoBtn").onclick = () => { if (redo.length) { shapes.push(redo.pop()); redraw(); } };
+  document.getElementById("clearAnno").onclick = () => { shapes = []; redo = []; redraw(); toast("已清空批注"); };
+
+  canvas.addEventListener("mousedown", (e) => {
+    if (!curTool) return;
+    const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const st = toolState[curTool];
+    if (curTool === "step") {
+      shapes.push({ type: "step", x, y, num: shapes.filter(s => s.type === "step").length + 1, color: st.color, size: st.size });
+      redo = []; redraw(); return;
+    }
+    if (curTool === "text") {
+      inlineTxt.style.display = "block"; inlineTxt.style.left = Math.min(x, r.width - 120) + "px"; inlineTxt.style.top = Math.min(y, r.height - 28) + "px";
+      inlineTxt.style.color = st.color; inlineTxt.dataset.x = x; inlineTxt.dataset.y = y; inlineTxt.value = "";
+      setTimeout(() => inlineTxt.focus(), 0); return;
+    }
+    draft = curTool === "pen"
+      ? { type: st.sub, pts: [{ x, y }], color: st.color, size: st.size }
+      : { type: st.sub, x1: x, y1: y, x2: x, y2: y, color: st.color, size: st.size };
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!draft) return;
+    const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (draft.pts) draft.pts.push({ x, y }); else { draft.x2 = x; draft.y2 = y; }
+    redraw();
+  });
+  window.addEventListener("mouseup", () => { if (draft) { shapes.push(draft); draft = null; redo = []; redraw(); } });
+  function commitTxt() {
+    if (inlineTxt.style.display !== "block") return;
+    const v = inlineTxt.value.trim();
+    if (v) { shapes.push({ type: "text", x: Number(inlineTxt.dataset.x), y: Number(inlineTxt.dataset.y), text: v, color: toolState.text.color, size: toolState.text.size }); redo = []; redraw(); }
+    inlineTxt.style.display = "none";
+  }
+  inlineTxt.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); commitTxt(); } if (e.key === "Escape") inlineTxt.style.display = "none"; };
+  inlineTxt.onblur = commitTxt;
+
+  document.getElementById("edPinBtn").onclick = () => { goScene("pin"); toast("已贴图并释放编辑缓冲"); };
+  document.getElementById("edOcrBtn").onclick = () => { document.getElementById("ocrToast").classList.add("show"); };
+  document.getElementById("ocrClose").onclick = () => { document.getElementById("ocrToast").classList.remove("show"); };
+  document.getElementById("edAiBtn").onclick = (e) => { e.stopPropagation(); document.getElementById("aiDrop").classList.toggle("open"); };
+  document.querySelectorAll("#aiDrop button").forEach(b => b.onclick = () => {
+    document.getElementById("aiDrop").classList.remove("open");
+    document.getElementById("aiDestroyed").classList.remove("show");
+    document.getElementById("aiSheet").style.display = "flex";
+    goScene("ai"); runAi(b.dataset.p);
+  });
+  document.getElementById("edSaveBtn").onclick = () => { toast("已保存 ~/Pictures/Inkcap/Inkcap_2026-12-28.png"); setRss("15.4 MB", "已释放"); };
+  document.getElementById("edCopyBtn").onclick = () => { toast("已按 2× 物理分辨率复制，内存回落至 15.4 MB"); setRss("15.4 MB", "已释放"); };
+  requestAnimationFrame(() => { resizeCanvas(); redraw(); });
+
+  /* ================= SCENE 3: PIN ================= */
+  let actPin = "pin1";
+  const pCtx = document.getElementById("pinCtx");
+  document.querySelectorAll(".pin-card").forEach(card => {
+    let dg = null, zt = null;
+    card.onmousedown = (e) => {
+      if (e.target.tagName === "INPUT" || e.button === 2) return;
+      pCtx.classList.remove("show");
+      dg = { sx: e.clientX, sy: e.clientY, ox: card.offsetLeft, oy: card.offsetTop };
+    };
+    window.addEventListener("mousemove", (e) => { if (!dg) return; card.style.left = Math.max(8, dg.ox + e.clientX - dg.sx) + "px"; card.style.top = Math.max(32, dg.oy + e.clientY - dg.sy) + "px"; });
+    window.addEventListener("mouseup", () => { dg = null; });
+    card.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      let s = Math.max(0.5, Math.min(2.2, parseFloat(card.dataset.scale || "1") + (e.deltaY < 0 ? 0.08 : -0.08)));
+      card.dataset.scale = s.toFixed(2); card.style.transform = `scale(${s})`;
+      card.querySelector(".pin-zoom-tag").textContent = Math.round(s * 100) + "%";
+      card.classList.add("zooming"); clearTimeout(zt); zt = setTimeout(() => card.classList.remove("zooming"), 800);
+    }, { passive: false });
+    card.oncontextmenu = (e) => {
+      e.preventDefault(); actPin = card.id;
+      const r = document.getElementById("pinDesk").getBoundingClientRect();
+      pCtx.style.left = Math.min(e.clientX - r.left, r.width - 184) + "px";
+      pCtx.style.top = Math.min(e.clientY - r.top, r.height - 210) + "px";
+      pCtx.classList.add("show");
+    };
+  });
+  document.querySelectorAll("[data-op]").forEach(r => r.oninput = () => document.getElementById(r.dataset.op).style.opacity = (r.value / 100).toFixed(2));
+  document.getElementById("pinDesk").onclick = (e) => { if (!e.target.closest("#pinCtx")) pCtx.classList.remove("show"); };
+  pCtx.querySelectorAll("button").forEach(b => b.onclick = () => {
+    const a = b.dataset.a, c = document.getElementById(actPin);
+    pCtx.classList.remove("show");
+    if (a === "copy") toast("已复制贴图内容");
+    else if (a === "save") toast("已另存为 PNG");
+    else if (a === "ocr") toast("Vision OCR 已提取文字并复制");
+    else if (a === "ai") { document.getElementById("aiDestroyed").classList.remove("show"); document.getElementById("aiSheet").style.display = "flex"; goScene("ai"); runAi("error"); }
+    else if (a === "reset") { c.dataset.scale = "1"; c.style.transform = "scale(1)"; c.style.opacity = "1"; c.querySelector(".pin-zoom-tag").textContent = "100%"; }
+    else if (a === "close") { c.style.display = "none"; toast("已关闭贴图"); }
+  });
+  document.getElementById("restorePins").onclick = () => { document.querySelectorAll(".pin-card").forEach(c => { c.style.display = "block"; c.style.opacity = "1"; }); };
+
+  /* ================= SCENE 4: EXTERNAL AI SHEET ================= */
+  const aiData = {
+    error: {
+      q: "解释这张报错并给出修复代码",
+      html: `<p style="margin-top:0">这是 Rust 所有权移动错误 <code>E0507</code>：<code>frame: &amp;DisplayFrame</code> 为共享借用，第 142 行不能调用消费所有权的 <code>take_mmap_buffer()</code>。</p>
+      <div class="ai-code"><div class="ai-code-h"><span>rust · 推荐修复</span><button class="cp-btn">复制代码</button></div>
+      <pre>pub fn export_physical(frame: &amp;DisplayFrame) {
+    let px = frame.mmap_slice(); // 零拷贝只读借用
+    surface.blit_rgba(px, frame.scale_factor);
+}</pre></div>`
+    },
+    table: {
+      q: "提取性能预算表格为 Markdown",
+      html: `<table><thead><tr><th>Stage</th><th>Target</th><th>Strategy</th></tr></thead><tbody>
+        <tr><td>Idle RSS</td><td>≤ 20 MB</td><td>Native core</td></tr>
+        <tr><td>First Frame</td><td>≤ 50 ms</td><td>SCK → blit</td></tr>
+        <tr><td>AI Popover</td><td>0 MB idle</td><td>wry destroy</td></tr>
+      </tbody></table>
+      <div class="ai-code"><div class="ai-code-h"><span>markdown</span><button class="cp-btn">复制代码</button></div>
+      <pre>| Stage | Target | Strategy |
+| :--- | :--- | :--- |
+| Idle RSS | ≤ 20 MB | Native core |</pre></div>`
+    },
+    latex: {
+      q: "公式转 LaTeX",
+      html: `<div class="ai-eq">T<sub>total</sub> = max(T<sub>cap</sub>, T<sub>enum</sub>) + T<sub>blit</sub> ≤ 50 ms</div>
+      <div class="ai-code"><div class="ai-code-h"><span>latex</span><button class="cp-btn">复制代码</button></div>
+      <pre>T_{\\text{total}} = \\max(T_{\\text{cap}}, T_{\\text{enum}}) + T_{\\text{blit}} \\le 50\\,\\text{ms}</pre></div>`
+    },
+    translate: {
+      q: "翻译成中文",
+      html: `<p style="margin-top:0"><strong>译文：</strong>抓帧渲染在 GPU 上同步执行，窗口边界枚举在后台线程并行完成，从而保证毫秒级瞬时视觉反馈。</p>`
+    }
+  };
+  let aiTimer = null, isLocal = true;
+  const aiBody = document.getElementById("aiBody");
+  function stopAi() {
+    clearInterval(aiTimer); aiTimer = null;
+    document.getElementById("aiStop").style.display = "none";
+    document.getElementById("aiSend").style.display = "inline-flex";
+    const c = aiBody.querySelector(".caret"); if (c) c.remove();
+  }
+  function bindCp() {
+    aiBody.querySelectorAll(".cp-btn").forEach(b => b.onclick = () => { b.textContent = "已复制"; toast("已复制代码"); setTimeout(() => b.textContent = "复制代码", 1200); });
+  }
+  function stream(el, html) {
+    stopAi();
+    document.getElementById("aiStop").style.display = "inline-flex";
+    document.getElementById("aiSend").style.display = "none";
+    const toks = html.match(/<[^>]+>|[^<\s]+|\s+/g) || []; let i = 0, buf = "";
+    aiTimer = setInterval(() => {
+      for (let k = 0; k < 3 && i < toks.length; k++, i++) buf += toks[i];
+      el.innerHTML = buf + `<span class="caret"></span>`;
+      aiBody.scrollTop = aiBody.scrollHeight;
+      if (i >= toks.length) { stopAi(); el.innerHTML = html; bindCp(); }
+    }, 20);
+  }
+  function runAi(key) {
+    const d = aiData[key] || aiData.error;
+    document.querySelectorAll("#aiSeg .seg-btn").forEach(b => b.classList.toggle("active", b.dataset.t === key));
+    aiBody.innerHTML = `<div style="text-align:right"><div class="ai-q">${d.q}</div></div><div id="aiOut"></div>`;
+    stream(document.getElementById("aiOut"), d.html);
+  }
+  aiBody.innerHTML = `<div style="text-align:right"><div class="ai-q">${aiData.error.q}</div></div><div>${aiData.error.html}</div>`;
+  bindCp();
+  document.querySelectorAll("#aiSeg .seg-btn").forEach(b => b.onclick = () => runAi(b.dataset.t));
+  document.getElementById("aiStop").onclick = () => { stopAi(); toast("已中断输出"); };
+  document.getElementById("aiSrcBtn").onclick = () => {
+    isLocal = !isLocal;
+    const btn = document.getElementById("aiSrcBtn");
+    btn.className = "src-pill " + (isLocal ? "local" : "cloud");
+    document.getElementById("aiSrcTxt").textContent = isLocal ? "本地 · Ollama / qwen2.5-vl:7b" : "云端 · Gemini 2.5 Flash";
+  };
+  document.getElementById("aiForm").onsubmit = (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("aiInput"), q = inp.value.trim(); if (!q) return; inp.value = "";
+    const safe = q.replace(/[<>]/g, "");
+    aiBody.insertAdjacentHTML("beforeend", `<div style="text-align:right"><div class="ai-q">${safe}</div></div>`);
+    const out = document.createElement("div"); aiBody.appendChild(out);
+    stream(out, `<p>围绕「<strong>${safe}</strong>」：建议在导出路径保持只读切片借用，退出截图状态机时再统一 <code>munmap</code> 释放大页缓冲。</p>`);
+  };
+  const closeAi = () => { stopAi(); document.getElementById("aiSheet").style.display = "none"; document.getElementById("aiDestroyed").classList.add("show"); setRss("15.4 MB", "已销毁"); };
+  document.getElementById("aiCloseBtn").onclick = closeAi;
+  document.getElementById("aiCloseDot").onclick = closeAi;
+  document.getElementById("aiReopen").onclick = () => { document.getElementById("aiDestroyed").classList.remove("show"); document.getElementById("aiSheet").style.display = "flex"; setRss("53.4 MB", "+38MB wry", "hot"); runAi("error"); };
+
+  /* ================= SCENE 5: TOP ICON-TAB PREFERENCES ================= */
+  document.querySelectorAll("#prefTabs .ptab").forEach(b => b.onclick = () => {
+    document.querySelectorAll("#prefTabs .ptab").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".pref-pane").forEach(x => x.classList.remove("active"));
+    b.classList.add("active"); document.getElementById("pp-" + b.dataset.p).classList.add("active");
+  });
+  document.querySelectorAll("[data-sw]").forEach(s => s.onclick = () => s.classList.toggle("on"));
+  document.getElementById("tplIn").oninput = (e) => {
+    const out = e.target.value.replaceAll("{date}", "2026-12-28").replaceAll("{time}", "19-57-00").replaceAll("{w}", "1920").replaceAll("{h}", "1080").replaceAll("{seq}", "001");
+    document.getElementById("tplOut").textContent = (out || "untitled") + ".png";
+  };
+  document.getElementById("hRange").oninput = (e) => document.getElementById("hVal").textContent = e.target.value + " 条";
+
+  const hkData = {
+    mac: [["快捷截图", "⌥⌘A", false], ["贴图（剪贴板）", "F3", false], ["屏幕录制 (V1.1)", "⌥⌘R", true], ["延迟截图", "未绑定", false], ["取色值复制", "C", false]],
+    win: [["快捷截图", "Ctrl+Shift+A", false], ["贴图（剪贴板）", "F3", false], ["屏幕录制 (V1.1)", "Ctrl+Shift+R", true], ["延迟截图", "未绑定", false], ["取色值复制", "C", false]]
+  };
+  let hkFixed = false;
+  function renderHk(os = "mac") {
+    document.getElementById("hkGrp").innerHTML = hkData[os].map(([l, k, c]) => `
+      <div class="irow">
+        <div style="display:flex;align-items:center;gap:8px"><strong>${l}</strong>${c && !hkFixed ? `<button class="warn-chip" data-fix="1">⚠ 冲突 · 点击更换</button>` : ""}</div>
+        <span class="hk-badge">${c && hkFixed ? (os === "mac" ? "⌃⌥R" : "Ctrl+Alt+R") : k}</span>
+      </div>`).join("");
+    document.querySelectorAll("[data-fix]").forEach(b => b.onclick = () => { hkFixed = true; renderHk(os); toast("已切换至无冲突热键"); });
+  }
+  renderHk("mac");
+  document.querySelectorAll("#hkSeg .seg-btn").forEach(b => b.onclick = () => {
+    document.querySelectorAll("#hkSeg .seg-btn").forEach(x => x.classList.remove("active"));
+    b.classList.add("active"); renderHk(b.dataset.os);
+  });
+
+  const pCfgs = {
+    ollama: { u: "http://127.0.0.1:11434/v1", m: "qwen2.5-vl:7b", l: true, n: "本地服务免填" },
+    openai: { u: "https://api.openai.com/v1", m: "gpt-4o-mini", l: false, n: "加密存 Keychain" },
+    gemini: { u: "https://generativelanguage.googleapis.com/v1beta", m: "gemini-2.5-flash", l: false, n: "加密存 Keychain" },
+    claude: { u: "https://api.anthropic.com/v1", m: "claude-3-7-sonnet", l: false, n: "加密存 Keychain" }
+  };
+  document.querySelectorAll("#provRow .prov-btn").forEach(b => b.onclick = () => {
+    document.querySelectorAll("#provRow .prov-btn").forEach(x => x.classList.remove("active"));
+    b.classList.add("active"); const c = pCfgs[b.dataset.p];
+    document.getElementById("pUrl").value = c.u; document.getElementById("pModel").value = c.m;
+    document.getElementById("pKeyNote").textContent = c.n;
+    const ki = document.getElementById("pKey"); ki.disabled = c.l; ki.value = c.l ? "" : "sk-demo"; ki.placeholder = c.l ? "无需填写" : "Keychain 安全保存";
+  });
+
+  /* ================= SCENE 6: V1.1 RECORDING & TRIM ================= */
+  let recS = 14, rPaused = false;
+  setInterval(() => {
+    if (curScene === "record" && !rPaused && !document.getElementById("trimMask").classList.contains("show") && !document.getElementById("recDoneMask").classList.contains("show")) {
+      recS++;
+      document.getElementById("rTimer").textContent = String(Math.floor(recS / 60)).padStart(2, "0") + ":" + String(recS % 60).padStart(2, "0");
+    }
+  }, 1000);
+  document.getElementById("rSys").onclick = function () { this.classList.toggle("on"); };
+  document.getElementById("rMic").onclick = function () { this.classList.toggle("on"); };
+  document.getElementById("rPause").onclick = function () {
+    rPaused = !rPaused; this.textContent = rPaused ? "继续" : "暂停";
+    document.getElementById("rDot").classList.toggle("paused", rPaused);
+    document.getElementById("recTop").textContent = rPaused ? "❚❚ 已暂停" : "● 录制中";
+  };
+
+  const DUR = 14.0; let t0 = 2.4, t1 = 11.8, tp = 2.4, fmt = "mp4", pt = null, dh = null;
+  function rTrim() {
+    const lp = (t0 / DUR) * 100, rp = (t1 / DUR) * 100, d = Math.max(0.5, t1 - t0);
+    document.getElementById("shL").style.width = lp + "%";
+    document.getElementById("shR").style.width = (100 - rp) + "%";
+    document.getElementById("hL").style.left = lp + "%";
+    document.getElementById("hR").style.left = rp + "%";
+    document.getElementById("fBox").style.left = lp + "%";
+    document.getElementById("fBox").style.width = (rp - lp) + "%";
+    document.getElementById("fHead").style.left = (tp / DUR) * 100 + "%";
+    document.getElementById("tProg").style.width = ((tp - t0) / d) * 100 + "%";
+    document.getElementById("tRange").textContent = `00:${t0.toFixed(1).padStart(4, "0")} – 00:${t1.toFixed(1).padStart(4, "0")}`;
+    document.getElementById("tPrevTime").textContent = `00:${tp.toFixed(1).padStart(4, "0")}`;
+    document.getElementById("tDur").textContent = `有效 ${d.toFixed(1)}s`;
+    document.getElementById("tSize").textContent = `约 ${(d * (fmt === "mp4" ? 0.28 : 0.92)).toFixed(1)} MB`;
+  }
+  document.getElementById("hL").onmousedown = (e) => { e.stopPropagation(); dh = "l"; };
+  document.getElementById("hR").onmousedown = (e) => { e.stopPropagation(); dh = "r"; };
+  window.addEventListener("mousemove", (e) => {
+    if (!dh) return;
+    const r = document.getElementById("film").getBoundingClientRect();
+    const v = Math.max(0, Math.min(DUR, ((e.clientX - r.left) / r.width) * DUR));
+    if (dh === "l") { t0 = Math.min(v, t1 - 1); tp = Math.max(tp, t0); }
+    else { t1 = Math.max(v, t0 + 1); tp = Math.min(tp, t1); }
+    rTrim();
+  });
+  window.addEventListener("mouseup", () => { dh = null; });
+  document.getElementById("tPlay").onclick = () => {
+    if (pt) { clearInterval(pt); pt = null; document.getElementById("tPlay").textContent = "▶"; return; }
+    document.getElementById("tPlay").textContent = "❚❚";
+    pt = setInterval(() => { tp += 0.1; if (tp >= t1) tp = t0; rTrim(); }, 100);
+  };
+  document.querySelectorAll("#fmtSeg .seg-btn").forEach(b => b.onclick = () => {
+    document.querySelectorAll("#fmtSeg .seg-btn").forEach(x => x.classList.remove("active"));
+    b.classList.add("active"); fmt = b.dataset.f; rTrim();
+  });
+  document.getElementById("rStop").onclick = () => {
+    document.getElementById("recCap").style.display = "none";
+    document.getElementById("recBox").style.display = "none";
+    document.getElementById("recHint").style.display = "none";
+    tp = t0; rTrim(); document.getElementById("trimMask").classList.add("show");
+  };
+  function endRec(t, d) {
+    clearInterval(pt); pt = null; document.getElementById("tPlay").textContent = "▶";
+    document.getElementById("trimMask").classList.remove("show");
+    document.getElementById("recDoneT").textContent = t;
+    document.getElementById("recDoneD").innerHTML = d;
+    document.getElementById("recDoneMask").classList.add("show");
+    document.getElementById("recTop").textContent = "已退出";
+    setRss("15.4 MB", "已退出");
+  }
+  document.getElementById("tDiscard").onclick = () => endRec("已丢弃并回收子进程", "<code>inkcap-rec</code> 已退出，主进程回落至 <strong>15.4 MB</strong>。");
+  document.getElementById("tCopy").onclick = () => toast(`已复制 ${fmt.toUpperCase()} 文件`);
+  document.getElementById("tSave").onclick = () => endRec(`已保存 ${fmt.toUpperCase()} 并回收`, `输出至 <code>~/Pictures/Inkcap/</code>，<code>inkcap-rec</code> 已退出（主进程 <strong>15.4 MB</strong>）。`);
+  document.getElementById("rRestart").onclick = () => {
+    document.getElementById("recDoneMask").classList.remove("show");
+    document.getElementById("recCap").style.display = "flex";
+    document.getElementById("recBox").style.display = "block";
+    document.getElementById("recHint").style.display = "flex";
+    document.getElementById("recTop").textContent = "● 录制中";
+    recS = 14; rPaused = false; document.getElementById("rPause").textContent = "暂停"; document.getElementById("rDot").classList.remove("paused");
+    setRss("67.4 MB", "inkcap-rec", "warn");
+  };
+  window.addEventListener("resize", () => { if (curScene === "capture") { resizeCanvas(); redraw(); } });
+})();
+</script>
+</body>
+</html>
