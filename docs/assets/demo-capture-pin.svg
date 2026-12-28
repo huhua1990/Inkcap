@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+    <filter id="drop" x="-10%" y="-10%" width="120%" height="124%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <rect width="960" height="440" rx="18" fill="url(#bg2)"/>
+
+  <!-- LEFT PANEL: 1px Crosshair + Loupe -->
+  <g transform="translate(28, 28)">
+    <rect width="436" height="384" rx="14" fill="#1E293B" stroke="#334155"/>
+    <text x="20" y="30" fill="#94A3B8" font-size="12" font-weight="600">01 · 1px 十字准星 · 窗口吸附 · 像素放大镜</text>
+
+    <!-- Mock screen behind dim -->
+    <g transform="translate(20, 48)">
+      <rect width="396" height="314" rx="10" fill="url(#cardBg)" opacity="0.38"/>
+      <!-- Clear selected window region -->
+      <rect x="46" y="48" width="246" height="162" rx="4" fill="#FFFFFF"/>
+      <rect x="46" y="48" width="246" height="28" fill="#F1F5F9"/>
+      <circle cx="62" cy="62" r="4" fill="#FF5F57"/>
+      <circle cx="76" cy="62" r="4" fill="#FEBC2E"/>
+      <circle cx="90" cy="62" r="4" fill="#28C840"/>
+      <rect x="64" y="92" width="120" height="14" rx="4" fill="#0EA5E9" fill-opacity="0.22"/>
+      <rect x="64" y="116" width="206" height="10" rx="3" fill="#CBD5E1"/>
+      <rect x="64" y="136" width="168" height="10" rx="3" fill="#E2E8F0"/>
+      <rect x="64" y="164" width="84" height="28" rx="6" fill="#007AFF"/>
+      <text x="106" y="182" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="600">Deploy</text>
+
+      <!-- Full-screen 1px crosshair -->
+      <line x1="292" y1="0" x2="292" y2="314" stroke="#007AFF" stroke-width="1" stroke-opacity="0.8"/>
+      <line x1="0" y1="210" x2="396" y2="210" stroke="#007AFF" stroke-width="1" stroke-opacity="0.8"/>
+
+      <!-- Selection border + 8 handles -->
+      <rect x="46" y="48" width="246" height="162" fill="none" stroke="#007AFF" stroke-width="1.8"/>
+      <g fill="#FFFFFF" stroke="#007AFF" stroke-width="1.6">
+        <circle cx="46" cy="48" r="4"/><circle cx="169" cy="48" r="4"/><circle cx="292" cy="48" r="4"/>
+        <circle cx="46" cy="129" r="4"/><circle cx="292" cy="129" r="4"/>
+        <circle cx="46" cy="210" r="4"/><circle cx="169" cy="210" r="4"/><circle cx="292" cy="210" r="4"/>
+      </g>
+
+      <!-- Dimension Pill -->
+      <rect x="46" y="19" width="96" height="23" rx="6" fill="#1A1B20" fill-opacity="0.92"/>
+      <text x="94" y="34" text-anchor="middle" fill="#F8FAFC" font-size="10.5" font-weight="600">960 × 540 px</text>
+
+      <!-- Quick Capsule -->
+      <g transform="translate(46, 222)" filter="url(#drop)">
+        <rect width="246" height="36" rx="10" fill="#1A1B20" fill-opacity="0.94" stroke="#FFFFFF" stroke-opacity="0.16"/>
+        <text x="26" y="22" fill="#E5E7EB" font-size="11">贴图</text>
+        <text x="66" y="22" fill="#E5E7EB" font-size="11">OCR</text>
+        <text x="106" y="22" fill="#E5E7EB" font-size="11">保存</text>
+        <line x1="139" y1="9" x2="139" y2="27" stroke="#FFFFFF" stroke-opacity="0.22"/>
+        <rect x="148" y="6" width="44" height="24" rx="6" fill="#FFFFFF" fill-opacity="0.14"/>
+        <text x="170" y="22" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="600">复制</text>
+        <rect x="197" y="6" width="43" height="24" rx="6" fill="#007AFF"/>
+        <text x="218.5" y="22" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="600">编辑</text>
+      </g>
+
+      <!-- 11x11 Pixel Loupe -->
+      <g transform="translate(262, 114)" filter="url(#drop)">
+        <rect width="118" height="106" rx="10" fill="#1A1B20" stroke="#FFFFFF" stroke-opacity="0.2"/>
+        <rect x="6" y="6" width="106" height="60" rx="6" fill="#0F172A"/>
+        <rect x="12" y="14" width="94" height="44" fill="#FFFFFF"/>
+        <rect x="34" y="24" width="52" height="24" fill="#007AFF"/>
+        <rect x="52" y="29" width="12" height="12" fill="none" stroke="#FFFFFF" stroke-width="1.8"/>
+        <text x="10" y="81" fill="#E2E8F0" font-size="9.5" font-family="ui-monospace, Menlo, monospace">X:1420 Y:688</text>
+        <rect x="10" y="88" width="9" height="9" rx="2" fill="#007AFF"/>
+        <text x="23" y="96" fill="#93C5FD" font-size="9.5" font-family="ui-monospace, Menlo, monospace">#007AFF</text>
+        <text x="108" y="96" text-anchor="end" fill="#94A3B8" font-size="9">按 C</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- RIGHT PANEL: Thumbnail Card + Pin to Screen -->
+  <g transform="translate(496, 28)">
+    <rect width="436" height="384" rx="14" fill="#1E293B" stroke="#334155"/>
+    <text x="20" y="30" fill="#94A3B8" font-size="12" font-weight="600">02 · 悬浮缩略卡 &amp; F3 置顶贴图（Pin）</text>
+
+    <!-- Shottr-style Floating Thumbnail Card -->
+    <g transform="translate(30, 56)" filter="url(#drop)">
+      <rect width="268" height="214" rx="14" fill="#FFFFFF"/>
+      <rect x="12" y="12" width="244" height="156" rx="8" fill="#F1F5F9" stroke="#E2E8F0"/>
+      <rect x="28" y="30" width="110" height="12" rx="4" fill="#3B82F6" fill-opacity="0.25"/>
+      <rect x="28" y="52" width="206" height="10" rx="3" fill="#CBD5E1"/>
+      <rect x="28" y="70" width="176" height="10" rx="3" fill="#CBD5E1"/>
+      <rect x="28" y="96" width="196" height="54" rx="6" fill="#0F172A"/>
+      <text x="42" y="127" fill="#38BDF8" font-size="11" font-family="ui-monospace, Menlo, monospace">cargo build --release</text>
+      <!-- Close dot -->
+      <circle cx="24" cy="24" r="10" fill="#1D1D1F" fill-opacity="0.72"/>
+      <path d="M20.5,20.5 L27.5,27.5 M27.5,20.5 L20.5,27.5" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+      <!-- 6 Action Icons -->
+      <g transform="translate(26, 190)" fill="#3A3A40" font-size="10.5" font-weight="600">
+        <text x="0" y="0">复制</text>
+        <text x="38" y="0">保存</text>
+        <text x="76" y="0">贴图</text>
+        <text x="114" y="0">OCR</text>
+        <text x="154" y="0" fill="#7C3AED">AI</text>
+        <text x="184" y="0" fill="#007AFF">编辑</text>
+      </g>
+    </g>
+
+    <!-- Pinned Text Card (F3) -->
+    <g transform="translate(178, 224)" filter="url(#drop)">
+      <rect width="230" height="132" rx="11" fill="#FFFDF4" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="1.4"/>
+      <text x="16" y="24" fill="#B25000" font-size="10.5" font-weight="700">F3 剪贴板文本贴图 · 置顶</text>
+      <text x="16" y="48" fill="#1D1D1F" font-size="11.5" font-family="ui-monospace, Menlo, monospace">curl -fsSL /api/health</text>
+      <text x="16" y="68" fill="#1D1D1F" font-size="11.5" font-family="ui-monospace, Menlo, monospace">{ "status": "ok" }</text>
+      <line x1="16" y1="86" x2="214" y2="86" stroke="#000" stroke-opacity="0.08"/>
+      <text x="16" y="108" fill="#6E6E73" font-size="10.5">滚轮缩放 · ⌥+滚轮透明度 · 右键 AI/OCR</text>
+    </g>
+  </g>
+</svg>

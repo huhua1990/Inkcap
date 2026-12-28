@@ -1,0 +1,246 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070B14"/>
+      <stop offset="50%" stop-color="#0D1426"/>
+      <stop offset="100%" stop-color="#09101E"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="25%" cy="32%" r="42%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="78%" cy="40%" r="40%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="74%" cy="80%" r="36%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hotBorder" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0.30"/>
+    </linearGradient>
+    <linearGradient id="coldBorder" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="cardGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#162036" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="accentCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="accentPurple" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#A855F7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="accentGreen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="accentRed" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FB7185"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#94A3B8" fill-opacity="0.14"/>
+    </pattern>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#A78BFA"/>
+    </marker>
+    <marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#FB7185"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1120" height="560" rx="20" fill="url(#bg)"/>
+  <rect width="1120" height="560" rx="20" fill="url(#glowCyan)"/>
+  <rect width="1120" height="560" rx="20" fill="url(#glowViolet)"/>
+  <rect width="1120" height="560" rx="20" fill="url(#glowEmerald)"/>
+  <rect width="1120" height="560" rx="20" fill="url(#dots)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="558.5" rx="19.5" fill="none" stroke="#334155" stroke-opacity="0.55" stroke-width="1.5"/>
+
+  <!-- Top Header -->
+  <g transform="translate(36, 28)">
+    <circle cx="8" cy="11" r="4.5" fill="#22D3EE"/>
+    <circle cx="8" cy="11" r="8" fill="#22D3EE" fill-opacity="0.20"/>
+    <text x="24" y="16" fill="#F8FAFC" font-size="16" font-weight="700" letter-spacing="0.4">INKCAP SYSTEM ARCHITECTURE</text>
+    <text x="294" y="16" fill="#64748B" font-size="13" font-weight="500">|  冷热分离 · 零常驻 WebView · 独立硬编录屏子进程</text>
+
+    <g transform="translate(866, -2)">
+      <rect width="182" height="26" rx="13" fill="#0F172A" stroke="#22D3EE" stroke-opacity="0.45"/>
+      <circle cx="14" cy="13" r="3.2" fill="#10B981"/>
+      <text x="25" y="17" fill="#BAE6FD" font-size="11.5" font-weight="600">Rust 1.80+ · macOS Native</text>
+    </g>
+  </g>
+
+  <!-- LEFT SWIMLANE: HOT PATH -->
+  <rect x="34" y="74" width="538" height="398" rx="16" fill="#0B1222" fill-opacity="0.72" stroke="url(#hotBorder)" stroke-width="1.2"/>
+  <rect x="52" y="90" width="114" height="22" rx="11" fill="#0891B2" fill-opacity="0.25" stroke="#22D3EE" stroke-opacity="0.55"/>
+  <text x="64" y="105" fill="#67E8F9" font-size="11" font-weight="700" letter-spacing="0.6">HOT PATH 热路径</text>
+  <text x="176" y="105" fill="#94A3B8" font-size="11.5">原生常驻 · 闲置 RSS ≤ 20 MB · 首帧冻结 ≤ 50 ms</text>
+
+  <!-- inkcap-app -->
+  <g transform="translate(54, 130)">
+    <rect width="498" height="96" rx="12" fill="url(#cardGrad)" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1.2"/>
+    <rect x="0" y="0" width="5" height="96" rx="2.5" fill="url(#accentCyan)"/>
+    <text x="20" y="28" fill="#F8FAFC" font-size="15" font-weight="700">inkcap-app</text>
+    <rect x="116" y="13" width="66" height="19" rx="9.5" fill="#0EA5E9" fill-opacity="0.22"/>
+    <text x="149" y="26.5" text-anchor="middle" fill="#7DD3FC" font-size="10.5" font-weight="600">5.4 MB</text>
+    <text x="478" y="27" text-anchor="end" fill="#64748B" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">main binary</text>
+    <text x="20" y="51" fill="#CBD5E1" font-size="12">菜单栏 Accessory 常驻 · 全局热键冲突检测 · 托盘原生快捷键对齐</text>
+    <g transform="translate(20, 62)">
+      <rect width="94" height="22" rx="6" fill="#1E293B" stroke="#334155"/>
+      <text x="47" y="15" text-anchor="middle" fill="#93C5FD" font-size="10.5">TrayController</text>
+      <rect x="102" y="0" width="90" height="22" rx="6" fill="#1E293B" stroke="#334155"/>
+      <text x="147" y="15" text-anchor="middle" fill="#93C5FD" font-size="10.5">PinManager</text>
+      <rect x="200" y="0" width="106" height="22" rx="6" fill="#1E293B" stroke="#334155"/>
+      <text x="253" y="15" text-anchor="middle" fill="#93C5FD" font-size="10.5">OverlaySession</text>
+      <rect x="314" y="0" width="100" height="22" rx="6" fill="#1E293B" stroke="#334155"/>
+      <text x="364" y="15" text-anchor="middle" fill="#93C5FD" font-size="10.5">EditorWindow</text>
+    </g>
+  </g>
+
+  <!-- Vertical connectors inside Hot Path -->
+  <line x1="150" y1="226" x2="150" y2="256" stroke="#22D3EE" stroke-opacity="0.7" stroke-width="1.4" marker-end="url(#arrowCyan)"/>
+  <line x1="303" y1="226" x2="303" y2="256" stroke="#22D3EE" stroke-opacity="0.7" stroke-width="1.4" marker-end="url(#arrowCyan)"/>
+  <line x1="456" y1="226" x2="456" y2="256" stroke="#22D3EE" stroke-opacity="0.7" stroke-width="1.4" marker-end="url(#arrowCyan)"/>
+
+  <!-- 3 core crates -->
+  <g transform="translate(54, 260)">
+    <rect width="156" height="190" rx="12" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.1"/>
+    <rect x="14" y="14" width="38" height="4" rx="2" fill="url(#accentCyan)"/>
+    <text x="14" y="38" fill="#F8FAFC" font-size="13.5" font-weight="700">inkcap-core</text>
+    <text x="14" y="55" fill="#64748B" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">pure Rust core</text>
+    <text x="14" y="80" fill="#CBD5E1" font-size="11.2">• 匿名 mmap 帧缓冲</text>
+    <text x="14" y="102" fill="#CBD5E1" font-size="11.2">• 矢量 SceneGraph</text>
+    <text x="14" y="124" fill="#CBD5E1" font-size="11.2">• 撤销/重做与状态机</text>
+    <text x="14" y="146" fill="#CBD5E1" font-size="11.2">• 窗口吸附与几何</text>
+    <text x="14" y="168" fill="#CBD5E1" font-size="11.2">• TOML 配置/历史</text>
+  </g>
+
+  <g transform="translate(225, 260)">
+    <rect width="156" height="190" rx="12" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.1"/>
+    <rect x="14" y="14" width="38" height="4" rx="2" fill="url(#accentGreen)"/>
+    <text x="14" y="38" fill="#F8FAFC" font-size="13.5" font-weight="700">inkcap-render</text>
+    <text x="14" y="55" fill="#64748B" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">tiny-skia + fontdue</text>
+    <text x="14" y="80" fill="#CBD5E1" font-size="11.2">• Shottr 风格编辑器</text>
+    <text x="14" y="102" fill="#CBD5E1" font-size="11.2">• 1px 十字准星选区</text>
+    <text x="14" y="124" fill="#CBD5E1" font-size="11.2">• 悬浮缩略卡渲染</text>
+    <text x="14" y="146" fill="#CBD5E1" font-size="11.2">• 纯矢量图标引擎</text>
+    <text x="14" y="168" fill="#CBD5E1" font-size="11.2">• 1×/Auto PNG·JPG</text>
+  </g>
+
+  <g transform="translate(396, 260)">
+    <rect width="156" height="190" rx="12" fill="url(#cardGrad)" stroke="#334155" stroke-width="1.1"/>
+    <rect x="14" y="14" width="38" height="4" rx="2" fill="url(#accentPurple)"/>
+    <text x="14" y="38" fill="#F8FAFC" font-size="13.5" font-weight="700">inkcap-platform</text>
+    <text x="14" y="55" fill="#64748B" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Obj-C ARC bridge</text>
+    <text x="14" y="80" fill="#CBD5E1" font-size="11.2">• 多屏抓帧 xcap</text>
+    <text x="14" y="102" fill="#CBD5E1" font-size="11.2">• 原生 Vision OCR</text>
+    <text x="14" y="124" fill="#CBD5E1" font-size="11.2">• 系统 Keychain</text>
+    <text x="14" y="146" fill="#CBD5E1" font-size="11.2">• 菜单栏 Edit 注入</text>
+    <text x="14" y="168" fill="#CBD5E1" font-size="11.2">• Windows 抽象预留</text>
+  </g>
+
+  <!-- Cross-boundary signal arrows -->
+  <line x1="552" y1="168" x2="616" y2="168" stroke="#A78BFA" stroke-width="1.7" stroke-dasharray="5,4" marker-end="url(#arrowPurple)"/>
+  <text x="584" y="160" text-anchor="middle" fill="#C4B5FD" font-size="9.5" font-weight="600">按需拉起</text>
+
+  <line x1="552" y1="286" x2="616" y2="286" stroke="#A78BFA" stroke-width="1.7" stroke-dasharray="5,4" marker-end="url(#arrowPurple)"/>
+  <text x="584" y="278" text-anchor="middle" fill="#C4B5FD" font-size="9.5" font-weight="600">主动触发</text>
+
+  <line x1="552" y1="398" x2="616" y2="398" stroke="#FB7185" stroke-width="1.7" stroke-dasharray="5,4" marker-end="url(#arrowRose)"/>
+  <text x="584" y="390" text-anchor="middle" fill="#FDA4AF" font-size="9.5" font-weight="600">spawn</text>
+
+  <!-- RIGHT SWIMLANE: COLD PATH -->
+  <rect x="616" y="74" width="470" height="398" rx="16" fill="#0B1222" fill-opacity="0.72" stroke="url(#coldBorder)" stroke-width="1.2"/>
+  <rect x="634" y="90" width="122" height="22" rx="11" fill="#7C3AED" fill-opacity="0.25" stroke="#A78BFA" stroke-opacity="0.55"/>
+  <text x="646" y="105" fill="#DDD6FE" font-size="11" font-weight="700" letter-spacing="0.6">COLD PATH 冷路径</text>
+  <text x="766" y="105" fill="#94A3B8" font-size="11.5">按需创建 · 用完即销 · 闲置开销 0 MB</text>
+
+  <!-- inkcap-ui-web -->
+  <g transform="translate(636, 130)">
+    <rect width="430" height="92" rx="12" fill="url(#cardGrad)" stroke="#A78BFA" stroke-opacity="0.50" stroke-width="1.1"/>
+    <rect x="0" y="0" width="5" height="92" rx="2.5" fill="url(#accentPurple)"/>
+    <text x="20" y="28" fill="#F8FAFC" font-size="14.5" font-weight="700">inkcap-ui-web</text>
+    <rect x="130" y="13" width="84" height="19" rx="9.5" fill="#8B5CF6" fill-opacity="0.22"/>
+    <text x="172" y="26.5" text-anchor="middle" fill="#DDD6FE" font-size="10.2" font-weight="600">wry · WKWebView</text>
+    <text x="412" y="27" text-anchor="end" fill="#64748B" font-size="10.2">关窗即销毁</text>
+    <text x="20" y="53" fill="#CBD5E1" font-size="11.8">6 标签页偏好设置（动态高度自适应）· 流式 AI 问答浮窗</text>
+    <text x="20" y="75" fill="#94A3B8" font-size="10.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">with_initialization_script · zero idle process</text>
+  </g>
+
+  <!-- inkcap-ai -->
+  <g transform="translate(636, 240)">
+    <rect width="430" height="94" rx="12" fill="url(#cardGrad)" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.1"/>
+    <rect x="0" y="0" width="5" height="94" rx="2.5" fill="url(#accentCyan)"/>
+    <text x="20" y="28" fill="#F8FAFC" font-size="14.5" font-weight="700">inkcap-ai</text>
+    <rect x="98" y="13" width="92" height="19" rx="9.5" fill="#0EA5E9" fill-opacity="0.20"/>
+    <text x="144" y="26.5" text-anchor="middle" fill="#7DD3FC" font-size="10.2" font-weight="600">SSE Streaming</text>
+    <text x="412" y="27" text-anchor="end" fill="#64748B" font-size="10.2">默认零外联</text>
+    <text x="20" y="52" fill="#CBD5E1" font-size="11.8">发图等比压缩预处理 + Keychain 密钥注入</text>
+    <g transform="translate(20, 62)">
+      <rect width="122" height="21" rx="5.5" fill="#064E3B" fill-opacity="0.55" stroke="#10B981" stroke-opacity="0.45"/>
+      <text x="61" y="14.5" text-anchor="middle" fill="#6EE7B7" font-size="10.2">本地服务 (Ollama)</text>
+      <rect x="130" y="0" width="102" height="21" rx="5.5" fill="#1E293B" stroke="#334155"/>
+      <text x="181" y="14.5" text-anchor="middle" fill="#7DD3FC" font-size="10.2">OpenAI 兼容</text>
+      <rect x="240" y="0" width="116" height="21" rx="5.5" fill="#1E293B" stroke="#334155"/>
+      <text x="298" y="14.5" text-anchor="middle" fill="#C4B5FD" font-size="10.2">Anthropic 兼容</text>
+    </g>
+  </g>
+
+  <!-- inkcap-rec -->
+  <g transform="translate(636, 352)">
+    <rect width="430" height="100" rx="12" fill="url(#cardGrad)" stroke="#FB7185" stroke-opacity="0.50" stroke-width="1.1"/>
+    <rect x="0" y="0" width="5" height="100" rx="2.5" fill="url(#accentRed)"/>
+    <text x="20" y="28" fill="#F8FAFC" font-size="14.5" font-weight="700">inkcap-rec</text>
+    <rect x="108" y="13" width="62" height="19" rx="9.5" fill="#F43F5E" fill-opacity="0.22"/>
+    <text x="139" y="26.5" text-anchor="middle" fill="#FDA4AF" font-size="10.2" font-weight="600">512 KB</text>
+    <text x="412" y="27" text-anchor="end" fill="#64748B" font-size="10.2">导出即退 OS 回收</text>
+    <text x="20" y="52" fill="#CBD5E1" font-size="11.8">ScreenCaptureKit + VideoToolbox HEVC/H.264 硬编 · VFR</text>
+    <text x="20" y="73" fill="#CBD5E1" font-size="11.2">3-2-1 倒计时 · 实时体积 HUD · AAC 64k 混音 · 原生快剪 / 去重 GIF</text>
+    <text x="20" y="90" fill="#94A3B8" font-size="9.8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">SIGUSR1 graceful stop · zero FFmpeg · 100% system frameworks</text>
+  </g>
+
+  <!-- Bottom Telemetry Strip -->
+  <g transform="translate(34, 492)">
+    <rect width="1052" height="44" rx="12" fill="#0B1222" stroke="#1E293B" stroke-width="1"/>
+    <g transform="translate(26, 27)">
+      <circle cx="0" cy="-4" r="3.5" fill="#22D3EE"/>
+      <text x="12" y="0" fill="#E2E8F0" font-size="12" font-weight="700">5.4 MB</text>
+      <text x="60" y="0" fill="#64748B" font-size="11.5">主程序体积</text>
+    </g>
+    <line x1="205" y1="10" x2="205" y2="34" stroke="#1E293B"/>
+    <g transform="translate(229, 27)">
+      <circle cx="0" cy="-4" r="3.5" fill="#FB7185"/>
+      <text x="12" y="0" fill="#E2E8F0" font-size="12" font-weight="700">512 KB</text>
+      <text x="62" y="0" fill="#64748B" font-size="11.5">硬编录屏器</text>
+    </g>
+    <line x1="414" y1="10" x2="414" y2="34" stroke="#1E293B"/>
+    <g transform="translate(438, 27)">
+      <circle cx="0" cy="-4" r="3.5" fill="#10B981"/>
+      <text x="12" y="0" fill="#E2E8F0" font-size="12" font-weight="700">≤ 20 MB</text>
+      <text x="72" y="0" fill="#64748B" font-size="11.5">闲置常驻 RSS</text>
+    </g>
+    <line x1="636" y1="10" x2="636" y2="34" stroke="#1E293B"/>
+    <g transform="translate(660, 27)">
+      <circle cx="0" cy="-4" r="3.5" fill="#A78BFA"/>
+      <text x="12" y="0" fill="#E2E8F0" font-size="12" font-weight="700">~1–3 MB/min</text>
+      <text x="98" y="0" fill="#64748B" font-size="11.5">HEVC VFR 录屏</text>
+    </g>
+    <line x1="888" y1="10" x2="888" y2="34" stroke="#1E293B"/>
+    <g transform="translate(912, 27)">
+      <circle cx="0" cy="-4" r="3.5" fill="#FBBF24"/>
+      <text x="12" y="0" fill="#E2E8F0" font-size="12" font-weight="700">0 GPL</text>
+      <text x="54" y="0" fill="#64748B" font-size="11.5">MITNC 开源</text>
+    </g>
+  </g>
+</svg>
