@@ -10,7 +10,7 @@ pub use model::{
 };
 pub use quicklink::{percent_encode_component, render_quicklink};
 pub use snippet::{expand_snippet_content, ExpandedSnippet, KeywordMatcher};
-pub use store::{ClipboardStore, ClipboardStoreError};
+pub use store::{ClipboardStore, ClipboardStoreError, PreparedClipboardImage};
 
 #[cfg(test)]
 mod tests {
@@ -162,8 +162,42 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_history_must_preserve_images() {
+        let dir = temp_dir("unavailable_history");
+        std::fs::create_dir_all(dir.join("blobs")).unwrap();
+        let image = dir.join("blobs/unique.png");
+        std::fs::write(&image, b"original").unwrap();
+        let index = dir.join("history.json");
+        assert!(ClipboardStore::open_in_dir(dir.clone()).is_err());
+        std::fs::write(&index, b"[").unwrap();
+        assert!(ClipboardStore::open_in_dir(dir.clone()).is_err());
+        assert_eq!(std::fs::read(index).unwrap(), b"[");
+        assert_eq!(std::fs::read(image).unwrap(), b"original");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn history_recovers_last_flush_including_clear() {
+        let dir = temp_dir("recover_history");
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        store.record_text("test".into(), None, None, ClipboardLimits::default()).unwrap();
+        store.flush().unwrap();
+        let index = dir.join("history.json");
+        std::fs::write(&index, b"[").unwrap();
+        let mut restored = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        assert_eq!(restored.history()[0].text.as_deref(), Some("test"));
+        restored.clear_history(false);
+        restored.flush().unwrap();
+        std::fs::remove_file(index).unwrap();
+        assert!(ClipboardStore::open_in_dir(dir.clone()).unwrap().history().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn store_image_eviction_and_orphan_cleanup() {
         let dir = temp_dir("image_orphan");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("history.json"), b"[]").unwrap();
         std::fs::create_dir_all(dir.join("blobs")).unwrap();
         std::fs::create_dir_all(dir.join("thumbs")).unwrap();
         std::fs::write(dir.join("blobs/orphan.png"), b"stale").unwrap();

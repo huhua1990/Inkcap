@@ -245,11 +245,28 @@ pub fn render_overlay_frame_for(
     show_magnifier: bool,
     text_renderer: &TextRenderer,
 ) -> (Vec<u8>, HudLayout) {
+    let mut buf = Vec::new();
+    let layout = render_overlay_into(
+        &mut buf, display, sm, purpose, color_fmt, show_magnifier, text_renderer,
+    );
+    (buf, layout)
+}
+
+pub fn render_overlay_into(
+    buf: &mut Vec<u8>,
+    display: &DisplayFrame,
+    sm: &CaptureStateMachine,
+    purpose: OverlayPurpose,
+    color_fmt: ColorCopyFormat,
+    show_magnifier: bool,
+    text_renderer: &TextRenderer,
+) -> HudLayout {
     let pw = display.physical_width;
     let ph = display.physical_height;
     let scale = display.scale_factor;
     let s = scale as f32;
-    let mut buf = display.buffer.as_slice().to_vec();
+    buf.clear();
+    buf.extend_from_slice(display.buffer.as_slice());
     let is_record = matches!(purpose, OverlayPurpose::Record(_));
     let accent = if is_record {
         Color::from_rgba8(255, 59, 48, 255)
@@ -261,7 +278,7 @@ pub fn render_overlay_frame_for(
     // 1. Optional live annotations if any exist in scene.
     if !sm.scene.is_empty() || sm.draft.is_some() {
         rasterize_scene_rgba(
-            &mut buf,
+            buf,
             pw,
             ph,
             0.0,
@@ -279,14 +296,14 @@ pub fn render_overlay_frame_for(
         let (sx, sy, sw, sh) = sel.to_physical(scale);
         let x1 = (sx + sw).min(pw);
         let y1 = (sy + sh).min(ph);
-        dim_outside_soft(&mut buf, pw, ph, sx, sy, x1, y1);
+        dim_outside_soft(buf, pw, ph, sx, sy, x1, y1);
     } else {
-        dim_outside_soft(&mut buf, pw, ph, 0, 0, 0, 0);
+        dim_outside_soft(buf, pw, ph, 0, 0, 0, 0);
     }
 
     // 3. Signature full-screen 1px hairline crosshair in Selecting mode.
     if sm.mode == CaptureMode::Selecting {
-        draw_crosshair_lines(&mut buf, pw, ph, sm.cursor, scale, accent_rgb);
+        draw_crosshair_lines(buf, pw, ph, sm.cursor, scale, accent_rgb);
     }
 
     // 4. Selection border + precision 8 handles + compact centered dimension pill.
@@ -296,7 +313,7 @@ pub fn render_overlay_frame_for(
         let w = (sel.w * scale) as f32;
         let h = (sel.h * scale) as f32;
 
-        if let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf, pw, ph) {
+        if let Some(mut pixmap) = PixmapMut::from_bytes(buf, pw, ph) {
             if let Some(path) = rounded_rect_path(x, y, w, h, 1.5) {
                 let mut paint = Paint::default();
                 paint.set_color(accent);
@@ -360,9 +377,9 @@ pub fn render_overlay_frame_for(
             sel.y + 8.0
         };
         let pill_x = if sel.y >= pill_h + 10.0 { sel.x } else { sel.x + 8.0 };
-        draw_hud_card(&mut buf, pw, ph, scale, Rect::new(pill_x, pill_y, pill_w, pill_h), 7.0);
+        draw_hud_card(buf, pw, ph, scale, Rect::new(pill_x, pill_y, pill_w, pill_h), 7.0);
         text_renderer.draw_text_centered_rgba(
-            &mut buf,
+            buf,
             pw,
             ph,
             ((pill_x + pill_w * 0.5) * scale) as f32,
@@ -378,7 +395,7 @@ pub fn render_overlay_frame_for(
     if let Some(cap) = layout.capsule_rect {
         // Subtle floating drop shadow under capsule
         fill_rounded(
-            &mut buf,
+            buf,
             pw,
             ph,
             (cap.x * scale) as f32,
@@ -388,13 +405,13 @@ pub fn render_overlay_frame_for(
             10.0 * s,
             [0, 0, 0, 72],
         );
-        draw_hud_card(&mut buf, pw, ph, scale, cap, 10.0);
+        draw_hud_card(buf, pw, ph, scale, cap, 10.0);
 
         if let Some(dx) = layout.divider_x {
             let x = (dx * scale) as f32;
             let y0 = ((cap.y + 9.0) * scale) as f32;
             let h = ((cap.h - 18.0) * scale) as f32;
-            fill_rounded(&mut buf, pw, ph, x, y0, s.max(1.0), h, 0.0, [255, 255, 255, 38]);
+            fill_rounded(buf, pw, ph, x, y0, s.max(1.0), h, 0.0, [255, 255, 255, 38]);
         }
 
         if is_record && sm.mode == CaptureMode::Selecting {
@@ -402,7 +419,7 @@ pub fn render_overlay_frame_for(
                 let hx = ((first.rect.right() + 10.0) * scale) as f32;
                 let hy = ((cap.y + cap.h * 0.5) * scale) as f32;
                 text_renderer.draw_text_vcentered_rgba(
-                    &mut buf,
+                    buf,
                     pw,
                     ph,
                     hx,
@@ -429,31 +446,31 @@ pub fn render_overlay_frame_for(
         match item.target {
             HudHitTarget::Pin => {
                 if hovered {
-                    fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, [255, 255, 255, 26]);
+                    fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, [255, 255, 255, 26]);
                 }
-                draw_icon_and_label(&mut buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::Pin, "贴图", fs, [242, 242, 247, 255], text_renderer);
+                draw_icon_and_label(buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::Pin, "贴图", fs, [242, 242, 247, 255], text_renderer);
             }
             HudHitTarget::Ocr => {
                 if hovered {
-                    fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, [255, 255, 255, 26]);
+                    fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, [255, 255, 255, 26]);
                 }
-                draw_icon_and_label(&mut buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::Ocr, "OCR", fs, [242, 242, 247, 255], text_renderer);
+                draw_icon_and_label(buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::Ocr, "OCR", fs, [242, 242, 247, 255], text_renderer);
             }
             HudHitTarget::Save => {
                 if hovered {
-                    fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, [255, 255, 255, 26]);
+                    fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, [255, 255, 255, 26]);
                 }
-                draw_icon(&mut buf, pw, ph, rx + rw * 0.5, cy, icon_sz + s, IconKind::Save, [242, 242, 247, 255]);
+                draw_icon(buf, pw, ph, rx + rw * 0.5, cy, icon_sz + s, IconKind::Save, [242, 242, 247, 255]);
             }
             HudHitTarget::CopyDone => {
                 let bg = if hovered { [255, 255, 255, 48] } else { [255, 255, 255, 26] };
-                fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
-                draw_icon_and_label(&mut buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::Copy, "复制", fs, [255, 255, 255, 255], text_renderer);
+                fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+                draw_icon_and_label(buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::Copy, "复制", fs, [255, 255, 255, 255], text_renderer);
             }
             HudHitTarget::EnterEditor => {
                 let bg = if hovered { [18, 138, 255, 255] } else { [0, 122, 255, 255] };
-                fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
-                draw_icon_and_label(&mut buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::Edit, "编辑", fs, [255, 255, 255, 255], text_renderer);
+                fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+                draw_icon_and_label(buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::Edit, "编辑", fs, [255, 255, 255, 255], text_renderer);
             }
             HudHitTarget::RecordToggleRetina => {
                 if let OverlayPurpose::Record(opts) = purpose {
@@ -464,9 +481,9 @@ pub fn render_overlay_frame_for(
                     } else {
                         [255, 255, 255, 18]
                     };
-                    fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+                    fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
                     let lbl = if opts.retina_2x { "2×" } else { "1×" };
-                    text_renderer.draw_text_centered_rgba(&mut buf, pw, ph, rx + rw * 0.5, cy, lbl, fs, [245, 245, 247, 255]);
+                    text_renderer.draw_text_centered_rgba(buf, pw, ph, rx + rw * 0.5, cy, lbl, fs, [245, 245, 247, 255]);
                 }
             }
             HudHitTarget::RecordToggleSysAudio => {
@@ -479,11 +496,11 @@ pub fn render_overlay_frame_for(
                         [0, 0, 0, 0]
                     };
                     if bg[3] > 0 {
-                        fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+                        fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
                     }
                     let fg = if opts.sys_audio { [255, 255, 255, 255] } else { [200, 204, 212, 255] };
                     let ic = if opts.sys_audio { IconKind::Speaker } else { IconKind::SpeakerOff };
-                    draw_icon_and_label(&mut buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, ic, "系统音", fs, fg, text_renderer);
+                    draw_icon_and_label(buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, ic, "系统音", fs, fg, text_renderer);
                 }
             }
             HudHitTarget::RecordToggleMic => {
@@ -496,19 +513,19 @@ pub fn render_overlay_frame_for(
                         [0, 0, 0, 0]
                     };
                     if bg[3] > 0 {
-                        fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+                        fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
                     }
                     let fg = if opts.mic { [255, 255, 255, 255] } else { [200, 204, 212, 255] };
                     let ic = if opts.mic { IconKind::Mic } else { IconKind::MicOff };
-                    draw_icon_and_label(&mut buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, ic, "麦克风", fs, fg, text_renderer);
+                    draw_icon_and_label(buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, ic, "麦克风", fs, fg, text_renderer);
                 }
             }
             HudHitTarget::RecordToggleFormat => {
                 if let OverlayPurpose::Record(opts) = purpose {
                     let bg = if hovered { [255, 255, 255, 36] } else { [255, 255, 255, 18] };
-                    fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+                    fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
                     let lbl = if opts.format_gif { "GIF" } else { "MP4" };
-                    text_renderer.draw_text_centered_rgba(&mut buf, pw, ph, rx + rw * 0.5, cy, lbl, fs, [245, 245, 247, 255]);
+                    text_renderer.draw_text_centered_rgba(buf, pw, ph, rx + rw * 0.5, cy, lbl, fs, [245, 245, 247, 255]);
                 }
             }
             HudHitTarget::RecordFullscreen => {
@@ -520,14 +537,14 @@ pub fn render_overlay_frame_for(
                 } else {
                     [255, 255, 255, 22]
                 };
-                fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+                fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
                 let lbl = if is_top { "全屏录制" } else { "全屏" };
-                draw_icon_and_label(&mut buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::FullscreenFrame, lbl, fs, [255, 255, 255, 255], text_renderer);
+                draw_icon_and_label(buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::FullscreenFrame, lbl, fs, [255, 255, 255, 255], text_renderer);
             }
             HudHitTarget::RecordStart => {
                 let bg = if hovered { [255, 82, 72, 255] } else { [255, 59, 48, 255] };
-                fill_rounded(&mut buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
-                draw_icon_and_label(&mut buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::RecordDot, "开始录制", fs, [255, 255, 255, 255], text_renderer);
+                fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+                draw_icon_and_label(buf, pw, ph, rx, cy, 9.0 * s, icon_sz, 5.0 * s, IconKind::RecordDot, "开始录制", fs, [255, 255, 255, 255], text_renderer);
             }
             _ => {}
         }
@@ -535,10 +552,10 @@ pub fn render_overlay_frame_for(
 
     // 6. Real-time 11x11 pixel loupe while selecting or when cursor is off capsule.
     if show_magnifier && !is_record && (sm.mode == CaptureMode::Selecting || !layout.contains_hud(sm.cursor)) {
-        draw_pixel_loupe(&mut buf, pw, ph, display, sm, color_fmt, text_renderer);
+        draw_pixel_loupe(buf, pw, ph, display, sm, color_fmt, text_renderer);
     }
 
-    (buf, layout)
+    layout
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -726,20 +743,25 @@ pub fn render_pin_text_card(text: &str, max_width: u32, text_renderer: &TextRend
 }
 
 fn dim_outside_soft(buf: &mut [u8], pw: u32, ph: u32, sx0: u32, sy0: u32, sx1: u32, sy1: u32) {
-    let stride = pw as usize;
-    for y in 0..ph {
-        let row_off = (y as usize) * stride;
-        let in_y = y >= sy0 && y < sy1;
-        for x in 0..pw {
-            if in_y && x >= sx0 && x < sx1 {
-                continue;
-            }
-            let idx = (row_off + x as usize) * 4;
-            buf[idx] = ((buf[idx] as u16 * 72) / 100) as u8;
-            buf[idx + 1] = ((buf[idx + 1] as u16 * 72) / 100) as u8;
-            buf[idx + 2] = ((buf[idx + 2] as u16 * 74) / 100) as u8;
+    fn dim(pixels: &mut [u8]) {
+        for px in pixels.chunks_exact_mut(4) {
+            px[0] = ((px[0] as u16 * 72) / 100) as u8;
+            px[1] = ((px[1] as u16 * 72) / 100) as u8;
+            px[2] = ((px[2] as u16 * 74) / 100) as u8;
         }
     }
+    if sx0 >= sx1 || sy0 >= sy1 {
+        dim(buf);
+        return;
+    }
+    let stride = pw as usize * 4;
+    dim(&mut buf[..sy0 as usize * stride]);
+    for y in sy0..sy1 {
+        let row = &mut buf[y as usize * stride..(y as usize + 1) * stride];
+        dim(&mut row[..sx0 as usize * 4]);
+        dim(&mut row[sx1 as usize * 4..]);
+    }
+    dim(&mut buf[sy1 as usize * stride..ph as usize * stride]);
 }
 
 fn draw_hud_card(buf: &mut [u8], pw: u32, ph: u32, scale: f64, rect: Rect, radius: f32) {
@@ -772,5 +794,29 @@ fn fill_rounded(buf: &mut [u8], pw: u32, ph: u32, x: f32, y: f32, w: f32, h: f32
         paint.set_color(Color::from_rgba8(col[0], col[1], col[2], col[3]));
         paint.anti_alias = true;
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dimming_preserves_selection_and_alpha() {
+        for (x0, y0, x1, y1) in [(0, 0, 0, 0), (1, 2, 4, 3), (0, 0, 5, 4), (6, 2, 5, 4)] {
+            let mut frame = [100, 150, 200, 222].repeat(20);
+            dim_outside_soft(&mut frame, 5, 4, x0, y0, x1, y1);
+            let mut output = [0; 20];
+            crate::rgba_to_softbuffer_u32(&frame, &mut output);
+            for (i, px) in frame.chunks_exact(4).enumerate() {
+                let x = i as u32 % 5;
+                let y = i as u32 / 5;
+                let inside = (x0..x1).contains(&x) && (y0..y1).contains(&y);
+                let expected = if inside { [100, 150, 200, 222] } else { [72, 108, 148, 222] };
+                assert_eq!(px, expected);
+                assert_eq!(output[i], if inside { 0x6496c8 } else { 0x486c94 });
+            }
+        }
     }
 }

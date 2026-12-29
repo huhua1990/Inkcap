@@ -14,6 +14,7 @@ use crate::{
 };
 
 extern "C" {
+    fn inkcap_macos_show_error(message: *const c_char);
     fn inkcap_macos_free_str(ptr: *mut c_char);
     fn inkcap_macos_ensure_edit_menu(activate_app: bool);
     fn inkcap_macos_configure_overlay_window(ns_window_ptr: *mut c_void);
@@ -75,6 +76,11 @@ pub fn open_keyboard_shortcuts_settings() {
     let _ = std::process::Command::new("open")
         .arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
         .spawn();
+}
+
+pub fn show_error(message: &str) {
+    let message = CString::new(message.replace('\0', " ")).unwrap();
+    unsafe { inkcap_macos_show_error(message.as_ptr()) };
 }
 
 pub fn pick_folder_dialog() -> Option<String> {

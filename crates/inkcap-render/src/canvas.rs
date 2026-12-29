@@ -407,11 +407,7 @@ pub fn to_color(c: [u8; 4], alpha_mul: f32) -> Color {
 
 /// Convert RGBA8 pixel bytes into `softbuffer` ARGB (`0x00RRGGBB`) u32 pixels.
 pub fn rgba_to_softbuffer_u32(rgba: &[u8], out: &mut [u32]) {
-    let count = (rgba.len() / 4).min(out.len());
-    for i in 0..count {
-        let r = rgba[i * 4] as u32;
-        let g = rgba[i * 4 + 1] as u32;
-        let b = rgba[i * 4 + 2] as u32;
-        out[i] = (r << 16) | (g << 8) | b;
+    for (pixel, dest) in rgba.chunks_exact(4).zip(out.iter_mut()) {
+        *dest = u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]);
     }
 }

@@ -166,6 +166,19 @@ pub fn open_keyboard_shortcuts_settings() {
     windows::open_keyboard_shortcuts_settings();
 }
 
+pub fn show_error(message: &str) {
+    #[cfg(target_os = "macos")]
+    macos::show_error(message);
+    #[cfg(target_os = "windows")]
+    {
+        use ::windows::core::{w, HSTRING};
+        use ::windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_TOPMOST};
+        unsafe {
+            MessageBoxW(None, &HSTRING::from(message), w!("Inkcap"), MB_ICONERROR | MB_TOPMOST);
+        }
+    }
+}
+
 pub fn pick_folder_dialog() -> Option<String> {
     #[cfg(target_os = "macos")]
     {

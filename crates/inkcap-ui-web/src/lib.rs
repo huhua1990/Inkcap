@@ -87,6 +87,7 @@ pub enum ClipboardPanelIpc {
     RevealFile { path: String },
     OpenUrl { url: String },
     OpenAccessibilitySettings,
+    RequestThumbnail { id: String },
     RequestImagePreview { id: String },
 }
 
@@ -403,6 +404,17 @@ impl ClipboardPanelHandle {
             );
             let _ = self.webview.evaluate_script(&script);
         }
+    }
+
+    pub fn push_history_change(&self, change: &serde_json::Value) {
+        let script = format!("window.__inkcapClipboardHistoryChange?.({change});");
+        let _ = self.webview.evaluate_script(&script);
+    }
+
+    pub fn push_thumbnail(&self, id: &str, url: Option<&str>) {
+        let image = serde_json::json!({ "id": id, "url": url });
+        let script = format!("window.__inkcapClipboardThumbnail?.({image});");
+        let _ = self.webview.evaluate_script(&script);
     }
 
     pub fn push_image_preview(&self, id: &str, data_url: &str) {

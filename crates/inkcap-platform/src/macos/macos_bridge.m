@@ -70,6 +70,17 @@ void inkcap_macos_ensure_edit_menu(bool activate_app) {
     }
 }
 
+void inkcap_macos_show_error(const char *message) {
+    @autoreleasepool {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Inkcap";
+        alert.informativeText = [NSString stringWithUTF8String:message];
+        alert.alertStyle = NSAlertStyleCritical;
+        alert.window.level = NSScreenSaverWindowLevel + 1;
+        [alert runModal];
+    }
+}
+
 void inkcap_macos_configure_overlay_window(void *ns_window_ptr) {
     if (!ns_window_ptr) return;
     @autoreleasepool {

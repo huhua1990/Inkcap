@@ -222,6 +222,11 @@
   };
 
   window.__inkcapStartPrompt = (question) => {
+    if (activeRespEl) {
+      if (rawBuffer) activeRespEl.innerHTML = renderLightMd(rawBuffer);
+      else activeRespEl.remove();
+      bindCopies();
+    }
     rawBuffer = "";
     const body = document.getElementById("body");
     const qWrap = document.createElement("div");
@@ -251,6 +256,7 @@
       document.getElementById("sendBtn").style.display = "inline-flex";
       bindCopies();
     } else if (evt.type === "error") {
+      if (activeRespEl) activeRespEl.querySelector(".caret")?.remove();
       const box = document.createElement("div");
       box.className = "err";
       box.textContent = evt.message || "请求失败";

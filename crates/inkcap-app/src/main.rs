@@ -10,6 +10,7 @@ mod thumbnail_window;
 mod tray;
 
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -32,7 +33,7 @@ use inkcap_render::{
     TextRenderer, ThumbnailHit,
 };
 #[cfg(feature = "clipboard")]
-use inkcap_platform::{FrontmostApp, PasteboardSnapshot};
+use inkcap_platform::FrontmostApp;
 #[cfg(feature = "clipboard")]
 use inkcap_ui_web::{ClipboardPanelIpc};
 use inkcap_ui_web::{
@@ -72,14 +73,15 @@ enum AppEvent {
     RepeatArea,
     CaptureActiveWindow,
     WindowsEnumerated(Vec<WindowRect>),
-    AiStream(AiStreamEvent),
+    AiStream { request: CancellationToken, event: AiStreamEvent },
     AiIpc(AiPopoverIpc),
     SettingsIpc(SettingsIpc),
     #[cfg(feature = "clipboard")]
     ToggleClipboardPanel,
     #[cfg(feature = "clipboard")]
     ClipboardCaptured {
-        snapshot: PasteboardSnapshot,
+        snapshot: clipboard_ctrl::CapturedContent,
+        generation: i64,
         app: Option<FrontmostApp>,
     },
     #[cfg(feature = "clipboard")]
@@ -97,6 +99,24 @@ struct AiContextState {
     cancel: Option<CancellationToken>,
     #[cfg(feature = "clipboard")]
     text_context: Option<String>,
+}
+
+impl AiContextState {
+    fn start_request(&mut self) -> CancellationToken {
+        let request = CancellationToken::new();
+        if let Some(previous) = self.cancel.replace(request.clone()) {
+            previous.cancel();
+        }
+        request
+    }
+}
+
+impl Drop for AiContextState {
+    fn drop(&mut self) {
+        if let Some(request) = self.cancel.take() {
+            request.cancel();
+        }
+    }
 }
 
 fn main() {
@@ -396,6 +416,18 @@ fn main() {
             Event::NewEvents(tao::event::StartCause::Init) => {
                 ensure_edit_menu(false);
             }
+            Event::RedrawRequested(window_id) => {
+                if let Some(ov) = &mut overlay {
+                    if let Some(idx) = ov.index_for_window(window_id) {
+                        ov.displays[idx].redraw(
+                            ov.purpose,
+                            config.general.color_copy_format,
+                            config.general.show_magnifier,
+                            &text_renderer,
+                        );
+                    }
+                }
+            }
             Event::UserEvent(AppEvent::ToggleRecord) => {
                 if let Some(child) = rec_child.as_mut() {
                     if let Ok(None) = child.try_wait() {
@@ -423,7 +455,6 @@ fn main() {
                             frames,
                             None,
                             OverlayPurpose::Record(rec_opts),
-                            &config.ai.presets,
                             config.general.color_copy_format,
                             config.general.show_magnifier,
                             &text_renderer,
@@ -461,7 +492,6 @@ fn main() {
                             elwt,
                             frames,
                             remember,
-                            &config.ai.presets,
                             config.general.color_copy_format,
                             config.general.show_magnifier,
                             &text_renderer,
@@ -583,9 +613,12 @@ fn main() {
                     ov.apply_window_list(wins);
                 }
             }
-            Event::UserEvent(AppEvent::AiStream(evt)) => {
-                if let Some(pop) = &ai_popover {
-                    pop.push_stream_event(&evt);
+            Event::UserEvent(AppEvent::AiStream { request, event }) => {
+                // Even events queued before a switch share the old request's token.
+                if !request.is_cancelled() {
+                    if let Some(pop) = &ai_popover {
+                        pop.push_stream_event(&event);
+                    }
                 }
             }
             Event::UserEvent(AppEvent::AiIpc(msg)) => match msg {
@@ -720,8 +753,8 @@ fn main() {
                 clipboard_ctrl.toggle_panel(elwt, &proxy, &config.clipboard);
             }
             #[cfg(feature = "clipboard")]
-            Event::UserEvent(AppEvent::ClipboardCaptured { snapshot, app }) => {
-                clipboard_ctrl.on_captured(snapshot, app, &config.clipboard);
+            Event::UserEvent(AppEvent::ClipboardCaptured { snapshot, app, generation }) => {
+                clipboard_ctrl.on_captured(snapshot, generation, app, &config.clipboard);
             }
             #[cfg(feature = "clipboard")]
             Event::UserEvent(AppEvent::ExpandSnippet {
@@ -854,7 +887,14 @@ fn main() {
                                 let scale = ov.displays[idx].frame.scale_factor;
                                 let pt = Point::new(position.x / scale, position.y / scale);
                                 ov.update_hover_snap(idx, pt);
-                                ov.displays[idx].state.on_pointer_move(pt)
+                                let display = &mut ov.displays[idx];
+                                match display.state.on_pointer_move(pt) {
+                                    CaptureAction::Redraw => {
+                                        display.window.request_redraw();
+                                        CaptureAction::None
+                                    }
+                                    action => action,
+                                }
                             }
                             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                                 (MouseButton::Left, ElementState::Pressed) => {
@@ -940,7 +980,6 @@ fn main() {
                                 if let Some(disp) = ov.displays.get_mut(idx) {
                                     disp.redraw(
                                         purpose,
-                                        &config.ai.presets,
                                         config.general.color_copy_format,
                                         config.general.show_magnifier,
                                         &text_renderer,
@@ -963,7 +1002,6 @@ fn main() {
                                     if let Some(disp) = ov.displays.get_mut(idx) {
                                         disp.redraw(
                                             purpose,
-                                            &config.ai.presets,
                                             config.general.color_copy_format,
                                             config.general.show_magnifier,
                                             &text_renderer,
@@ -1066,9 +1104,8 @@ fn main() {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
                                     let sf = ov.displays[ov.active_display].frame.scale_factor;
                                     last_selection = Some(sel);
-                                    if let Ok(path) = save_rgba_file(&config, &rgba, w, h, sf, save_seq) {
-                                        save_seq += 1;
-                                        info!("Saved screenshot to {}", path.display());
+                                    if !save_screenshot(&config, &rgba, w, h, sf, &mut save_seq) {
+                                        return;
                                     }
                                     history.push("已保存截图", w, h, rgba);
                                     tray.refresh_menu(&history, &config.hotkeys);
@@ -1155,11 +1192,11 @@ fn main() {
                                             thumbnail = None;
                                         }
                                         ThumbnailHit::Save => {
-                                            if let Ok(path) = save_rgba_file(&config, &rgba, w, h, sf, save_seq) {
-                                                save_seq += 1;
-                                                info!("Saved from thumbnail to {}", path.display());
+                                            if save_screenshot(&config, &rgba, w, h, sf, &mut save_seq) {
+                                                thumbnail = None;
+                                            } else {
+                                                th.expires_at = None;
                                             }
-                                            thumbnail = None;
                                         }
                                         ThumbnailHit::Ocr => {
                                             if let Ok(text) = platform.recognize_text_with_options(
@@ -1253,9 +1290,8 @@ fn main() {
                             }
                             EditorAction::SaveAndClose => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                if let Ok(path) = save_rgba_file(&config, &rgba, w, h, ed.scale_factor, save_seq) {
-                                    save_seq += 1;
-                                    info!("Saved edited screenshot to {}", path.display());
+                                if !save_screenshot(&config, &rgba, w, h, ed.scale_factor, &mut save_seq) {
+                                    return;
                                 }
                                 history.push("已保存截图", w, h, rgba);
                                 tray.refresh_menu(&history, &config.hotkeys);
@@ -1301,11 +1337,10 @@ fn main() {
                                     if config.general.esc_copy_image {
                                         let _ = platform.write_image(&rgba, w, h);
                                     }
-                                    if config.general.esc_save_image {
-                                        if let Ok(p) = save_rgba_file(&config, &rgba, w, h, ed.scale_factor, save_seq) {
-                                            save_seq += 1;
-                                            info!("Auto-saved on Esc: {}", p.display());
-                                        }
+                                    if config.general.esc_save_image
+                                        && !save_screenshot(&config, &rgba, w, h, ed.scale_factor, &mut save_seq)
+                                    {
+                                        return;
                                     }
                                     history.push("编辑截图", w, h, rgba);
                                     tray.refresh_menu(&history, &config.hotkeys);
@@ -1389,23 +1424,25 @@ fn present_captured<T: 'static>(
     if config.general.after_copy {
         let _ = platform.write_image(&rgba, w, h);
     }
-    if config.general.after_save {
-        if let Ok(path) = save_rgba_file(config, &rgba, w, h, sf, *save_seq) {
-            *save_seq += 1;
-            info!("Auto-saved screenshot to {}", path.display());
-        }
-    }
+    let save_failed = config.general.after_save
+        && !save_screenshot(config, &rgba, w, h, sf, save_seq);
     history.push("截图", w, h, rgba.clone());
     tray.refresh_menu(history, &config.hotkeys);
 
-    if !config.general.after_show {
+    if !config.general.after_show && !save_failed {
         return;
     }
 
-    match override_crop_mode.unwrap_or(config.general.after_crop_mode) {
+    let mode = if config.general.after_show {
+        override_crop_mode.unwrap_or(config.general.after_crop_mode)
+    } else {
+        AfterCropMode::Thumbnail
+    };
+    match mode {
         AfterCropMode::Thumbnail => {
             *editor = None;
-            match ThumbnailSession::open(elwt, rgba, w, h, sf, config.general.hide_thumbnail_secs) {
+            let timeout = if save_failed { 0 } else { config.general.hide_thumbnail_secs };
+            match ThumbnailSession::open(elwt, rgba, w, h, sf, timeout) {
                 Ok(th) => *thumbnail = Some(th),
                 Err(e) => error!("thumbnail open failed: {e}"),
             }
@@ -1552,10 +1589,7 @@ fn handle_pin_context_action<T: 'static>(
         }
         PIN_CTX_SAVE => {
             if let Some(pin) = pins.find_by_id(pin_id) {
-                if let Ok(path) = save_rgba_file(config, &pin.rgba, pin.width, pin.height, 2.0, *save_seq) {
-                    *save_seq += 1;
-                    info!("Saved pin to {}", path.display());
-                }
+                save_screenshot(config, &pin.rgba, pin.width, pin.height, 2.0, save_seq);
             }
         }
         PIN_CTX_OCR => {
@@ -1755,9 +1789,7 @@ fn spawn_ai_request(
 ) {
     let Some(provider_cfg) = config.active_provider().cloned() else { return; };
     let Some(state) = ai_state.as_mut() else { return; };
-    if let Some(prev) = state.cancel.take() {
-        prev.cancel();
-    }
+    let request = state.start_request();
     let api_key = if provider_cfg.is_local {
         None
     } else {
@@ -1769,12 +1801,13 @@ fn spawn_ai_request(
     let provider = match build_provider(&provider_cfg, api_key) {
         Ok(p) => p,
         Err(e) => {
-            let _ = proxy.send_event(AppEvent::AiStream(AiStreamEvent::Error { message: e.to_string() }));
+            let _ = proxy.send_event(AppEvent::AiStream {
+                request,
+                event: AiStreamEvent::Error { message: e.to_string() },
+            });
             return;
         }
     };
-    let cancel = CancellationToken::new();
-    state.cancel = Some(cancel.clone());
     let req = AiRequest {
         image_bytes: state.image_bytes.clone(),
         mime_type: state.mime_type,
@@ -1783,17 +1816,53 @@ fn spawn_ai_request(
     };
     let p = proxy.clone();
     rt.spawn(async move {
-        match provider.stream_vision(req, cancel).await {
+        let response = tokio::select! {
+            biased;
+            _ = request.cancelled() => return,
+            response = provider.stream_vision(req, request.clone()) => response,
+        };
+        match response {
             Ok(mut stream) => {
-                while let Some(evt) = stream.next().await {
-                    let _ = p.send_event(AppEvent::AiStream(evt));
+                while let Some(event) = stream.next().await {
+                    if request.is_cancelled() {
+                        break;
+                    }
+                    let _ = p.send_event(AppEvent::AiStream { request: request.clone(), event });
                 }
             }
             Err(e) => {
-                let _ = p.send_event(AppEvent::AiStream(AiStreamEvent::Error { message: e.to_string() }));
+                let _ = p.send_event(AppEvent::AiStream {
+                    request,
+                    event: AiStreamEvent::Error { message: e.to_string() },
+                });
             }
         }
     });
+}
+
+fn save_screenshot(
+    config: &AppConfig,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    scale: f64,
+    seq: &mut u32,
+) -> bool {
+    match save_rgba_file(config, rgba, width, height, scale, *seq) {
+        Ok(path) => {
+            *seq += 1;
+            info!("Saved screenshot to {}", path.display());
+            true
+        }
+        Err(reason) => {
+            error!("Screenshot save failed: {reason}");
+            inkcap_platform::show_error(&format!(
+                "截图保存失败，请检查保存目录后重试。\n{}\n{reason}",
+                config.expanded_save_dir().display()
+            ));
+            false
+        }
+    }
 }
 
 fn save_rgba_file(
@@ -1817,8 +1886,26 @@ fn save_rgba_file(
     .map_err(|e| e.to_string())?;
     let name = config.render_filename(out_w, out_h, ext, seq);
     let path = dir.join(name);
-    fs::write(&path, bytes).map_err(|e| format!("write image: {e}"))?;
-    Ok(path)
+    let stem = path.file_stem().and_then(|s| s.to_str()).ok_or("invalid filename")?;
+    for index in 0..=u32::MAX {
+        let candidate = if index == 0 {
+            path.clone()
+        } else {
+            path.with_file_name(format!("{stem}-{index}.{ext}"))
+        };
+        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", candidate.display())),
+        };
+        if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&candidate);
+            return Err(format!("{}: {e}", candidate.display()));
+        }
+        return Ok(candidate);
+    }
+    Err("无法分配文件名".into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1902,4 +1989,45 @@ fn spawn_recorder_subprocess(
 
     cmd.spawn()
         .map_err(|e| format!("spawn {} failed: {e}", bin_path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_and_closing_invalidates_queued_ai_events() {
+        let mut state = AiContextState {
+            image_bytes: Vec::new(),
+            mime_type: "text/plain",
+            cancel: None,
+            #[cfg(feature = "clipboard")]
+            text_context: None,
+        };
+        let queued = state.start_request().clone();
+        let current = state.start_request();
+        assert!(queued.is_cancelled());
+        assert!(!current.is_cancelled());
+        drop(state);
+        assert!(current.is_cancelled());
+    }
+
+    #[test]
+    fn saving_twice_preserves_both_images_and_propagates_io_errors() {
+        let dir = std::env::temp_dir().join(format!("inkcap-save-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.general.save_dir = dir.to_string_lossy().into_owned();
+        cfg.general.filename_template = "same.name".into();
+        let first = save_rgba_file(&cfg, &[0; 4], 1, 1, 1.0, 1).unwrap();
+        let saved = fs::read(&first).unwrap();
+        let second = save_rgba_file(&cfg, &[255; 4], 1, 1, 1.0, 2).unwrap();
+        cfg.general.save_dir = first.to_string_lossy().into_owned();
+        assert!(save_rgba_file(&cfg, &[255; 4], 1, 1, 1.0, 3).is_err());
+        let original = fs::read(&first).unwrap();
+        let next = fs::read(&second).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(saved, original);
+        assert_ne!(saved, next);
+    }
 }

@@ -349,6 +349,26 @@
   let savingSnippet = false;
   let editingForm = null; // { kind: 'snippet'|'quicklink', id: string|null, name, keyword, content, template }
   const fullImgCache = new Map();
+  const thumbnails = new Map();
+  const pendingThumbs = new Set();
+  const pendingPreviews = new Set();
+
+  function cacheImage(cache, id, url, limit) {
+    cache.delete(id);
+    cache.set(id, url);
+    if (cache.size > limit) cache.delete(cache.keys().next().value);
+  }
+
+  const visibleThumbs = new IntersectionObserver(items => {
+    for (const item of items) {
+      if (!item.isIntersecting || !item.target.isConnected) continue;
+      const id = item.target.dataset.thumb;
+      visibleThumbs.unobserve(item.target);
+      if (thumbnails.has(id) || pendingThumbs.has(id)) continue;
+      pendingThumbs.add(id);
+      sendIpc({ action: "request_thumbnail", id });
+    }
+  }, { root: document.getElementById("listCol"), rootMargin: "80px" });
 
   function esc(s) {
     return String(s || "")
@@ -432,7 +452,11 @@
 
   function kindBadgeIcon(e) {
     if (e.kind === "color") return `<div class="swatch-dot" style="background:${esc(e.color_hex || "#888")}"></div>`;
-    if (e.kind === "image" && e.thumb_data_url) return `<img src="${e.thumb_data_url}" alt="" />`;
+    if (e.kind === "image") {
+      const url = thumbnails.get(e.id);
+      if (url) return `<img src="${url}" alt="" />`;
+      return `<span data-thumb="${esc(e.id)}">IMG</span>`;
+    }
     const map = { text: "T", link: "↗", email: "@", files: "⌘", image: "IMG" };
     return esc(map[e.kind] || "T");
   }
@@ -460,6 +484,7 @@
   }
 
   function renderList(sel) {
+    visibleThumbs.disconnect();
     const col = document.getElementById("listCol");
     const list = currentList();
     if (!list.length) {
@@ -508,6 +533,7 @@
       `).join("");
     }
 
+    col.querySelectorAll("[data-thumb]").forEach(el => visibleThumbs.observe(el));
     col.querySelectorAll(".row").forEach(el => {
       el.onclick = () => {
         selectedId = el.dataset.id;
@@ -570,11 +596,15 @@
       }
 
       if (sel.kind === "image") {
-        const cached = fullImgCache.get(sel.id) || sel.thumb_data_url || "";
-        if (!fullImgCache.has(sel.id)) {
+        const cached = fullImgCache.get(sel.id) || thumbnails.get(sel.id);
+        if (!fullImgCache.has(sel.id) && !pendingPreviews.has(sel.id)) {
+          pendingPreviews.add(sel.id);
           sendIpc({ action: "request_image_preview", id: sel.id });
         }
-        body.innerHTML = `<div class="preview-img-wrap">${cached ? `<img id="previewImgEl" src="${cached}" />` : `<span>加载中…</span>`}</div>`;
+        body.innerHTML = '<div class="preview-img-wrap"><img id="previewImgEl" alt="加载中…" /></div>';
+        const preview = document.getElementById("previewImgEl");
+        if (cached) preview.src = cached;
+        else if (fullImgCache.has(sel.id)) preview.alt = "图片不可用";
       } else if (sel.kind === "color") {
         const hex = sel.color_hex || sel.text || "#000000";
         body.innerHTML = `
@@ -892,16 +922,53 @@
     }
   });
 
+  function refreshHistory() {
+    const ids = new Set(state.entries.filter(e => e.kind === "image").map(e => e.id));
+    for (const cache of [thumbnails, fullImgCache, pendingThumbs, pendingPreviews]) {
+      for (const id of cache.keys()) {
+        if (!ids.has(id)) cache.delete(id);
+      }
+    }
+    renderAll();
+  }
+
   window.__inkcapClipboardSetState = (next) => {
     state = next || state;
-    renderAll();
+    refreshHistory();
+  };
+
+  window.__inkcapClipboardHistoryChange = ({ ids, entry, clipboard_preview }) => {
+    const entries = new Map(state.entries.map(e => [e.id, e]));
+    if (entry) entries.set(entry.id, entry);
+    state.entries = ids.map(id => entries.get(id)).filter(Boolean);
+    state.clipboard_preview = clipboard_preview;
+    refreshHistory();
+  };
+
+  window.__inkcapClipboardThumbnail = ({ id, url }) => {
+    if (!pendingThumbs.delete(id)) return;
+    cacheImage(thumbnails, id, url, 64);
+    if (!url) return;
+    const icon = document.querySelector(`[data-thumb="${CSS.escape(id)}"]`);
+    if (icon) {
+      const img = new Image();
+      img.alt = "";
+      img.src = url;
+      icon.replaceWith(img);
+    }
+    if (selectedId === id && !fullImgCache.get(id)) {
+      const preview = document.getElementById("previewImgEl");
+      if (preview) preview.src = url;
+    }
   };
 
   window.__inkcapClipboardSetImagePreview = (id, dataUrl) => {
-    if (dataUrl) fullImgCache.set(id, dataUrl);
-    if (tab === "history" && selectedId === id && dataUrl) {
+    if (!pendingPreviews.delete(id)) return;
+    cacheImage(fullImgCache, id, dataUrl, 2);
+    if (tab === "history" && selectedId === id) {
       const el = document.getElementById("previewImgEl");
-      if (el) el.src = dataUrl;
+      if (el && dataUrl) el.src = dataUrl;
+      else if (el) el.alt = "图片不可用";
     }
   };
 

@@ -4,10 +4,8 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::provider::{AiError, AiEventStream, AiProvider, AiRequest, AiStreamEvent};
@@ -128,50 +126,7 @@ impl AiProvider for AnthropicProvider {
                 });
             }
 
-            let (tx, rx) = mpsc::channel::<AiStreamEvent>(64);
-            let mut byte_stream = resp.bytes_stream();
-
-            tokio::spawn(async move {
-                let mut line_buf = String::new();
-                loop {
-                    tokio::select! {
-                        _ = cancel.cancelled() => {
-                            let _ = tx.send(AiStreamEvent::Done { usage: None }).await;
-                            break;
-                        }
-                        chunk = byte_stream.next() => {
-                            let Some(chunk) = chunk else {
-                                let _ = tx.send(AiStreamEvent::Done { usage: None }).await;
-                                break;
-                            };
-                            let bytes = match chunk {
-                                Ok(b) => b,
-                                Err(e) => {
-                                    let _ = tx.send(AiStreamEvent::Error { message: e.to_string() }).await;
-                                    break;
-                                }
-                            };
-                            line_buf.push_str(&String::from_utf8_lossy(&bytes));
-                            while let Some(pos) = line_buf.find('\n') {
-                                let line = line_buf[..pos].trim().to_string();
-                                line_buf.drain(..=pos);
-                                if let Some(data) = line.strip_prefix("data:") {
-                                    if let Some(evt) = parse_anthropic_sse_data(data) {
-                                        let done = matches!(evt, AiStreamEvent::Done { .. } | AiStreamEvent::Error { .. });
-                                        if tx.send(evt).await.is_err() || done {
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-
-            Ok(Box::pin(futures_util::stream::unfold(rx, |mut rx| async {
-                rx.recv().await.map(|item| (item, rx))
-            })) as AiEventStream)
+            Ok(crate::sse::stream(resp, cancel, parse_anthropic_sse_data))
         })
     }
 }

@@ -15,7 +15,7 @@ pub use exporter::{encode_image_with_options, encode_png, export_selection_rgba,
 pub use font::TextRenderer;
 pub use icons::{draw_icon, IconKind};
 pub use overlay::{
-    render_overlay_frame, render_overlay_frame_for, render_pin_text_card, HudHitTarget, HudLayout,
+    render_overlay_frame, render_overlay_frame_for, render_overlay_into, render_pin_text_card, HudHitTarget, HudLayout,
     OverlayPurpose, RecordOverlayOptions,
 };
 pub use thumbnail::{render_thumbnail_card, ThumbnailHit, ThumbnailLayout, THUMB_H, THUMB_W};

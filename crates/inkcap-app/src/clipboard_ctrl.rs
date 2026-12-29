@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use inkcap_clipboard::{
     expand_snippet_content, render_quicklink, ClipboardEntryView, ClipboardKind, ClipboardLimits,
-    ClipboardStore, KeywordMatcher, Snippet,
+    ClipboardStore, KeywordMatcher, PreparedClipboardImage, Snippet,
 };
 use inkcap_core::ClipboardConfig;
 use inkcap_platform::{
@@ -25,7 +25,15 @@ use tracing::{error, info, warn};
 
 use crate::AppEvent;
 
+#[derive(Debug)]
+pub enum CapturedContent {
+    Text(String),
+    Files(Vec<String>),
+    Image(Box<PreparedClipboardImage>),
+}
+
 pub struct ClipboardController {
+    generation: Arc<AtomicI64>,
     store: Option<ClipboardStore>,
     panel: Option<ClipboardPanelHandle>,
     panel_hidden_at: Option<Instant>,
@@ -44,6 +52,7 @@ pub struct ClipboardController {
 impl Default for ClipboardController {
     fn default() -> Self {
         Self {
+            generation: Arc::new(AtomicI64::new(0)),
             store: None,
             panel: None,
             panel_hidden_at: None,
@@ -80,6 +89,10 @@ impl ClipboardController {
                 }
                 Err(e) => {
                     error!("Failed to open ClipboardStore: {e}");
+                    inkcap_platform::show_error(&format!(
+                        "无法加载剪贴板历史，已暂停记录。请检查以下目录中的索引和备份。\n{}\n{e}",
+                        ClipboardStore::default_root().display()
+                    ));
                     return;
                 }
             }
@@ -131,6 +144,7 @@ impl ClipboardController {
     }
 
     pub fn shutdown(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
         if self.key_monitor_active {
             stop_global_key_monitor();
             self.key_monitor_active = false;
@@ -139,6 +153,7 @@ impl ClipboardController {
             stop.store(true, Ordering::Relaxed);
         }
         if let Some(th) = self.watcher_thread.take() {
+            th.thread().unpark();
             let _ = th.join();
         }
         self.panel = None;
@@ -161,14 +176,20 @@ impl ClipboardController {
         let paused = self.paused.clone();
         let ignore_cc = self.ignore_change_count.clone();
         let max_img_bytes = self.max_image_bytes.clone();
+        let current_generation = self.generation.clone();
+        let Some(root) = self.store.as_ref().map(|s| s.root().to_owned()) else { return };
 
         let th = thread::spawn(move || {
             let mut last_cc = pasteboard_change_count();
+            let interval = Duration::from_millis(350);
+            let mut last_poll = Instant::now();
             while !stop_clone.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(350));
+                thread::park_timeout(interval.saturating_sub(last_poll.elapsed()));
+                last_poll = Instant::now();
                 if stop_clone.load(Ordering::Relaxed) {
                     break;
                 }
+                let generation = current_generation.load(Ordering::Relaxed);
                 let cc = pasteboard_change_count();
                 if cc == last_cc {
                     continue;
@@ -185,11 +206,25 @@ impl ClipboardController {
 
                 let app = frontmost_app();
                 let max_bytes = max_img_bytes.load(Ordering::Relaxed).max(1024) as usize;
-                let snapshot = read_pasteboard_snapshot(max_bytes);
-                if matches!(snapshot, PasteboardSnapshot::Empty | PasteboardSnapshot::Concealed) {
-                    continue;
+                // One producer keeps images and subsequent text in capture order.
+                let snapshot = match read_pasteboard_snapshot(max_bytes) {
+                    PasteboardSnapshot::Text(text) => CapturedContent::Text(text),
+                    PasteboardSnapshot::Files(paths) => CapturedContent::Files(paths),
+                    PasteboardSnapshot::ImagePng(png) => {
+                        match PreparedClipboardImage::prepare(&root, png, max_bytes) {
+                            Ok(Some(image)) => CapturedContent::Image(Box::new(image)),
+                            Ok(None) => continue,
+                            Err(e) => {
+                                warn!("Failed to prepare clipboard image: {e}");
+                                continue;
+                            }
+                        }
+                    }
+                    PasteboardSnapshot::Empty | PasteboardSnapshot::Concealed => continue,
+                };
+                if !stop_clone.load(Ordering::Relaxed) {
+                    let _ = proxy.send_event(AppEvent::ClipboardCaptured { snapshot, app, generation });
                 }
-                let _ = proxy.send_event(AppEvent::ClipboardCaptured { snapshot, app });
             }
         });
 
@@ -204,6 +239,9 @@ impl ClipboardController {
     pub fn toggle_paused(&mut self) -> bool {
         let next = !self.paused.load(Ordering::Relaxed);
         self.paused.store(next, Ordering::Relaxed);
+        if next {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+        }
         self.push_panel_state();
         next
     }
@@ -247,6 +285,9 @@ impl ClipboardController {
         if let Some(store) = self.store.as_mut() {
             if let Err(e) = store.flush() {
                 warn!("ClipboardStore flush failed: {e}");
+                self.last_flush = Instant::now();
+                self.dirty_since = Some(self.last_flush);
+                return;
             }
         }
         self.last_flush = Instant::now();
@@ -264,6 +305,9 @@ impl ClipboardController {
         }
         if self.store.is_none() {
             self.apply_config(cfg, proxy);
+            if self.store.is_none() {
+                return;
+            }
         }
         if let Some(panel) = self.panel.as_mut() {
             if panel.is_visible() {
@@ -318,11 +362,12 @@ impl ClipboardController {
 
     pub fn on_captured(
         &mut self,
-        snapshot: PasteboardSnapshot,
+        snapshot: CapturedContent,
+        generation: i64,
         app: Option<FrontmostApp>,
         cfg: &ClipboardConfig,
     ) {
-        if !cfg.enabled {
+        if !cfg.enabled || self.is_paused() || generation != self.generation.load(Ordering::Relaxed) {
             return;
         }
         let Some(store) = self.store.as_mut() else {
@@ -334,17 +379,14 @@ impl ClipboardController {
             None => (None, None),
         };
         let res = match snapshot {
-            PasteboardSnapshot::Text(text) => store.record_text(text, src_name, src_bundle, limits),
-            PasteboardSnapshot::Files(paths) => store.record_files(paths, src_name, src_bundle, limits),
-            PasteboardSnapshot::ImagePng(png) => store.record_image_png(png, src_name, src_bundle, limits),
-            PasteboardSnapshot::Concealed | PasteboardSnapshot::Empty => Ok(None),
+            CapturedContent::Text(text) => store.record_text(text, src_name, src_bundle, limits),
+            CapturedContent::Files(paths) => store.record_files(paths, src_name, src_bundle, limits),
+            CapturedContent::Image(image) => store.commit_image(*image, src_name, src_bundle, limits).map(Some),
         };
         match res {
-            Ok(Some(_)) => {
+            Ok(Some(entry)) => {
                 self.dirty_since = Some(Instant::now());
-                if self.panel.as_ref().map_or(false, |p| p.is_visible()) {
-                    self.push_panel_state();
-                }
+                self.push_history_change(Some(&entry.id));
             }
             Ok(None) => {}
             Err(e) => warn!("Failed to record clipboard entry: {e}"),
@@ -364,12 +406,13 @@ impl ClipboardController {
     }
 
     pub fn clear_history(&mut self, keep_pinned: bool) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
         if let Some(store) = self.store.as_mut() {
             store.clear_history(keep_pinned);
             self.dirty_since = Some(Instant::now());
             self.flush_now();
         }
-        self.push_panel_state();
+        self.push_history_change(None);
     }
 
     pub fn read_image_rgba(&self, id: &str) -> Option<(Vec<u8>, u32, u32)> {
@@ -518,21 +561,21 @@ impl ClipboardController {
                     store.toggle_pin(&id);
                     self.dirty_since = Some(Instant::now());
                 }
-                self.push_panel_state();
+                self.push_history_change(Some(&id));
             }
             ClipboardPanelIpc::UpdateEntryText { id, text } => {
                 if let Some(store) = self.store.as_mut() {
                     let _ = store.update_text_entry(&id, text);
                     self.dirty_since = Some(Instant::now());
                 }
-                self.push_panel_state();
+                self.push_history_change(Some(&id));
             }
             ClipboardPanelIpc::DeleteEntry { id } => {
                 if let Some(store) = self.store.as_mut() {
                     store.delete_entry(&id);
                     self.dirty_since = Some(Instant::now());
                 }
-                self.push_panel_state();
+                self.push_history_change(Some(&id));
             }
             ClipboardPanelIpc::ClearHistory { keep_pinned } => {
                 self.clear_history(keep_pinned);
@@ -616,15 +659,37 @@ impl ClipboardController {
             ClipboardPanelIpc::OpenAccessibilitySettings => {
                 inkcap_platform::open_accessibility_settings();
             }
+            ClipboardPanelIpc::RequestThumbnail { id } => {
+                if let (Some(store), Some(panel)) = (&self.store, &self.panel) {
+                    if self.entry_kind_is_image(&id) {
+                        panel.push_thumbnail(&id, store.read_thumb_data_url(&id).as_deref());
+                    }
+                }
+            }
             ClipboardPanelIpc::RequestImagePreview { id } => {
-                if let (Some(store), Some(panel)) = (self.store.as_ref(), self.panel.as_ref()) {
-                    if let Some(url) = store.read_image_data_url(&id) {
-                        panel.push_image_preview(&id, &url);
+                if let (Some(store), Some(panel)) = (&self.store, &self.panel) {
+                    if self.entry_kind_is_image(&id) {
+                        panel.push_image_preview(&id, &store.read_image_data_url(&id).unwrap_or_default());
                     }
                 }
             }
         }
         ClipboardIpcFollowup::None
+    }
+
+    fn push_history_change(&self, id: Option<&str>) {
+        let (Some(store), Some(panel)) = (&self.store, &self.panel) else { return };
+        if !panel.is_visible() {
+            return;
+        }
+        // Send the new order (including evictions) and only the changed payload.
+        let ids: Vec<_> = store.history().iter().map(|entry| &entry.id).collect();
+        let entry = id.and_then(|id| store.get_entry(id)).map(ClipboardEntryView::from);
+        panel.push_history_change(&serde_json::json!({
+            "ids": ids,
+            "entry": entry,
+            "clipboard_preview": read_pasteboard_text_only().unwrap_or_default(),
+        }));
     }
 
     pub fn push_panel_state(&self) {
@@ -641,13 +706,7 @@ impl ClipboardController {
             let views: Vec<ClipboardEntryView> = store
                 .history()
                 .iter()
-                .map(|e| {
-                    let mut v = ClipboardEntryView::from(e);
-                    if e.kind == ClipboardKind::Image {
-                        v.thumb_data_url = store.read_thumb_data_url(&e.id);
-                    }
-                    v
-                })
+                .map(ClipboardEntryView::from)
                 .collect();
             (
                 serde_json::to_value(views).unwrap_or_else(|_| serde_json::json!([])),
@@ -692,5 +751,46 @@ fn limits_from_cfg(cfg: &ClipboardConfig) -> ClipboardLimits {
         max_history: cfg.max_history,
         max_images: cfg.max_images,
         max_image_mb: cfg.max_image_mb,
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_discards_in_flight_images_and_accepts_new_captures() {
+        let root = std::env::temp_dir().join(format!("inkcap-pending-{}", std::process::id()));
+        let cfg = ClipboardConfig::default();
+        let mut controller = ClipboardController {
+            store: Some(ClipboardStore::open_in_dir(root.clone()).unwrap()),
+            ..Default::default()
+        };
+        let png = inkcap_render::encode_png(&[42; 16], 2, 2).unwrap();
+        let prepare = || {
+            let image = PreparedClipboardImage::prepare(&root, png.clone(), 1024).unwrap().unwrap();
+            CapturedContent::Image(Box::new(image))
+        };
+        let pending = prepare();
+        controller.clear_history(false);
+        controller.on_captured(pending, 0, None, &cfg);
+        assert!(controller.store.as_ref().unwrap().history().is_empty());
+        for folder in ["blobs", "thumbs"] {
+            assert_eq!(std::fs::read_dir(root.join(folder)).unwrap().count(), 0);
+        }
+
+        controller.on_captured(prepare(), 1, None, &cfg);
+        controller.on_captured(prepare(), 1, None, &cfg);
+        controller.on_captured(CapturedContent::Text("new".into()), 1, None, &cfg);
+        let store = controller.store.as_ref().unwrap();
+        assert_eq!(store.history().len(), 2);
+        assert_eq!(store.history()[0].text.as_deref(), Some("new"));
+        assert_eq!(store.read_image_png(&store.history()[1].id).unwrap(), png);
+        for folder in ["blobs", "thumbs"] {
+            assert_eq!(std::fs::read_dir(root.join(folder)).unwrap().count(), 1);
+        }
+        controller.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

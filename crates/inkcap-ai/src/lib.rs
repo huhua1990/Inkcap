@@ -3,6 +3,7 @@ pub mod gemini;
 pub mod openai_compat;
 pub mod preprocess;
 pub mod provider;
+mod sse;
 
 pub use preprocess::{prepare_vision_image, PreparedImage};
 pub use provider::{build_provider, AiError, AiEventStream, AiProvider, AiRequest, AiStreamEvent, TokenUsage};

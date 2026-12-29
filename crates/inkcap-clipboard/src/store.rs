@@ -33,6 +33,109 @@ pub enum ClipboardStoreError {
     NotFound(String),
 }
 
+/// Files produced by the watcher belong to it until the UI accepts the entry.
+/// Dropped events and duplicates must not leave unreferenced images on disk.
+#[derive(Debug)]
+pub struct PreparedClipboardImage {
+    root: PathBuf,
+    entry: ClipboardEntry,
+    committed: bool,
+}
+
+impl Drop for PreparedClipboardImage {
+    fn drop(&mut self) {
+        if !self.committed {
+            let id = &self.entry.id;
+            let _ = fs::remove_file(self.root.join("blobs").join(format!("{id}.png")));
+            let _ = fs::remove_file(self.root.join("thumbs").join(format!("{id}.jpg")));
+        }
+    }
+}
+
+impl PreparedClipboardImage {
+    pub fn prepare(
+        root: &Path,
+        mut png_bytes: Vec<u8>,
+        max_bytes: usize,
+    ) -> Result<Option<Self>, ClipboardStoreError> {
+        if png_bytes.is_empty() {
+            return Ok(None);
+        }
+        let img = ImageReader::new(Cursor::new(&png_bytes))
+            .with_guessed_format()
+            .map_err(|e| ClipboardStoreError::Image(e.to_string()))?
+            .decode()
+            .map_err(|e| ClipboardStoreError::Image(e.to_string()))?;
+
+        let (mut width, mut height) = (img.width(), img.height());
+        let mut decoded_for_thumb = img;
+
+        if png_bytes.len() > max_bytes {
+            let max_edge = width.max(height);
+            if max_edge > MAX_FALLBACK_IMAGE_EDGE {
+                decoded_for_thumb = decoded_for_thumb.resize(
+                    MAX_FALLBACK_IMAGE_EDGE,
+                    MAX_FALLBACK_IMAGE_EDGE,
+                    FilterType::Triangle,
+                );
+                width = decoded_for_thumb.width();
+                height = decoded_for_thumb.height();
+            }
+            let mut reencoded = Vec::new();
+            decoded_for_thumb
+                .write_to(&mut Cursor::new(&mut reencoded), ImageFormat::Png)
+                .map_err(|e| ClipboardStoreError::Image(e.to_string()))?;
+            if reencoded.len() > max_bytes {
+                warn!(
+                    "Skipping clipboard image ({} bytes > limit {} bytes)",
+                    reencoded.len(),
+                    max_bytes
+                );
+                return Ok(None);
+            }
+            png_bytes = reencoded;
+        }
+
+        let content_hash = hash_bytes(&png_bytes);
+        let id = next_id("img");
+        let blob_path = root.join("blobs").join(format!("{id}.png"));
+        let thumb_path = root.join("thumbs").join(format!("{id}.jpg"));
+        if let Err(e) = fs::write(&blob_path, &png_bytes) {
+            let _ = fs::remove_file(&blob_path);
+            return Err(e.into());
+        }
+
+        // Write compact JPEG thumbnail (<= 240px) for lazy loading in panel.
+        let thumb = decoded_for_thumb
+            .resize(THUMB_MAX_EDGE, THUMB_MAX_EDGE, FilterType::Triangle)
+            .to_rgb8();
+        let mut thumb_bytes = Vec::new();
+        if let Err(e) = thumb.write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Jpeg) {
+            warn!("failed to encode thumbnail for {id}: {e}");
+        } else {
+            let _ = fs::write(&thumb_path, &thumb_bytes);
+        }
+
+        let entry = ClipboardEntry {
+            id,
+            kind: ClipboardKind::Image,
+            content_hash,
+            preview: format!("图片 {width}×{height}"),
+            text: None,
+            files: None,
+            color_hex: None,
+            image_width: Some(width),
+            image_height: Some(height),
+            byte_size: png_bytes.len() as u64,
+            source_app: None,
+            source_bundle_id: None,
+            pinned: false,
+            created_at: Local::now().timestamp_millis(),
+        };
+        Ok(Some(Self { root: root.to_owned(), entry, committed: false }))
+    }
+}
+
 /// Lightweight local JSON + blob storage for clipboard history, snippets, and quicklinks.
 pub struct ClipboardStore {
     root: PathBuf,
@@ -64,7 +167,7 @@ impl ClipboardStore {
         fs::create_dir_all(&blobs_dir)?;
         fs::create_dir_all(&thumbs_dir)?;
 
-        let history: Vec<ClipboardEntry> = load_json_or_default(&root.join("history.json"));
+        let (history, recovered) = load_history(&root, &blobs_dir, &thumbs_dir)?;
         let snippets: Vec<Snippet> = load_json_or_default(&root.join("snippets.json"));
         let quicklinks: Vec<Quicklink> = load_json_or_default(&root.join("quicklinks.json"));
 
@@ -75,11 +178,13 @@ impl ClipboardStore {
             history,
             snippets,
             quicklinks,
-            dirty_history: false,
+            dirty_history: recovered,
             dirty_snippets: false,
             dirty_quicklinks: false,
         };
-        store.prune_orphan_files();
+        if !recovered {
+            store.prune_orphan_files();
+        }
         Ok(store)
     }
 
@@ -301,108 +406,42 @@ impl ClipboardStore {
 
     pub fn record_image_png(
         &mut self,
-        mut png_bytes: Vec<u8>,
+        png_bytes: Vec<u8>,
         source_app: Option<String>,
         source_bundle_id: Option<String>,
         limits: ClipboardLimits,
     ) -> Result<Option<ClipboardEntry>, ClipboardStoreError> {
-        if png_bytes.is_empty() {
+        let Some(image) = PreparedClipboardImage::prepare(&self.root, png_bytes, limits.max_image_bytes())? else {
             return Ok(None);
-        }
-        let max_bytes = limits.max_image_bytes();
-        let img = ImageReader::new(Cursor::new(&png_bytes))
-            .with_guessed_format()
-            .map_err(|e| ClipboardStoreError::Image(e.to_string()))?
-            .decode()
-            .map_err(|e| ClipboardStoreError::Image(e.to_string()))?;
-
-        let (mut width, mut height) = (img.width(), img.height());
-        let mut decoded_for_thumb = img;
-
-        if png_bytes.len() > max_bytes {
-            let max_edge = width.max(height);
-            if max_edge > MAX_FALLBACK_IMAGE_EDGE {
-                decoded_for_thumb = decoded_for_thumb.resize(
-                    MAX_FALLBACK_IMAGE_EDGE,
-                    MAX_FALLBACK_IMAGE_EDGE,
-                    FilterType::Triangle,
-                );
-                width = decoded_for_thumb.width();
-                height = decoded_for_thumb.height();
-            }
-            let mut reencoded = Vec::new();
-            decoded_for_thumb
-                .write_to(&mut Cursor::new(&mut reencoded), ImageFormat::Png)
-                .map_err(|e| ClipboardStoreError::Image(e.to_string()))?;
-            if reencoded.len() > max_bytes {
-                warn!(
-                    "Skipping clipboard image ({} bytes > limit {} bytes)",
-                    reencoded.len(),
-                    max_bytes
-                );
-                return Ok(None);
-            }
-            png_bytes = reencoded;
-        }
-
-        let content_hash = hash_bytes(&png_bytes);
-        let now = Local::now().timestamp_millis();
-        if let Some(pos) = self
-            .history
-            .iter()
-            .position(|e| e.kind == ClipboardKind::Image && e.content_hash == content_hash)
-        {
-            let mut existing = self.history.remove(pos);
-            existing.created_at = now;
-            if source_app.is_some() {
-                existing.source_app = source_app;
-            }
-            if source_bundle_id.is_some() {
-                existing.source_bundle_id = source_bundle_id;
-            }
-            let ret = existing.clone();
-            self.history.insert(0, existing);
-            self.dirty_history = true;
-            return Ok(Some(ret));
-        }
-
-        let id = next_id("img");
-        let blob_path = self.blob_path(&id);
-        let thumb_path = self.thumb_path(&id);
-        fs::write(&blob_path, &png_bytes)?;
-
-        // Write compact JPEG thumbnail (<= 240px) for lazy loading in panel.
-        let thumb = decoded_for_thumb
-            .resize(THUMB_MAX_EDGE, THUMB_MAX_EDGE, FilterType::Triangle)
-            .to_rgb8();
-        let mut thumb_bytes = Vec::new();
-        if let Err(e) = thumb.write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Jpeg) {
-            warn!("failed to encode thumbnail for {id}: {e}");
-        } else {
-            let _ = fs::write(&thumb_path, &thumb_bytes);
-        }
-
-        let entry = ClipboardEntry {
-            id,
-            kind: ClipboardKind::Image,
-            content_hash,
-            preview: format!("图片 {width}×{height}"),
-            text: None,
-            files: None,
-            color_hex: None,
-            image_width: Some(width),
-            image_height: Some(height),
-            byte_size: png_bytes.len() as u64,
-            source_app,
-            source_bundle_id,
-            pinned: false,
-            created_at: now,
         };
-        let ret = entry.clone();
-        self.history.insert(0, entry);
+        self.commit_image(image, source_app, source_bundle_id, limits).map(Some)
+    }
+
+    pub fn commit_image(
+        &mut self,
+        mut image: PreparedClipboardImage,
+        source_app: Option<String>,
+        source_bundle_id: Option<String>,
+        limits: ClipboardLimits,
+    ) -> Result<ClipboardEntry, ClipboardStoreError> {
+        if image.root != self.root {
+            return Err(ClipboardStoreError::Image("clipboard store changed".into()));
+        }
+        let mut entry = if let Some(pos) = self.history.iter().position(|e| {
+            e.kind == ClipboardKind::Image && e.content_hash == image.entry.content_hash
+        }) {
+            self.history.remove(pos)
+        } else {
+            image.committed = true;
+            image.entry.clone()
+        };
+        entry.created_at = image.entry.created_at;
+        entry.source_app = source_app.or(entry.source_app);
+        entry.source_bundle_id = source_bundle_id.or(entry.source_bundle_id);
+        self.history.insert(0, entry.clone());
         self.evict_excess(limits);
         self.dirty_history = true;
-        Ok(Some(ret))
+        Ok(entry)
     }
 
     pub fn toggle_pin(&mut self, id: &str) -> Option<bool> {
@@ -550,7 +589,15 @@ impl ClipboardStore {
 
     pub fn flush(&mut self) -> Result<(), ClipboardStoreError> {
         if self.dirty_history {
-            write_json_atomic(&self.root.join("history.json"), &self.history)?;
+            let data = serde_json::to_vec(&self.history)?;
+            write_atomic(&self.root.join("history.json"), &data)?;
+            // Mirror the current snapshot so clearing history also clears the backup.
+            let backup = self.root.join("history.json.bak");
+            if let Err(e) = write_atomic(&backup, &data) {
+                // An older copy could resurrect deleted entries during recovery.
+                let _ = fs::remove_file(backup);
+                return Err(e);
+            }
             self.dirty_history = false;
         }
         if self.dirty_snippets {
@@ -648,6 +695,42 @@ fn next_id(prefix: &str) -> String {
     format!("{prefix}_{ts}_{seq}")
 }
 
+fn load_history(
+    root: &Path,
+    blobs: &Path,
+    thumbs: &Path,
+) -> Result<(Vec<ClipboardEntry>, bool), ClipboardStoreError> {
+    let index = root.join("history.json");
+    let primary_error = match fs::read(&index) {
+        Ok(data) => match serde_json::from_slice(&data) {
+            Ok(history) => return Ok((history, false)),
+            Err(e) => ClipboardStoreError::Json(e),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ClipboardStoreError::Io(e),
+        Err(e) => return Err(e.into()),
+    };
+    match fs::read(root.join("history.json.bak")) {
+        Ok(data) => {
+            let history = serde_json::from_slice(&data)?;
+            warn!("Using clipboard history backup: {primary_error}");
+            Ok((history, true))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A missing index is safe only for an empty store.
+            if matches!(&primary_error, ClipboardStoreError::Io(_))
+                && fs::read_dir(blobs)?.next().is_none()
+                && fs::read_dir(thumbs)?.next().is_none()
+            {
+                write_atomic(&index, b"[]")?;
+                Ok((Vec::new(), false))
+            } else {
+                Err(primary_error)
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     match fs::read_to_string(path) {
         Ok(body) => serde_json::from_str::<T>(&body).unwrap_or_else(|e| {
@@ -659,13 +742,20 @@ fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), ClipboardStoreError> {
+    write_atomic(path, &serde_json::to_vec(value)?)
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<(), ClipboardStoreError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let data = serde_json::to_vec(value)?;
-    fs::write(&tmp, data)?;
-    fs::rename(&tmp, path)?;
+    let mut temp_name = path.as_os_str().to_owned();
+    temp_name.push(".tmp");
+    let tmp = PathBuf::from(temp_name);
+    if let Err(e) = fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 

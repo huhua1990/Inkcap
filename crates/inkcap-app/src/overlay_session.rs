@@ -2,12 +2,12 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use inkcap_core::{
-    AiPreset, CaptureAction, CaptureMode, CaptureStateMachine, ColorCopyFormat, DisplayFrame,
+    CaptureAction, CaptureMode, CaptureStateMachine, ColorCopyFormat, DisplayFrame,
     Point, Rect, WindowRect,
 };
 use inkcap_platform::configure_overlay_window;
 use inkcap_render::{
-    export_selection_rgba, render_overlay_frame_for, rgba_to_softbuffer_u32, HudHitTarget,
+    export_selection_rgba, render_overlay_into, rgba_to_softbuffer_u32, HudHitTarget,
     HudLayout, OverlayPurpose, TextRenderer,
 };
 use softbuffer::{Context, Surface};
@@ -35,7 +35,7 @@ pub struct DisplayOverlay {
     pub frame: DisplayFrame,
     pub state: CaptureStateMachine,
     pub hud_layout: HudLayout,
-    pub scratch_u32: Vec<u32>,
+    rgba: Vec<u8>,
 }
 
 impl OverlaySession {
@@ -43,7 +43,6 @@ impl OverlaySession {
         event_loop: &EventLoopWindowTarget<T>,
         frames: Vec<DisplayFrame>,
         last_selection: Option<Rect>,
-        presets: &[AiPreset],
         color_fmt: ColorCopyFormat,
         show_magnifier: bool,
         text_renderer: &TextRenderer,
@@ -53,7 +52,6 @@ impl OverlaySession {
             frames,
             last_selection,
             OverlayPurpose::Screenshot,
-            presets,
             color_fmt,
             show_magnifier,
             text_renderer,
@@ -66,7 +64,6 @@ impl OverlaySession {
         frames: Vec<DisplayFrame>,
         last_selection: Option<Rect>,
         purpose: OverlayPurpose,
-        presets: &[AiPreset],
         color_fmt: ColorCopyFormat,
         show_magnifier: bool,
         text_renderer: &TextRenderer,
@@ -109,29 +106,23 @@ impl OverlaySession {
             let ctx = Context::new(win_rc.clone()).map_err(|e| format!("softbuffer ctx: {e}"))?;
             let mut surface = Surface::new(&ctx, win_rc.clone())
                 .map_err(|e| format!("softbuffer surface: {e}"))?;
-            if let (Some(w), Some(h)) = (
-                NonZeroU32::new(frame.physical_width),
-                NonZeroU32::new(frame.physical_height),
-            ) {
-                let _ = surface.resize(w, h);
-            }
+            let width = NonZeroU32::new(frame.physical_width).ok_or("empty display width")?;
+            let height = NonZeroU32::new(frame.physical_height).ok_or("empty display height")?;
+            surface.resize(width, height).map_err(|e| format!("resize overlay: {e}"))?;
 
             let state = CaptureStateMachine::new(
                 Rect::new(0.0, 0.0, logical.w, logical.h),
                 last_selection,
             );
-            let scratch_u32 =
-                vec![0u32; (frame.physical_width as usize) * (frame.physical_height as usize)];
-
             let mut disp = DisplayOverlay {
                 window: win_rc,
                 surface,
                 frame,
                 state,
                 hud_layout: HudLayout::default(),
-                scratch_u32,
+                rgba: Vec::new(),
             };
-            disp.redraw(purpose, presets, color_fmt, show_magnifier, text_renderer);
+            disp.redraw(purpose, color_fmt, show_magnifier, text_renderer);
             displays.push(disp);
         }
 
@@ -203,31 +194,21 @@ impl DisplayOverlay {
     pub fn redraw(
         &mut self,
         purpose: OverlayPurpose,
-        presets: &[AiPreset],
         color_fmt: ColorCopyFormat,
         show_magnifier: bool,
         text_renderer: &TextRenderer,
     ) {
-        let (rgba, layout) = render_overlay_frame_for(
+        self.hud_layout = render_overlay_into(
+            &mut self.rgba,
             &self.frame,
             &self.state,
             purpose,
-            presets,
             color_fmt,
             show_magnifier,
             text_renderer,
         );
-        self.hud_layout = layout;
-
-        let pw = self.frame.physical_width;
-        let ph = self.frame.physical_height;
-        if let (Some(nz_w), Some(nz_h)) = (NonZeroU32::new(pw), NonZeroU32::new(ph)) {
-            let _ = self.surface.resize(nz_w, nz_h);
-        }
-        rgba_to_softbuffer_u32(&rgba, &mut self.scratch_u32);
         if let Ok(mut buffer) = self.surface.buffer_mut() {
-            let copy_len = buffer.len().min(self.scratch_u32.len());
-            buffer[..copy_len].copy_from_slice(&self.scratch_u32[..copy_len]);
+            rgba_to_softbuffer_u32(&self.rgba, &mut buffer);
             let _ = buffer.present();
         }
     }
