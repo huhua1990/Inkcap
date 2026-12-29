@@ -87,12 +87,13 @@ build_variant_bins() {
       -output "$BIN_REC"
   else
     if [[ "$SKIP_BUILD" -eq 0 ]]; then
-      echo "==> Building [${v}] native release binaries..."
-      cargo build --release -p inkcap-app ${feature_flags[@]+"${feature_flags[@]}"}
-      cargo build --release -p inkcap-rec
+      echo "==> Building [${v}] aarch64-apple-darwin release binaries..."
+      rustup target add aarch64-apple-darwin >/dev/null 2>&1 || true
+      cargo build --release -p inkcap-app ${feature_flags[@]+"${feature_flags[@]}"} --target aarch64-apple-darwin
+      cargo build --release -p inkcap-rec --target aarch64-apple-darwin
     fi
-    BIN_INKCAP="target/release/inkcap"
-    BIN_REC="target/release/inkcap-rec"
+    BIN_INKCAP="target/aarch64-apple-darwin/release/inkcap"
+    BIN_REC="target/aarch64-apple-darwin/release/inkcap-rec"
   fi
 }
 
