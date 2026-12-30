@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
     PostMessageW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, SetTimer,
@@ -588,8 +588,10 @@ pub fn run_recording_ui(
             thread::spawn(move || {
                 let ev_h = windows::Win32::Foundation::HANDLE(ev_raw as *mut c_void);
                 let _ = WaitForSingleObject(ev_h, INFINITE);
-                st_watch.stop_requested.store(true, Ordering::SeqCst);
-                let _ = PostMessageW(Some(HWND(hud_raw as *mut c_void)), WM_APP_STOP, WPARAM(0), LPARAM(0));
+                let was_stopped = st_watch.stop_requested.swap(true, Ordering::SeqCst);
+                if !was_stopped {
+                    let _ = PostMessageW(Some(HWND(hud_raw as *mut c_void)), WM_APP_STOP, WPARAM(0), LPARAM(0));
+                }
             })
         });
 
@@ -599,14 +601,20 @@ pub fn run_recording_ui(
             DispatchMessageW(&msg);
         }
 
+        state.stop_requested.store(true, Ordering::SeqCst);
+        if let Some(b) = border_hwnd {
+            let _ = DestroyWindow(b);
+        }
+        // Wake the watcher thread before joining, and close the event handle only after join
+        // returns so we never close a handle while WaitForSingleObject is still blocking on it.
         if let Some(ev) = event_handle {
-            let _ = CloseHandle(ev);
+            let _ = SetEvent(ev);
         }
         if let Some(jh) = watcher_handle {
             let _ = jh.join();
         }
-        if let Some(b) = border_hwnd {
-            let _ = DestroyWindow(b);
+        if let Some(ev) = event_handle {
+            let _ = CloseHandle(ev);
         }
     }
 }

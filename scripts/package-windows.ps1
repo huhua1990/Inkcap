@@ -45,7 +45,7 @@ $CargoToml = Get-Content (Join-Path $RootDir "Cargo.toml") -Raw
 if ($CargoToml -match 'version\s*=\s*"([^"]+)"') {
   $Version = $Matches[1]
 } else {
-  $Version = "1.5.1"
+  $Version = "1.5.2"
 }
 
 if (-not $KeepDist -and (Test-Path $DistDir)) {
