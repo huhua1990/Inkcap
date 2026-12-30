@@ -178,7 +178,7 @@ pub struct GeneralConfig {
     pub after_save: bool,
     #[serde(default)]
     pub after_crop_mode: AfterCropMode,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub show_magnifier: bool,
     #[serde(default)]
     pub hide_thumbnail_secs: u32,
@@ -382,8 +382,8 @@ impl Default for AppConfig {
                 after_show: true,
                 after_copy: false,
                 after_save: false,
-                after_crop_mode: AfterCropMode::Thumbnail,
-                show_magnifier: true,
+                after_crop_mode: AfterCropMode::Editor,
+                show_magnifier: false,
                 hide_thumbnail_secs: 0,
                 save_format: SaveFormat::Auto,
                 downscale_retina_1x: false,
@@ -696,6 +696,21 @@ mod tests {
         assert_eq!(ColorCopyFormat::Hex.format_compact(rgb), "#F4F7FB");
         assert_eq!(ColorCopyFormat::Rgb.format_copy(rgb), "rgb(244, 247, 251)");
         assert_eq!(ColorCopyFormat::Rgb.format_compact(rgb), "244,247,251");
+    }
+
+    #[test]
+    fn general_defaults_disable_magnifier_and_open_editor() {
+        let defaults = AppConfig::default();
+        assert!(!defaults.general.show_magnifier);
+        assert_eq!(defaults.general.after_crop_mode, AfterCropMode::Editor);
+
+        let mut legacy = toml::Table::try_from(defaults).unwrap();
+        let general = legacy.get_mut("general").unwrap().as_table_mut().unwrap();
+        general.remove("show_magnifier");
+        general.remove("after_crop_mode");
+        let parsed: AppConfig = legacy.try_into().unwrap();
+        assert!(!parsed.general.show_magnifier);
+        assert_eq!(parsed.general.after_crop_mode, AfterCropMode::Editor);
     }
 
     #[test]

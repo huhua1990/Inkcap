@@ -309,7 +309,7 @@
     <!-- end -->
     <!-- lan-share -->
     <button class="ptab" data-pane="lan-share" style="flex-basis:82px">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 8h17l-5-5M21 16H4l5 5"/></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3 10.5 13.5M21 3l-7.5 18-3-7.5L3 10.5Z"/></svg>
       局域网互传
     </button>
     <!-- end -->
@@ -849,7 +849,7 @@
     if (!tabsBar || !activePane) return;
     const style = getComputedStyle(activePane.parentElement);
     const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-    const target = Math.ceil(tabsBar.getBoundingClientRect().height + activePane.getBoundingClientRect().height + padding);
+    const target = Math.ceil(tabsBar.getBoundingClientRect().height) + Math.ceil(activePane.getBoundingClientRect().height) + Math.ceil(padding);
     sendIpc({ action: "resize_height", height: target });
   }
 

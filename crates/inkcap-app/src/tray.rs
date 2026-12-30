@@ -252,13 +252,6 @@ fn build_tray_menu(
             make_menu_icon(IconKind::Clipboard, fg),
             parse_accelerator(clipboard_hotkey),
         ));
-        let _ = menu.append(&CheckMenuItem::with_id(
-            MENU_CLIPBOARD_PAUSE,
-            "暂停剪贴板监听",
-            true,
-            clipboard_paused,
-            None,
-        ));
     }
 
     #[cfg(feature = "lan-share")]
@@ -269,12 +262,6 @@ fn build_tray_menu(
             true,
             make_menu_icon(IconKind::Share, fg),
             parse_accelerator(hotkey),
-        ));
-        let _ = menu.append(&MenuItem::with_id(
-            MENU_SHARE_CLIPBOARD,
-            "发送剪贴板到局域网",
-            true,
-            None,
         ));
     }
 
@@ -299,6 +286,37 @@ fn build_tray_menu(
         parse_accelerator(&hotkeys.delay_capture),
     ));
     let _ = more_sub.append(&MenuItem::with_id(MENU_DELAY_5S, "延迟 5 秒截图", true, None));
+    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
+    {
+        let mut separated = false;
+        let mut ensure_separator = || {
+            if !separated {
+                let _ = more_sub.append(&PredefinedMenuItem::separator());
+                separated = true;
+            }
+        };
+        #[cfg(feature = "clipboard")]
+        if clipboard_enabled {
+            ensure_separator();
+            let _ = more_sub.append(&CheckMenuItem::with_id(
+                MENU_CLIPBOARD_PAUSE,
+                "暂停剪贴板监听",
+                true,
+                clipboard_paused,
+                None,
+            ));
+        }
+        #[cfg(feature = "lan-share")]
+        if lan_share.is_some() {
+            ensure_separator();
+            let _ = more_sub.append(&MenuItem::with_id(
+                MENU_SHARE_CLIPBOARD,
+                "发送剪贴板到局域网",
+                true,
+                None,
+            ));
+        }
+    }
     let _ = menu.append(&more_sub);
 
     let _ = menu.append(&PredefinedMenuItem::separator());

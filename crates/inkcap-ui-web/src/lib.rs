@@ -322,7 +322,7 @@ impl SettingsWindowHandle {
 
     pub fn set_height(&self, height: f64) {
         self.window
-            .set_inner_size(LogicalSize::new(Self::base_width(), height.clamp(230.0, 580.0)));
+            .set_inner_size(LogicalSize::new(Self::base_width(), height.clamp(230.0, 680.0)));
     }
 
     pub fn settings_result(&self, action: &str, value: impl Serialize, error: Option<&str>) {
