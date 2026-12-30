@@ -11,10 +11,11 @@
 Full 版额外提供剪贴板历史、电脑局域网直传，以及扫码与手机互传原图、文字和文件。
 
 [![最新版本](https://img.shields.io/github/v/release/huhua1990/Inkcap?style=flat&color=3478F6)](https://github.com/huhua1990/Inkcap/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/huhua1990/Inkcap?style=flat&color=F59E0B)](https://github.com/huhua1990/Inkcap/stargazers)
 [![macOS 与 Windows 持续集成](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml?query=branch%3Amain)
 [![GPL-3.0 + 商业双协议](https://img.shields.io/badge/license-GPL--3.0--only%20%2F%20Commercial-3478F6)](LICENSE)
 
-[**下载 Inkcap**](#下载与安装)　·　[功能预览](#功能预览)　·　[局域网互传](#局域网互传)　·　[快捷键](#默认快捷键)　·　[数据与隐私](#数据与隐私)　·　[本地开发](#本地开发)
+[**下载 Inkcap**](#下载与安装)　·　[功能预览](#功能预览)　·　[局域网互传](#局域网互传)　·　[快捷键](#默认快捷键)　·　[数据与隐私](#数据与隐私)　·　[本地开发](#本地开发)　·　[支持项目](#支持项目)
 
 ![Inkcap 深色标注编辑器。用编号、红框和箭头标出访问量与流量峰值，用马赛克遮住邮箱](docs/assets/annotate.png)
 
@@ -253,6 +254,16 @@ Windows 通过 PowerShell 生成便携包和安装程序，制作安装程序需
 ## 反馈与贡献
 
 欢迎通过 [Issues](https://github.com/huhua1990/Inkcap/issues) 提交建议或报告问题。请附上操作系统、Inkcap 版本、Base 或 Full、复现步骤和实际结果。提交 [Pull Request](https://github.com/huhua1990/Inkcap/pulls) 前，请运行对应版本的测试。
+
+## 支持项目
+
+如果 Inkcap 帮你在日常截图、标注、录屏或传文件上省下了时间，欢迎点个免费的 [**Star ⭐**](https://github.com/huhua1990/Inkcap) —— 这是项目持续维护和被更多人看到的最大动力。
+
+独立维护一款跨 macOS 与 Windows 的原生开源工具并不容易。如果你愿意请作者喝杯咖啡（完全自愿），欢迎通过微信赞赏支持后续迭代：
+
+<div align="center">
+  <img src="docs/assets/sponsor-wechat.jpg" width="220" alt="微信赞赏码">
+</div>
 
 ## 许可
 
