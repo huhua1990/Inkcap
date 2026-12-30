@@ -79,6 +79,8 @@ use crate::tray::{
 
 #[derive(Debug)]
 enum AppEvent {
+    HotkeyPressed(u32),
+    Menu(MenuEvent),
     StartCapture { ocr_only: bool },
     ToggleRecord,
     CaptureFullscreen,
@@ -143,6 +145,19 @@ fn main() {
     }
 
     let proxy: EventLoopProxy<AppEvent> = event_loop.create_proxy();
+    // Native hotkey and menu messages can arrive while Tao is waiting. Forward
+    // them before registering any shortcuts so even the first press wakes it.
+    let hotkey_proxy = proxy.clone();
+    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+        if event.state == HotKeyState::Pressed {
+            let _ = hotkey_proxy.send_event(AppEvent::HotkeyPressed(event.id));
+        }
+    }));
+    let menu_proxy = proxy.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+        let _ = menu_proxy.send_event(AppEvent::Menu(event));
+    })));
+
     let rt = Runtime::new().expect("tokio runtime");
     let platform = DefaultPlatform::default();
     let text_renderer = TextRenderer::load_system();
@@ -201,9 +216,6 @@ fn main() {
     let mut quitting = false;
     let mut feedback: Option<Feedback> = None;
 
-    let menu_rx = MenuEvent::receiver();
-    let hotkey_rx = GlobalHotKeyEvent::receiver();
-
     info!("Inkcap started in menu-bar accessory mode");
 
     event_loop.run(move |event, elwt, control_flow| {
@@ -241,10 +253,9 @@ fn main() {
         }
         *control_flow = next_wait.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
 
-        // 1. Drain global hotkey events
-        while let Ok(hk_event) = hotkey_rx.try_recv() {
-            if hk_event.state == HotKeyState::Pressed {
-                if let Some(action) = hotkeys.action_for_id(hk_event.id) {
+        match event {
+            Event::UserEvent(AppEvent::HotkeyPressed(id)) => {
+                if let Some(action) = hotkeys.action_for_id(id) {
                     match action {
                         HotkeyAction::Fullscreen => {
                             let _ = proxy.send_event(AppEvent::CaptureFullscreen);
@@ -281,103 +292,97 @@ fn main() {
                     }
                 }
             }
-        }
-
-        // 2. Drain tray & pin context menu events
-        while let Ok(menu_evt) = menu_rx.try_recv() {
-            let id = menu_evt.id.0.as_str();
-            match id {
-                MENU_FULLSCREEN => {
-                    let _ = proxy.send_event(AppEvent::CaptureFullscreen);
-                }
-                MENU_CAPTURE => {
-                    let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: false });
-                }
-                MENU_REPEAT_AREA => {
-                    let _ = proxy.send_event(AppEvent::RepeatArea);
-                }
-                MENU_ACTIVE_WINDOW => {
-                    let _ = proxy.send_event(AppEvent::CaptureActiveWindow);
-                }
-                MENU_LAUNCH_AT_LOGIN => settings_writer.submit(Change::ToggleLogin),
-                MENU_INSTANT_OCR => {
-                    let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: true });
-                }
-                MENU_PIN_CLIPBOARD => {
-                    pin_from_clipboard(&platform, &text_renderer, elwt, &mut pins);
-                }
-                #[cfg(feature = "clipboard")]
-                MENU_CLIPBOARD_HISTORY => {
-                    let _ = proxy.send_event(AppEvent::ToggleClipboardPanel);
-                }
-                #[cfg(feature = "clipboard")]
-                MENU_CLIPBOARD_PAUSE => {
-                    let paused = clipboard_ctrl.toggle_paused();
-                    tray.set_clipboard_state(
-                        &history,
-                        &config.hotkeys,
-                        config.clipboard.enabled,
-                        paused,
-                        &config.clipboard.hotkey,
-                    );
-                }
-                MENU_DELAY_3S | MENU_DELAY_5S => {
-                    let secs = if id == MENU_DELAY_3S { 3 } else { 5 };
-                    let p = proxy.clone();
-                    rt.spawn(async move {
-                        tokio::time::sleep(Duration::from_secs(secs)).await;
-                        let _ = p.send_event(AppEvent::StartCapture { ocr_only: false });
-                    });
-                }
-                MENU_RECORD => {
-                    let _ = proxy.send_event(AppEvent::ToggleRecord);
-                }
-                MENU_CLEAR_HISTORY => {
-                    jobs.saves.forget_history();
-                    history.clear();
-                    tray.refresh_menu(&history, &config.hotkeys);
-                }
-                MENU_SETTINGS => settings_writer.submit(Change::Open),
-                MENU_QUIT => {
-                    settings_writer.shutdown();
+            Event::UserEvent(AppEvent::Menu(ref menu_evt)) => {
+                let id = menu_evt.id.0.as_str();
+                match id {
+                    MENU_FULLSCREEN => {
+                        let _ = proxy.send_event(AppEvent::CaptureFullscreen);
+                    }
+                    MENU_CAPTURE => {
+                        let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: false });
+                    }
+                    MENU_REPEAT_AREA => {
+                        let _ = proxy.send_event(AppEvent::RepeatArea);
+                    }
+                    MENU_ACTIVE_WINDOW => {
+                        let _ = proxy.send_event(AppEvent::CaptureActiveWindow);
+                    }
+                    MENU_LAUNCH_AT_LOGIN => settings_writer.submit(Change::ToggleLogin),
+                    MENU_INSTANT_OCR => {
+                        let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: true });
+                    }
+                    MENU_PIN_CLIPBOARD => {
+                        pin_from_clipboard(&platform, &text_renderer, elwt, &mut pins);
+                    }
                     #[cfg(feature = "clipboard")]
-                    clipboard_ctrl.shutdown();
-                    overlay = None;
-                    thumbnail = None;
-                    editor = None;
-                    ai_popover = None;
-                    settings_win = None;
-                    history.clear();
-                    quitting = true;
-                    *control_flow = jobs.saves.shutdown(event);
-                    return;
-                }
-                other => {
-                    let history_action = other.strip_prefix(MENU_HIST_COPY_PREFIX)
-                        .map(|id| (id, ImageAction::Copy))
-                        .or_else(|| other.strip_prefix(MENU_HIST_PIN_PREFIX).map(|id| (id, ImageAction::Pin)));
-                    if let Some((id, action)) = history_action {
-                        if let Some(entry) = id.parse().ok().and_then(|id| history.get(id)).cloned() {
-                            jobs.load(&config, action, ImageSource::History(entry));
-                        }
-                    } else if let Some(pin_id) = pins.active_menu_pin {
-                        if let Some(message) = handle_pin_context_action(
-                            other,
-                            pin_id,
-                            &mut pins,
-                            &platform,
-                            &config,
-                            &mut jobs,
-                        ) {
-                            feedback = Feedback::show(elwt, &text_renderer, message);
+                    MENU_CLIPBOARD_HISTORY => {
+                        let _ = proxy.send_event(AppEvent::ToggleClipboardPanel);
+                    }
+                    #[cfg(feature = "clipboard")]
+                    MENU_CLIPBOARD_PAUSE => {
+                        let paused = clipboard_ctrl.toggle_paused();
+                        tray.set_clipboard_state(
+                            &history,
+                            &config.hotkeys,
+                            config.clipboard.enabled,
+                            paused,
+                            &config.clipboard.hotkey,
+                        );
+                    }
+                    MENU_DELAY_3S | MENU_DELAY_5S => {
+                        let secs = if id == MENU_DELAY_3S { 3 } else { 5 };
+                        let p = proxy.clone();
+                        rt.spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(secs)).await;
+                            let _ = p.send_event(AppEvent::StartCapture { ocr_only: false });
+                        });
+                    }
+                    MENU_RECORD => {
+                        let _ = proxy.send_event(AppEvent::ToggleRecord);
+                    }
+                    MENU_CLEAR_HISTORY => {
+                        jobs.saves.forget_history();
+                        history.clear();
+                        tray.refresh_menu(&history, &config.hotkeys);
+                    }
+                    MENU_SETTINGS => settings_writer.submit(Change::Open),
+                    MENU_QUIT => {
+                        settings_writer.shutdown();
+                        #[cfg(feature = "clipboard")]
+                        clipboard_ctrl.shutdown();
+                        overlay = None;
+                        thumbnail = None;
+                        editor = None;
+                        ai_popover = None;
+                        settings_win = None;
+                        history.clear();
+                        quitting = true;
+                        *control_flow = jobs.saves.shutdown(event);
+                        return;
+                    }
+                    other => {
+                        let history_action = other.strip_prefix(MENU_HIST_COPY_PREFIX)
+                            .map(|id| (id, ImageAction::Copy))
+                            .or_else(|| other.strip_prefix(MENU_HIST_PIN_PREFIX).map(|id| (id, ImageAction::Pin)));
+                        if let Some((id, action)) = history_action {
+                            if let Some(entry) = id.parse().ok().and_then(|id| history.get(id)).cloned() {
+                                jobs.load(&config, action, ImageSource::History(entry));
+                            }
+                        } else if let Some(pin_id) = pins.active_menu_pin {
+                            if let Some(message) = handle_pin_context_action(
+                                other,
+                                pin_id,
+                                &mut pins,
+                                &platform,
+                                &config,
+                                &mut jobs,
+                            ) {
+                                feedback = Feedback::show(elwt, &text_renderer, message);
+                            }
                         }
                     }
                 }
             }
-        }
-
-        // 3. Dispatch main event loop events
-        match event {
             Event::NewEvents(tao::event::StartCause::Init) => {
                 ensure_edit_menu(false);
             }
@@ -934,7 +939,11 @@ fn main() {
                 }
                 #[cfg(feature = "clipboard")]
                 if clipboard_ctrl.panel_window_id() == Some(window_id) {
-                    if matches!(event, WindowEvent::Focused(false) | WindowEvent::CloseRequested) {
+                    // WebView2 takes keyboard focus from its Windows host. The
+                    // native panel reports top-level deactivation as CloseRequested.
+                    if matches!(event, WindowEvent::CloseRequested)
+                        || (!cfg!(windows) && matches!(event, WindowEvent::Focused(false)))
+                    {
                         clipboard_ctrl.hide_panel(&config.clipboard);
                     }
                     return;

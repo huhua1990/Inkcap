@@ -468,9 +468,12 @@ impl ClipboardController {
         match ClipboardPanelHandle::open(elwt, &state, move |ipc| {
             let _ = p.send_event(AppEvent::ClipboardIpc(ipc));
         }) {
-            Ok(panel) => {
+            Ok(mut panel) => {
                 // SAFETY: The window is owned by this UI thread and remains live for the call.
                 unsafe { inkcap_platform::configure_clipboard_panel_window(panel.native_window_ptr()) };
+                if !panel.is_visible() {
+                    panel.show_and_focus();
+                }
                 self.panel = Some(panel);
                 let proxy = proxy.clone();
                 self.previews = PanelPreviews::start(move |preview| {

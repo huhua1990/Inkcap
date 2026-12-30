@@ -340,8 +340,11 @@ impl ClipboardPanelHandle {
     ) -> Result<Self, UiWebError> {
         let panel_w = 740.0;
         let panel_h = 480.0;
+        // On Windows, install the deactivation handler before showing the WebView.
+        let visible = !cfg!(windows);
         let mut builder = WindowBuilder::new()
             .with_title("Inkcap Clipboard")
+            .with_visible(visible)
             .with_inner_size(LogicalSize::new(panel_w, panel_h))
             .with_decorations(false)
             .with_always_on_top(true)
@@ -374,6 +377,7 @@ impl ClipboardPanelHandle {
 
         let webview = WebViewBuilder::new()
             .with_transparent(true)
+            .with_focused(visible)
             .with_initialization_script(&init_script)
             .with_html(CLIPBOARD_PANEL_HTML)
             .with_ipc_handler(move |req| {
@@ -387,7 +391,7 @@ impl ClipboardPanelHandle {
         Ok(Self {
             window,
             webview,
-            visible: true,
+            visible,
         })
     }
 
@@ -411,6 +415,8 @@ impl ClipboardPanelHandle {
     pub fn show_and_focus(&mut self) {
         self.window.set_visible(true);
         self.window.set_focus();
+        #[cfg(windows)]
+        let _ = self.webview.focus();
         self.visible = true;
         self.focus_search();
     }

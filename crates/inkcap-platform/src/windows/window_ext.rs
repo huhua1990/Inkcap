@@ -134,7 +134,48 @@ pub fn configure_thumbnail_window(hwnd_ptr: *mut c_void) {
 
 #[cfg(feature = "clipboard")]
 pub fn configure_clipboard_panel_window(hwnd_ptr: *mut c_void) {
+    let Some(hwnd) = to_hwnd(hwnd_ptr) else { return };
     configure_pin_window(hwnd_ptr);
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(clipboard_subclass_proc), CLIPBOARD_SUBCLASS_ID, 0);
+    }
+}
+
+#[cfg(feature = "clipboard")]
+const CLIPBOARD_SUBCLASS_ID: usize = 0x494E_4B02;
+
+#[cfg(feature = "clipboard")]
+unsafe extern "system" fn clipboard_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass_id: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsWindowVisible, PostMessageW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
+    };
+    const CHECK_DEACTIVATION: u32 = WM_APP + 0x42;
+
+    match msg {
+        // Moving focus to a WebView2 child does not deactivate the top-level window.
+        WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => {
+            let _ = PostMessageW(Some(hwnd), CHECK_DEACTIVATION, WPARAM(0), LPARAM(0));
+        }
+        CHECK_DEACTIVATION => {
+            // Ignore a delayed notification after a hide or rapid reactivation.
+            if IsWindowVisible(hwnd).as_bool() && GetForegroundWindow() != hwnd {
+                return DefSubclassProc(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return LRESULT(0);
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(clipboard_subclass_proc), subclass_id);
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 pub fn set_window_alpha(hwnd_ptr: *mut c_void, alpha: f64) {

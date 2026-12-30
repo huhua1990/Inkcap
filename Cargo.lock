@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-ai"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1665,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-app"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "chrono",
  "futures-util",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-clipboard"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-core"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-platform"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "arboard",
  "cc",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-rec"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "cc",
  "chrono",
@@ -1750,7 +1750,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-render"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "image",
  "inkcap-core",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-ui-web"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "inkcap-ai",
  "inkcap-core",
