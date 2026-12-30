@@ -2,7 +2,6 @@ use std::net::{IpAddr, Ipv4Addr, TcpListener};
 
 pub(crate) struct Endpoint {
     pub ip: Ipv4Addr,
-    pub ips: Vec<Ipv4Addr>,
     pub url: String,
     pub hostname: Option<String>,
 }
@@ -38,7 +37,27 @@ fn priority(name: &str, ip: Ipv4Addr) -> Option<bool> {
     )
 }
 
-pub(crate) fn candidates() -> Result<Vec<Ipv4Addr>, String> {
+#[derive(Default, PartialEq)]
+pub(crate) struct Interfaces {
+    pub ips: Vec<Ipv4Addr>,
+    pub names: std::collections::BTreeMap<Ipv4Addr, String>,
+}
+
+impl Interfaces {
+    pub fn from_ordered(entries: impl IntoIterator<Item = (Ipv4Addr, String)>) -> Self {
+        let mut result = Self::default();
+        for (ip, name) in entries {
+            // Retain the highest-priority adapter when an IP is listed more than once.
+            result.names.entry(ip).or_insert_with(|| {
+                result.ips.push(ip);
+                name
+            });
+        }
+        result
+    }
+}
+
+pub(crate) fn candidates() -> Result<Interfaces, String> {
     let mut choices = Vec::new();
     for interface in if_addrs::get_if_addrs().map_err(|e| e.to_string())? {
         if let IpAddr::V4(ip) = interface.ip() {
@@ -48,18 +67,14 @@ pub(crate) fn candidates() -> Result<Vec<Ipv4Addr>, String> {
         }
     }
     choices.sort();
-    let mut ips = Vec::new();
-    for (_, _, ip) in choices {
-        if !ips.contains(&ip) {
-            ips.push(ip);
-        }
-    }
-    Ok(ips)
+    Ok(Interfaces::from_ordered(
+        choices.into_iter().map(|(_, name, ip)| (ip, name)),
+    ))
 }
 
 impl Endpoint {
     pub fn bind(
-        ips: Vec<Ipv4Addr>,
+        ips: &[Ipv4Addr],
         selected: Option<String>,
         port: u16,
     ) -> Result<(Self, TcpListener), String> {
@@ -90,7 +105,6 @@ impl Endpoint {
         Ok((
             Self {
                 ip,
-                ips,
                 url: format!("http://{ip}:{port}"),
                 hostname,
             },
@@ -129,7 +143,7 @@ mod tests {
         for ip in ["127.0.0.1", "169.254.0.1", "172.32.0.1", "8.8.8.8"] {
             assert!(priority("en0", ip.parse().unwrap()).is_none());
         }
-        assert!(Endpoint::bind(vec![ip], Some("0.0.0.0".into()), 0).is_err());
+        assert!(Endpoint::bind(&[ip], Some("0.0.0.0".into()), 0).is_err());
     }
 
     #[test]
@@ -137,7 +151,7 @@ mod tests {
         let ip = Ipv4Addr::LOCALHOST;
         let occupied = TcpListener::bind((ip, 0)).unwrap();
         let port = occupied.local_addr().unwrap().port();
-        let (_, listener) = Endpoint::bind(vec![ip], None, port).unwrap();
+        let (_, listener) = Endpoint::bind(&[ip], None, port).unwrap();
         assert_ne!(listener.local_addr().unwrap().port(), port);
     }
 }

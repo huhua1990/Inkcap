@@ -651,3 +651,382 @@ async fn stopped_follows_listener_connections_and_cleanup() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn browser_identity_reconnect_and_targeted_disconnect() {
+    let f = Fixture::new();
+    let a = f.pin().await;
+    let b = f.pin().await;
+    let mut events = BufReader::new(f.open("GET /api/events", &a, "").await);
+    event(&mut events, "client_count").await;
+    let mut second = BufReader::new(f.open("GET /api/events", &b, "").await);
+    event(&mut second, "client_count").await;
+    assert_eq!(f.session.snapshot()["clients"], 2);
+    let sent = f.request("POST /api/upload/text", &a, "", "first").await;
+    assert!(sent.starts_with("HTTP/1.1 204"));
+    assert!(f
+        .request("POST /api/nickname", &a, "", r#"{"name":"  手机  "}"#)
+        .await
+        .starts_with("HTTP/1.1 204"));
+    let profile = f.request("GET /api/me", &a, "", "").await;
+    let me: Value = serde_json::from_str(profile.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(me["name"], "手机");
+    assert!(!me["host"].as_str().unwrap().is_empty());
+    f.session.add_text("from host".into()).unwrap();
+    let snap = f.session.snapshot();
+    assert_eq!(snap["items"][0]["source_name"], me["host"]);
+    assert_eq!(snap["items"][1]["source_name"], "手机");
+    let devices = snap["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2);
+    let id = devices.iter().find(|v| v["name"] == "手机").unwrap()["id"]
+        .as_str()
+        .unwrap();
+    assert!(!a.contains(id));
+    let mut reconnected = BufReader::new(f.open("GET /api/events", &a, "").await);
+    event(&mut reconnected, "client_count").await;
+    assert_eq!(f.session.snapshot()["clients"], 2);
+    let _pending = f.upload(&a, 500).await;
+    until(|| fs::read_dir(f.dir.path()).unwrap().count() == 1).await;
+    f.session.disconnect(id).unwrap();
+    event(&mut events, "session_closed").await;
+    event(&mut reconnected, "session_closed").await;
+    until(|| !f.session.has_transfers() && fs::read_dir(f.dir.path()).unwrap().count() == 0).await;
+    assert_eq!(f.session.snapshot()["clients"], 1);
+    assert_eq!(f.session.snapshot()["devices"].as_array().unwrap().len(), 1);
+    assert!(f
+        .request("GET /api/items", &a, "", "")
+        .await
+        .starts_with("HTTP/1.1 401"));
+    let items = f.request("GET /api/items", &b, "", "").await;
+    assert!(items.starts_with("HTTP/1.1 200") && items.contains("手机") && !items.contains(id));
+    f.session.add_text("still connected".into()).unwrap();
+    event(&mut second, "item_added").await;
+}
+
+#[tokio::test]
+async fn remove_shared_temporary_items_and_clear() {
+    let f = Fixture::new();
+    let c = f.pin().await;
+    let temp = f.session.temp_dir().join("shared.png");
+    fs::write(&temp, b"image").unwrap();
+    f.session.add_file(temp.clone()).unwrap();
+    let first = f.id();
+    f.session.add_file(temp.clone()).unwrap();
+    let last = f.id();
+    let external = f.dir.path().join("original");
+    fs::write(&external, b"original").unwrap();
+    f.session.add_file(external.clone()).unwrap();
+    f.session.add_text("a".into()).unwrap();
+    let permanent = f
+        .request(
+            "POST /api/upload/file",
+            &c,
+            "X-File-Name: saved.txt\r\n",
+            "saved",
+        )
+        .await;
+    assert!(permanent.starts_with("HTTP/1.1 204"));
+    let mut events = BufReader::new(f.open("GET /api/events", &c, "").await);
+    event(&mut events, "client_count").await;
+    f.session.remove(std::slice::from_ref(&first)).unwrap();
+    event(&mut events, "item_removed").await;
+    assert!(temp.exists());
+    assert!(f
+        .request(&format!("GET /api/download/{first}"), &c, "", "")
+        .await
+        .starts_with("HTTP/1.1 404"));
+    let reader = f
+        .session
+        .shared()
+        .state
+        .lock()
+        .unwrap()
+        .item(&last)
+        .cloned()
+        .unwrap();
+    let ids: Vec<_> = f.session.snapshot()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap().to_owned())
+        .collect();
+    f.session.remove(&ids).unwrap();
+    assert!(temp.exists());
+    drop(reader);
+    assert!(!temp.exists());
+    assert_eq!(f.session.snapshot()["items"], json!([]));
+    assert_eq!(f.session.shared().state.lock().unwrap().text_bytes, 0);
+    assert!(external.exists() && f.dir.path().join("saved.txt").exists());
+}
+
+#[tokio::test]
+async fn upload_retry_is_scoped_to_cookie_and_atomic() {
+    let f = Fixture::new();
+    let a = f.pin().await;
+    let b = f.pin().await;
+    let key = "X-Upload-Id: 0123456789abcdef0123456789abcdef\r\n";
+    let route = "POST /api/upload/file";
+    let headers = format!("{key}X-File-Name: test.bin\r\n");
+    let pending = f
+        .open(route, &a, &format!("{headers}Content-Length: 99\r\n"))
+        .await;
+    until(|| f.session.has_transfers()).await;
+    assert!(f
+        .request(route, &a, &headers, "try")
+        .await
+        .starts_with("HTTP/1.1 409"));
+    drop(pending);
+    until(|| !f.session.has_transfers()).await;
+    for data in ["once", "again"] {
+        assert!(f
+            .request(route, &a, &headers, data)
+            .await
+            .starts_with("HTTP/1.1 204"));
+    }
+    assert_eq!(fs::read(f.dir.path().join("test.bin")).unwrap(), b"once");
+    assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), 1);
+    for _ in 0..2 {
+        assert!(f
+            .request("POST /api/upload/text", &b, key, "other")
+            .await
+            .starts_with("HTTP/1.1 204"));
+    }
+    assert_eq!(f.received.lock().unwrap().len(), 2);
+    assert!(f
+        .request(route, &a, "X-Upload-Id: bad\r\n", "")
+        .await
+        .starts_with("HTTP/1.1 400"));
+}
+
+#[tokio::test]
+async fn browser_folders_preserve_hierarchy_without_overwrite() {
+    let f = Fixture::with_config(LanShareConfig {
+        save_received_image_to_disk: false,
+        ..Default::default()
+    });
+    let c = f.pin().await;
+    let route = "POST /api/upload/file";
+    let headers =
+        "X-Folder-Id: 0123456789abcdef0123456789abcdef\r\nX-File-Kind: image\r\nX-File-Path: ";
+    let path = "album%2F%E5%AD%90%2Fphoto.jpg";
+    let send = |file: &str| format!("{headers}{file}\r\n");
+    for malformed in [
+        "%2Foutside%2Ffile",
+        "a%2F..%2Fescape",
+        "a%5Cfile",
+        "a//b",
+        "C%3A%2Ffile",
+        "a/./file",
+        "a/%00file",
+        "a/..",
+    ] {
+        assert!(
+            f.request(route, &c, &send(malformed), "")
+                .await
+                .starts_with("HTTP/1.1 400"),
+            "{malformed}"
+        );
+    }
+    let first = send(path);
+    let second = send("album%2F%E5%AD%90%2Fother.jpg");
+    let (a, b) = tokio::join!(
+        f.request(route, &c, &first, "original"),
+        f.request(route, &c, &second, "sibling")
+    );
+    assert!(
+        a.starts_with("HTTP/1.1 204") && b.starts_with("HTTP/1.1 204"),
+        "{a} {b}"
+    );
+    assert!(f
+        .request(route, &c, &first, "copy")
+        .await
+        .starts_with("HTTP/1.1 204"));
+    let dir = f.dir.path().join("album/子");
+    assert_eq!(fs::read(dir.join("photo.jpg")).unwrap(), b"original");
+    assert_eq!(fs::read(dir.join("photo (1).jpg")).unwrap(), b"copy");
+    assert_eq!(fs::read(dir.join("other.jpg")).unwrap(), b"sibling");
+    let new_batch = first.replacen("0123", "1123", 1);
+    assert!(f
+        .request(route, &c, &new_batch, "new")
+        .await
+        .starts_with("HTTP/1.1 204"));
+    assert_eq!(
+        fs::read(f.dir.path().join("album (1)/子/photo.jpg")).unwrap(),
+        b"new"
+    );
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        fs::rename(&dir, dir.with_file_name("moved")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &dir).unwrap();
+        assert!(f
+            .request(route, &c, &first, "escape")
+            .await
+            .starts_with("HTTP/1.1 403"));
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn idle_ip_refresh_ignores_stale_probes() {
+    let f = Fixture::new();
+    let shared = f.session.shared();
+    let previous = shared.state.lock().unwrap().endpoint.clone();
+    tokio::time::pause();
+    let probe = tokio::spawn(server::watch_network(f.session.0.shared.clone(), || {
+        Ok(Interfaces::default())
+    }));
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::time::resume();
+    until(|| f.session.snapshot()["ips"] == json!([])).await;
+    shared.refresh_ips(&previous, Interfaces::default());
+    assert_eq!(f.events.lock().unwrap().len(), 1);
+    assert_eq!(f.session.snapshot()["ips"], json!([]));
+    assert_eq!(f.session.snapshot()["ip"], "127.0.0.1");
+    f.session.rebind("127.0.0.1".into()).unwrap();
+    shared.refresh_ips(&previous, Interfaces::default());
+    assert_eq!(f.session.snapshot()["ips"], json!(["127.0.0.1"]));
+    f.session.stop();
+    probe.await.unwrap();
+}
+
+#[test]
+fn orphan_cleanup_respects_locks_and_user_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let ordinary = dir.path().join("important.part");
+    fs::write(&ordinary, "keep").unwrap();
+    let (file, part) = fs_util::create_part(dir.path()).unwrap();
+    fs_util::cleanup_parts(dir.path());
+    assert!(part.exists());
+    drop(file);
+    let orphan = part.keep().unwrap();
+    fs_util::cleanup_parts(dir.path());
+    assert!(ordinary.exists() && !orphan.exists());
+}
+
+#[test]
+fn storage_errors_are_distinct() {
+    use hyper::StatusCode;
+    use std::io;
+    assert_eq!(
+        server::storage_status(io::Error::from_raw_os_error(server::DISK_FULL)),
+        StatusCode::INSUFFICIENT_STORAGE
+    );
+    assert_eq!(
+        server::storage_status(io::ErrorKind::PermissionDenied.into()),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        server::storage_status(io::ErrorKind::AlreadyExists.into()),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn folder_link_swap_during_upload_cannot_publish() {
+    let f = Fixture::new();
+    let c = f.pin().await;
+    let headers="X-Folder-Id: 0123456789abcdef0123456789abcdef\r\nX-File-Path: folder%2Ffile.txt\r\nContent-Length: 4\r\n";
+    let mut pending = f.open("POST /api/upload/file", &c, headers).await;
+    let dir = f.dir.path().join("folder");
+    until(|| fs::read_dir(f.dir.path()).unwrap().count() == 2 && dir.is_dir()).await;
+    let outside = tempfile::tempdir().unwrap();
+    fs::rename(&dir, f.dir.path().join("old")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir).unwrap();
+    pending.write_all(b"test").await.unwrap();
+    assert!(read_reply(pending).await.starts_with("HTTP/1.1 403"));
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), 2);
+    assert!(f.received.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn numbered_devices_include_revocable_offline_authorizations() {
+    let f = Fixture::new();
+    let agent = "User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS) Mobile/15 Safari/604\r\n";
+    let body = json!({"pin":f.session.snapshot()["pin"]}).to_string();
+    let mut cookies = Vec::new();
+    for _ in 0..3 {
+        cookies.push(cookie(
+            &f.request("POST /api/auth/pin", "", agent, &body).await,
+        ));
+    }
+    let mut live = BufReader::new(f.open("GET /api/events", &cookies[1], "").await);
+    event(&mut live, "client_count").await;
+    let snapshot = f.session.snapshot();
+    assert_eq!(snapshot["clients"], 1);
+    let devices = snapshot["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 3);
+    for (index, name) in ["iPhone · Safari", "iPhone · Safari 2", "iPhone · Safari 3"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(devices[index]["name"], *name);
+        assert_eq!(devices[index]["online"], index == 1);
+    }
+    let id = devices[0]["id"].as_str().unwrap();
+    f.session.disconnect(id).unwrap();
+    assert!(f
+        .request("GET /api/me", &cookies[0], "", "")
+        .await
+        .starts_with("HTTP/1.1 401"));
+    assert_eq!(f.session.snapshot()["clients"], 1);
+    let same = cookie(
+        &f.request("POST /api/auth/pin", &cookies[1], agent, &body)
+            .await,
+    );
+    assert_eq!(same, cookies[1]);
+    let profile = f.request("GET /api/me", &same, "", "").await;
+    assert!(profile.contains("iPhone · Safari 2"));
+    assert_eq!(f.session.snapshot()["devices"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn interface_names_refresh_even_when_addresses_stay_the_same() {
+    let f = Fixture::new();
+    let shared = f.session.shared();
+    let endpoint = shared.state.lock().unwrap().endpoint.clone();
+    let primary = "192.168.0.10".parse().unwrap();
+    let second = "10.0.0.1".parse().unwrap();
+    for name in ["en0", "en1"] {
+        let interfaces = Interfaces::from_ordered([
+            (primary, name.into()),
+            (second, "Ethernet".into()),
+            (primary, "duplicate".into()),
+        ]);
+        shared.refresh_ips(&endpoint, interfaces);
+        let snap = f.session.snapshot();
+        assert_eq!(snap["ips"], json!(["192.168.0.10", "10.0.0.1"]));
+        assert_eq!(
+            snap["interfaces"],
+            json!({"192.168.0.10":name,"10.0.0.1":"Ethernet"})
+        );
+    }
+    assert_eq!(f.events.lock().unwrap().len(), 2);
+    shared.refresh_ips(&endpoint, Interfaces::default());
+    assert_eq!(f.session.snapshot()["interfaces"], json!({}));
+}
+
+#[tokio::test]
+async fn thumbnails_share_a_bounded_cache_until_removal() {
+    let f = Fixture::new();
+    f.session.set_thumbnailer(|path| fs::read(path).ok());
+    let path = f.dir.path().join("photo.png");
+    fs::write(&path, b"preview").unwrap();
+    for _ in 0..33 {
+        f.session.add_file(path.clone()).unwrap();
+        assert!(f.session.thumbnail(&f.id()).is_some());
+    }
+    let id = f.id();
+    assert_eq!(f.session.shared().thumbnails.lock().unwrap().len(), 32);
+    let cookie = f.pin().await;
+    let reply = f
+        .request(&format!("GET /api/thumbnail/{id}"), &cookie, "", "")
+        .await;
+    assert!(reply.ends_with("preview"));
+    f.session.remove(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(f.session.shared().thumbnails.lock().unwrap().len(), 31);
+    assert!(f.session.thumbnail(&id).is_none());
+}

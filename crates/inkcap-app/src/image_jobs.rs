@@ -167,6 +167,8 @@ impl Saves {
 
 #[derive(Debug)]
 pub enum ImageResult {
+    #[cfg(feature = "lan-share")]
+    Edit(Screenshot),
     Ocr(String),
     Copy(Screenshot),
     Pin(Screenshot),
@@ -204,6 +206,8 @@ impl ImageSource {
 }
 
 pub enum ImageAction {
+    #[cfg(feature = "lan-share")]
+    Edit,
     Ocr,
     Copy,
     Pin,
@@ -216,6 +220,8 @@ pub struct ImageJobs {
     proxy: EventLoopProxy<AppEvent>,
     clipboard: CancellationToken,
     vision: CancellationToken,
+    #[cfg(feature = "lan-share")]
+    edit: CancellationToken,
     slots: Arc<Semaphore>,
 }
 
@@ -227,6 +233,8 @@ impl ImageJobs {
             proxy,
             clipboard: CancellationToken::new(),
             vision: CancellationToken::new(),
+            #[cfg(feature = "lan-share")]
+            edit: CancellationToken::new(),
             slots: Arc::new(Semaphore::new(2)),
         }
     }
@@ -248,6 +256,11 @@ impl ImageJobs {
         let mut change_count = None;
         let mut pin_permit = None;
         match &action {
+            #[cfg(feature = "lan-share")]
+            ImageAction::Edit => {
+                self.edit.cancel();
+                self.edit = request.clone();
+            }
             ImageAction::Ocr | ImageAction::Copy => {
                 self.clipboard.cancel();
                 self.clipboard = request.clone();
@@ -309,6 +322,8 @@ impl ImageJobs {
                     ..
                 } = image;
                 match action {
+                    #[cfg(feature = "lan-share")]
+                    ImageAction::Edit => Ok(ImageResult::Edit(image)),
                     ImageAction::Ocr => DefaultPlatform::default()
                         .recognize_text_with_options(rgba, width, height, &language, join_lines)
                         .map(ImageResult::Ocr)

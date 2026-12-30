@@ -113,6 +113,7 @@ impl Default for ClipboardConfig {
 pub struct LanShareConfig {
     pub enabled: bool,
     pub hotkey: String,
+    pub quick_paste_hotkey: String,
     pub preferred_port: u16,
     pub idle_timeout_secs: u64,
     pub save_dir: String,
@@ -132,6 +133,7 @@ impl Default for LanShareConfig {
             } else {
                 "Control+Shift+L".into()
             },
+            quick_paste_hotkey: String::new(),
             preferred_port: 7890,
             idle_timeout_secs: 600,
             save_dir: "~/Downloads/Inkcap-Share".into(),

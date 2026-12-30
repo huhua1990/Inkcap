@@ -1,4 +1,6 @@
+mod extras;
 use super::*;
+use auth::UploadStatus;
 use futures_util::stream;
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
 use hyper::{
@@ -29,20 +31,41 @@ use tokio::{
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Result<Response<Body>, Status>;
-const CHUNK: usize = 65536;
+const CHUNK: usize = 128 * 1024;
 const STALL: Duration = Duration::from_secs(30);
 
 pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
+    let save = shared.save.clone();
+    shared
+        .tasks
+        .spawn_blocking(move || fs_util::cleanup_parts(&save));
     let slots = Arc::new(Semaphore::new(48));
     let mut tick = time::interval(Duration::from_millis(200));
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let check_network = !shared.state.lock().unwrap().endpoint.ip.is_loopback();
+    if check_network {
+        shared
+            .tasks
+            .spawn(watch_network(shared.clone(), net::candidates));
+    }
     loop {
+        let (busy, idle) = {
+            let state = shared.state.lock().unwrap();
+            let timeout = Duration::from_secs(shared.config.idle_timeout_secs.max(1));
+            (
+                !state.transfers.is_empty(),
+                timeout.saturating_sub(state.active.elapsed()),
+            )
+        };
         tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => break,
             _ = shared.rebound.notified() => continue,
-            _ = tick.tick() => {
+            _ = shared.activity.notified() => continue,
+            _ = time::sleep(idle), if !busy => {
                 shared.stop_if(|s| s.transfers.is_empty() && (s.draining || shared.remaining(s) == 0));
+            }
+            _ = tick.tick(), if busy => {
                 if !shared.state.lock().unwrap().transfers.is_empty() {
                     (shared.notify)(Event::Progress);
                 }
@@ -53,7 +76,7 @@ pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
                 let state = shared.state.lock().unwrap();
                 let Some(listener) = &state.listener else { return std::task::Poll::Pending };
                 listener.poll_accept(cx).map_ok(|(socket, peer)| {
-                    (socket, peer, state.endpoint.clone(), state.generation.clone())
+                    (socket, peer, state.endpoint.clone(), state.generation.child_token())
                 })
             }) => {
                 let Ok((socket, peer, endpoint, generation)) = accepted else {
@@ -71,6 +94,8 @@ pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
                     endpoint,
                     ip: peer.ip(),
                     transfer: OnceLock::new(),
+                    device: OnceLock::new(),
+                    upload_id: OnceLock::new(),
                     sse: AtomicBool::new(false),
                     progress: Mutex::new(time::Instant::now()),
                 });
@@ -87,12 +112,33 @@ pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
     (shared.notify)(Event::Stopped);
 }
 
+pub(super) async fn watch_network(shared: Arc<Shared>, probe: fn() -> Result<Interfaces, String>) {
+    loop {
+        tokio::select! {
+            _ = shared.shutdown.cancelled() => return,
+            _ = time::sleep(Duration::from_secs(15)) => {}
+        }
+        let endpoint = shared.state.lock().unwrap().endpoint.clone();
+        if let Ok(Ok(interfaces)) = tokio::task::spawn_blocking(probe).await {
+            shared.refresh_ips(&endpoint, interfaces);
+        }
+    }
+}
+
+struct RequestDevice {
+    cookie: String,
+    connection_id: String,
+    folders: Arc<Mutex<fs_util::Folders>>,
+}
+
 // One request per connection keeps a transfer registered through the final socket write.
 struct Connection {
     shared: Arc<Shared>,
     endpoint: Arc<Endpoint>,
     generation: CancellationToken,
     ip: IpAddr,
+    device: OnceLock<RequestDevice>,
+    upload_id: OnceLock<String>,
     transfer: OnceLock<(String, OwnedSemaphorePermit, OwnedSemaphorePermit)>,
     sse: AtomicBool,
     progress: Mutex<time::Instant>,
@@ -100,9 +146,21 @@ struct Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        if let Some(request) = self.device.get() {
+            let mut state = self.shared.state.lock().unwrap();
+            if let Some(device) = state.auth.cookies.get_mut(&request.cookie) {
+                device.connections.remove(&request.connection_id);
+                if let Some(id) = self.upload_id.get() {
+                    if device.uploads.get(id) == Some(&UploadStatus::Pending) {
+                        device.uploads.remove(id);
+                    }
+                }
+            }
+        }
         if let Some((id, _, _)) = self.transfer.get() {
             let removed = self.shared.state.lock().unwrap().transfers.remove(id);
             if removed.is_some() {
+                self.shared.activity.notify_one();
                 self.shared
                     .stop_if(|s| s.draining && s.transfers.is_empty());
                 if !self.shared.shutdown.is_cancelled() {
@@ -195,6 +253,7 @@ impl Connection {
         );
         state.active = Instant::now();
         drop(state);
+        self.shared.activity.notify_one();
         (self.shared.notify)(Event::Changed);
         Ok(())
     }
@@ -223,7 +282,7 @@ impl Connection {
         });
         let method = parts.method;
         if method == Method::GET && path == "/" {
-            let mut response = reply(Status::OK, include_str!("assets/remote_web.html"));
+            let mut response = extras::remote_page(headers)?;
             response.headers_mut().insert(
                 CONTENT_TYPE,
                 HeaderValue::from_static("text/html; charset=utf-8"),
@@ -232,13 +291,27 @@ impl Connection {
         }
         let login = method == Method::POST && matches!(path, "/api/auth/qr" | "/api/auth/pin");
         {
-            let state = self.shared.state.lock().unwrap();
+            let mut state = self.shared.state.lock().unwrap();
             let listing = method == Method::GET && path == "/api/items";
             if self.generation.is_cancelled() || (state.draining && !listing) {
                 return Err(Status::GONE);
             }
-            if !login && !cookie.is_some_and(|id| state.auth.cookies.contains(id)) {
-                return Err(Status::UNAUTHORIZED);
+            if !login {
+                let cookie = cookie.ok_or(Status::UNAUTHORIZED)?;
+                let device = state
+                    .auth
+                    .cookies
+                    .get_mut(cookie)
+                    .ok_or(Status::UNAUTHORIZED)?;
+                let connection_id = random_id();
+                device
+                    .connections
+                    .insert(connection_id.clone(), self.generation.clone());
+                self.device.get_or_init(|| RequestDevice {
+                    cookie: cookie.to_owned(),
+                    connection_id,
+                    folders: device.folders.clone(),
+                });
             }
         }
         if method == Method::POST {
@@ -256,9 +329,14 @@ impl Connection {
                 if self.generation.is_cancelled() || !state.available() {
                     return Err(Status::GONE);
                 }
-                let id = state
-                    .auth
-                    .login(self.ip, qr, value, &self.endpoint.url, cookie)?;
+                let id = state.auth.login(
+                    self.ip,
+                    qr,
+                    value,
+                    &self.endpoint.url,
+                    cookie,
+                    header(headers, "user-agent").unwrap_or_default(),
+                )?;
                 state.active = Instant::now();
                 id
             };
@@ -272,7 +350,78 @@ impl Connection {
             );
             return Ok(response);
         }
+        let cookie = cookie.ok_or(Status::UNAUTHORIZED)?;
+        if method == Method::POST && matches!(path, "/api/upload/file" | "/api/upload/text") {
+            if let Some(id) = identifier(headers, "x-upload-id")? {
+                let mut state = self.shared.state.lock().unwrap();
+                let device = state
+                    .auth
+                    .cookies
+                    .get_mut(cookie)
+                    .ok_or(Status::UNAUTHORIZED)?;
+                match device.uploads.get(id) {
+                    Some(UploadStatus::Complete) => return Ok(reply(Status::NO_CONTENT, "")),
+                    Some(UploadStatus::Pending) => return Err(Status::CONFLICT),
+                    None if device.uploads.len() >= 4096 => return Err(Status::TOO_MANY_REQUESTS),
+                    None => {
+                        self.upload_id.set(id.to_owned()).unwrap();
+                        device.uploads.insert(id.to_owned(), UploadStatus::Pending);
+                    }
+                }
+            }
+        }
         match (method, path) {
+            (Method::GET, "/api/me") => {
+                let name = self
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .auth
+                    .cookies
+                    .get(cookie)
+                    .ok_or(Status::UNAUTHORIZED)?
+                    .name
+                    .clone();
+                let mut response = reply(
+                    Status::OK,
+                    json!({"name": name,"host":self.shared.host}).to_string(),
+                );
+                response
+                    .headers_mut()
+                    .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                Ok(response)
+            }
+            (Method::POST, "/api/nickname") => {
+                let bytes = collect(body, 1024, None).await?;
+                let json: Value =
+                    serde_json::from_slice(&bytes).map_err(|_| Status::BAD_REQUEST)?;
+                let name = json["name"].as_str().ok_or(Status::BAD_REQUEST)?.trim();
+                if name.is_empty()
+                    || name.chars().count() > 32
+                    || name.chars().any(char::is_control)
+                {
+                    return Err(Status::BAD_REQUEST);
+                }
+                let mut state = self.shared.state.lock().unwrap();
+                let device = state
+                    .auth
+                    .cookies
+                    .get_mut(cookie)
+                    .ok_or(Status::UNAUTHORIZED)?;
+                if device.name == name {
+                    return Ok(reply(Status::NO_CONTENT, ""));
+                }
+                device.name = name.to_owned();
+                let id = device.id.clone();
+                for item in state.items.iter_mut().filter(|item| item.source_id == id) {
+                    Arc::make_mut(item).source_name = name.to_owned();
+                }
+                drop(state);
+                let _ = self.shared.events.send("items_changed");
+                (self.shared.notify)(Event::Changed);
+                Ok(reply(Status::NO_CONTENT, ""))
+            }
             (Method::GET, "/api/items") => {
                 let items = self.shared.state.lock().unwrap().items.clone();
                 let view: Vec<_> = items.iter().map(Arc::as_ref).collect();
@@ -283,7 +432,14 @@ impl Connection {
                     .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
                 Ok(response)
             }
-            (Method::GET, "/api/events") => self.events(cookie.unwrap()),
+            (Method::GET, "/api/archive") => {
+                self.archive(parts.uri.query().unwrap_or_default()).await
+            }
+            (Method::GET, path) if path.starts_with("/api/thumbnail/") => {
+                let id = path.trim_start_matches("/api/thumbnail/");
+                self.thumbnail(id).await
+            }
+            (Method::GET, "/api/events") => self.events(cookie),
             (Method::GET, path) => {
                 let id = path
                     .strip_prefix("/api/download/")
@@ -305,7 +461,7 @@ impl Connection {
         }
     }
 
-    fn commit(&self, item: Item) -> Reply {
+    fn commit(&self, mut item: Item) -> Reply {
         let text = if item.kind == "text" {
             item.byte_size
         } else {
@@ -319,8 +475,19 @@ impl Connection {
             if !state.capacity(text) {
                 return Err(Status::INSUFFICIENT_STORAGE);
             }
+            let cookie = &self.device.get().ok_or(Status::UNAUTHORIZED)?.cookie;
+            let device = state
+                .auth
+                .cookies
+                .get_mut(cookie)
+                .ok_or(Status::UNAUTHORIZED)?;
+            item.source_name = device.name.clone();
+            item.source_id = device.id.clone();
+            if let Some(id) = self.upload_id.get() {
+                device.uploads.insert(id.clone(), UploadStatus::Complete);
+            }
             let id = item.id.clone();
-            state.insert(item);
+            state.insert(item, &self.shared.temp);
             id
         };
         self.shared.added(Some(id));
@@ -333,12 +500,7 @@ impl Connection {
         if total > limit {
             return Err(Status::PAYLOAD_TOO_LARGE);
         }
-        let raw = header(headers, "x-file-name").ok_or(Status::BAD_REQUEST)?;
-        let name = fs_util::clean_name(
-            &percent_decode_str(raw)
-                .decode_utf8()
-                .map_err(|_| Status::BAD_REQUEST)?,
-        );
+        let (name, folder) = upload_path(headers)?;
         let image = match header(headers, "x-file-kind") {
             Some("image") => true,
             Some("file") => false,
@@ -346,24 +508,46 @@ impl Connection {
             _ => return Err(Status::BAD_REQUEST),
         };
         self.begin(name.clone(), total, "inbound").await?;
-        let temporary = image && !self.shared.config.save_received_image_to_disk;
+        let temporary =
+            folder.is_none() && image && !self.shared.config.save_received_image_to_disk;
+        let folders = self
+            .device
+            .get()
+            .ok_or(Status::UNAUTHORIZED)?
+            .folders
+            .clone();
         let dir = if temporary {
             self.shared.temp.clone()
         } else {
             self.shared.save.clone()
         };
-        let (file, part) = self
+        let (file, part, base, destination) = self
             .shared
             .tasks
             .spawn_blocking(move || {
                 if !temporary {
                     std::fs::create_dir_all(&dir)?;
                 }
-                fs_util::create_part(&dir)
+                fs_util::check_destination(&dir, &dir)?;
+                let base = dir.canonicalize()?;
+                if total > 0 && fs2::available_space(&base).is_ok_and(|free| free < total) {
+                    return Err(io::Error::from_raw_os_error(DISK_FULL));
+                }
+                let destination = match folder {
+                    Some((batch, components)) => {
+                        folders
+                            .lock()
+                            .unwrap()
+                            .directory(&base, &batch, &components)?
+                    }
+                    None => base.clone(),
+                };
+                let (file, part) = fs_util::create_part(&base)?;
+                Ok((file, part, base, destination))
             })
             .await
             .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
-            .map_err(|_| Status::INSUFFICIENT_STORAGE)?;
+            .map_err(storage_status)?;
         // Coalesce small HTTP frames before dispatching writes to the blocking pool.
         let mut file = tokio::io::BufWriter::with_capacity(CHUNK, file);
         let mut size = 0;
@@ -376,18 +560,14 @@ impl Connection {
                 return Err(Status::PAYLOAD_TOO_LARGE);
             }
             for chunk in bytes.chunks(CHUNK) {
-                file.write_all(chunk)
-                    .await
-                    .map_err(|_| Status::INSUFFICIENT_STORAGE)?;
+                file.write_all(chunk).await.map_err(storage_status)?;
                 self.advance(chunk.len());
             }
         }
         if headers.contains_key(CONTENT_LENGTH) && size != total {
             return Err(Status::BAD_REQUEST);
         }
-        file.flush()
-            .await
-            .map_err(|_| Status::INSUFFICIENT_STORAGE)?;
+        file.flush().await.map_err(storage_status)?;
         let file = file.into_inner().into_std().await;
         let client = self.clone();
         // Blocking tasks can outlive the socket. Track them through cleanup and
@@ -395,10 +575,10 @@ impl Connection {
         self.shared
             .tasks
             .spawn_blocking(move || {
+                // Windows finalizes last-write timestamps on handle close.
+                #[cfg(windows)]
                 drop(file);
-                let metadata = part
-                    .symlink_metadata()
-                    .map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
+                let metadata = part.symlink_metadata().map_err(storage_status)?;
                 if !metadata.is_file() || metadata.len() != size {
                     return Err(Status::CONFLICT);
                 }
@@ -408,8 +588,10 @@ impl Connection {
                 if client.generation.is_cancelled() {
                     return Err(Status::GONE);
                 }
-                let path =
-                    fs_util::publish(part, &name).map_err(|_| Status::INSUFFICIENT_STORAGE)?;
+                fs_util::check_destination(&base, &destination).map_err(storage_status)?;
+                let path = fs_util::publish(part, &destination, &name).map_err(storage_status)?;
+                #[cfg(not(windows))]
+                drop(file);
                 let result =
                     client.commit(Item::file(path.clone(), image, size, modified, "inbound"));
                 if result.is_err()
@@ -461,17 +643,20 @@ impl Connection {
                     &value.as_bytes()[start as usize..end as usize],
                 ))
             }
-            Source::File(path, modified) => {
-                let mut file = tokio::fs::File::open(path)
+            Source::File(path, _) => {
+                let source = item.clone();
+                let file = self
+                    .shared
+                    .tasks
+                    .spawn_blocking(move || archive::open_source(&source))
                     .await
-                    .map_err(|_| Status::NOT_FOUND)?;
-                let metadata = file.metadata().await.map_err(|_| Status::NOT_FOUND)?;
-                if !metadata.is_file()
-                    || metadata.len() != size
-                    || metadata.modified().ok() != Some(*modified)
-                {
-                    return Err(Status::CONFLICT);
-                }
+                    .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
+                    .map_err(|e| match e.kind() {
+                        io::ErrorKind::PermissionDenied => Status::FORBIDDEN,
+                        io::ErrorKind::NotFound => Status::NOT_FOUND,
+                        _ => Status::CONFLICT,
+                    })?;
+                let mut file = tokio::fs::File::from_std(file);
                 if start != 0 {
                     file.seek(io::SeekFrom::Start(start))
                         .await
@@ -482,8 +667,8 @@ impl Connection {
                 }
                 let client = self.clone();
                 let stream = stream::try_unfold(
-                    (file, count, client),
-                    |(mut file, left, client)| async move {
+                    (file, count, client, item.clone()),
+                    |(mut file, left, client, item)| async move {
                         if left == 0 {
                             return Ok(None);
                         }
@@ -493,7 +678,7 @@ impl Connection {
                         let left = left - buffer.len() as u64;
                         Ok(Some((
                             Frame::data(Bytes::from(buffer)),
-                            (file, left, client),
+                            (file, left, client, item),
                         )))
                     },
                 );
@@ -599,6 +784,80 @@ impl Drop for Subscription {
             (shared.notify)(Event::Changed);
         }
     }
+}
+
+#[cfg(windows)]
+pub(super) const DISK_FULL: i32 = 112;
+#[cfg(not(windows))]
+pub(super) const DISK_FULL: i32 = 28;
+
+pub(super) fn storage_status(error: io::Error) -> Status {
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(39 | 112 | 1816)) {
+        return Status::INSUFFICIENT_STORAGE;
+    }
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(28 | 69 | 122)) {
+        return Status::INSUFFICIENT_STORAGE;
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(30) {
+        return Status::FORBIDDEN;
+    }
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => Status::FORBIDDEN,
+        io::ErrorKind::InvalidInput => Status::BAD_REQUEST,
+        io::ErrorKind::AlreadyExists => Status::CONFLICT,
+        _ => Status::INTERNAL_SERVER_ERROR,
+    }
+}
+
+type FolderPath = (String, Vec<String>);
+fn upload_path(headers: &HeaderMap) -> Result<(String, Option<FolderPath>), Status> {
+    let batch = identifier(headers, "x-folder-id")?;
+    if headers.contains_key("x-file-path") != batch.is_some() {
+        return Err(Status::BAD_REQUEST);
+    }
+    let Some(batch) = batch else {
+        let raw = header(headers, "x-file-name").ok_or(Status::BAD_REQUEST)?;
+        let name = percent_decode_str(raw)
+            .decode_utf8()
+            .map_err(|_| Status::BAD_REQUEST)?;
+        return Ok((fs_util::clean_name(&name), None));
+    };
+    let raw = header(headers, "x-file-path").ok_or(Status::BAD_REQUEST)?;
+    let path = percent_decode_str(raw)
+        .decode_utf8()
+        .map_err(|_| Status::BAD_REQUEST)?;
+    if path.len() > 2048 || path.contains(['\\', ':']) || path.chars().any(char::is_control) {
+        return Err(Status::BAD_REQUEST);
+    }
+    let mut components: Vec<_> = path.split('/').map(str::to_owned).collect();
+    if !(2..=33).contains(&components.len())
+        || components
+            .iter()
+            .any(|part| part.trim_matches([' ', '.']).is_empty())
+    {
+        return Err(Status::BAD_REQUEST);
+    }
+    let name = fs_util::clean_name(&components.pop().unwrap());
+    Ok((name, Some((batch.to_owned(), components))))
+}
+
+fn identifier<'a>(headers: &'a HeaderMap, key: &str) -> Result<Option<&'a str>, Status> {
+    if !headers.contains_key(key) {
+        return Ok(None);
+    }
+    let id = header(headers, key).ok_or(Status::BAD_REQUEST)?;
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || headers.get_all(key).iter().count() != 1
+    {
+        return Err(Status::BAD_REQUEST);
+    }
+    Ok(Some(id))
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

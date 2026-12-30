@@ -1,10 +1,11 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 
-void inkcap_pick_share_files(void *context, void (*add)(void *, const char *)) {
+void inkcap_pick_share_files(bool folders, void *context, void (*add)(void *, const char *)) {
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
-        panel.canChooseDirectories = NO;
+        panel.canChooseDirectories = folders;
+        panel.canChooseFiles = !folders;
         panel.allowsMultipleSelection = YES;
         panel.prompt = @"添加到互传";
         if ([panel runModal] == NSModalResponseOK) {

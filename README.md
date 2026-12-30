@@ -6,13 +6,13 @@
 
 **macOS 与 Windows 上的轻量截图、标注和录屏工具**
 
-置顶参考图，离线提取文字，录完直接快剪。也可以接入自己的 AI，围绕截图继续提问。
+置顶参考图，离线提取文字，录完直接快剪。接入自己的 AI，围绕截图继续提问。Full 版还能扫码与手机互传原图、文字和文件。
 
 [![最新版本](https://img.shields.io/github/v/release/huhua1990/Inkcap?style=flat&color=3478F6)](https://github.com/huhua1990/Inkcap/releases)
 [![macOS 与 Windows 持续集成](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml?query=branch%3Amain)
 [![MITNC 仅限非商业用途](https://img.shields.io/badge/license-MITNC%20%C2%B7%20non--commercial-6854C5)](LICENSE)
 
-[**下载 Inkcap**](#下载与安装)　·　[功能预览](#功能预览)　·　[快捷键](#默认快捷键)　·　[数据与隐私](#数据与隐私)　·　[本地开发](#本地开发)
+[**下载 Inkcap**](#下载与安装)　·　[功能预览](#功能预览)　·　[局域网互传](#局域网互传)　·　[快捷键](#默认快捷键)　·　[数据与隐私](#数据与隐私)　·　[本地开发](#本地开发)
 
 ![Inkcap 深色标注编辑器。用编号、红框和箭头标出访问量与流量峰值，用马赛克遮住邮箱](docs/assets/annotate.png)
 
@@ -26,27 +26,28 @@
 | 复制图片里的文字 | 系统 OCR 在本机识别。需要翻译、提取表格或解释报错时，可以把截图交给自己的 AI 模型。 |
 | 演示一段操作 | 框选录制范围，分别控制系统声音和麦克风，剪去首尾，导出 MP4 或 GIF。 |
 | 找回刚复制的内容 | Full 版可搜索图片、文字和链接，还能用片段填写模板，用快链打开搜索结果。 |
+| 把手机照片放进文档 | 用手机扫码发送原图，在电脑上直接标注、提取文字或复制到文档。需要 Full 版。 |
 
 Inkcap 使用 Rust 编写，复用系统的文字识别、音视频编码和 WebView 能力。**截图、标注、贴图、OCR 和录屏都能离线使用**。AI 服务按需接入。
 
 ## 下载与安装
 
-**Base** 包含上面的全部截图、标注、识别、AI 和录屏功能。想保存剪贴板历史、使用片段和快链，请选 **Full**。Full 首次启动时默认开启剪贴板监听。当前源码构建的 Full 另含局域网互传，下方 v1.4.0 下载包早于这项功能。
+**Base** 支持截图、标注、贴图、OCR、AI 和录屏。**Full** 额外提供局域网互传、剪贴板历史、片段和快链。Full 首次启动时默认开启剪贴板监听。
 
-### 正式版 v1.4.0
+### 正式版 v1.5.0
 
-**本版更新**　框选时按住空格移动选区，拖动复制标注，双击修改文字。Full 版支持多个关键词搜索剪贴板。截图历史和编辑器也减少了大图占用的内存。
+**Full 新增局域网互传**。手机扫码或在浏览器输入 4 位 PIN 即可加入共享会话。支持拖入文件夹、批量下载 ZIP 和失败重试。电脑自动保存收到的原图，需要时再手动复制。
 
 Apple 芯片 Mac 推荐 ARM64，Intel Mac 请选择通用版。Windows 可以直接安装，也可以下载 ZIP 解压使用。
 
 | 系统 | Base 基础版 | Full 全量版 |
 | --- | --- | --- |
-| macOS · Apple 芯片 | [ARM64 DMG · 约 3.93 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-arm64.dmg) | [ARM64 DMG · 约 4.15 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-full-arm64.dmg) |
-| macOS · Intel 与 Apple 芯片 | [通用 DMG · 约 7.00 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-universal.dmg) | [通用 DMG · 约 7.72 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-full-universal.dmg) |
-| Windows 10 / 11 x64 · 安装版 | [EXE · 约 2.10 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-windows-x64-setup.exe) | [EXE · 约 2.43 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-full-windows-x64-setup.exe) |
-| Windows 10 / 11 x64 · 便携版 | [ZIP · 约 2.68 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-windows-x64.zip) | [ZIP · 约 3.21 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-full-windows-x64.zip) |
+| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/Inkcap-1.5.0-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/Inkcap-1.5.0-full-arm64.dmg) |
+| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/Inkcap-1.5.0-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/Inkcap-1.5.0-full-universal.dmg) |
+| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/Inkcap-1.5.0-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/Inkcap-1.5.0-full-windows-x64-setup.exe) |
+| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/Inkcap-1.5.0-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/Inkcap-1.5.0-full-windows-x64.zip) |
 
-[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.4.0) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
+[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.5.0) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.5.0/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
 
 <details>
 <summary><strong>macOS 安装与权限</strong></summary>
@@ -126,12 +127,17 @@ Full 版按 `⇧⌘V` 或 `Ctrl+Shift+V` 打开剪贴板。即使刚刚又复制
 - **常用片段**　将 `{date} {time} 收到反馈：{clipboard}，处理人：{cursor}` 存为模板。展开时自动填入日期、时间和剪贴板内容，光标停在「处理人」后面。
 - **快链**　将常用网站的搜索地址保存为 `https://example.com/search?q={clipboard}`。打开时自动填入经过 URL 编码的剪贴板文本。需要直接插入原文时可用 `{raw}`。
 
-### 在手机和电脑之间互传（当前源码 Full）
+### 局域网互传
+
+在电脑上安装 **Full** 版。手机直接使用浏览器，免装客户端。
 
 1. 将设备连到同一个**可信局域网**，从桌面托盘打开「局域网互传」。多网卡时选手机或另一台电脑能访问的 IP。首次使用时，按系统提示允许本地网络访问，Windows 选择专用网络。
 2. 手机扫码加入，每次扫码成功后面板会显示新码。另一台电脑也可以用浏览器打开面板显示的地址，输入 4 位 PIN。多台设备可同时加入，**每台已连接设备都能查看和下载本次会话的全部条目**。HTTP 明文传输，请妥善保管二维码和 PIN。
-3. 在网页发送文字、照片或文件，也可以从电脑分享截图和录屏。默认单文件上限 2 GiB。下载支持 Range 续传，上传中断后请重新发送整个文件。
-4. 刷新口令可断开已连接设备。用完后停止会话，默认空闲 10 分钟也会自动结束，仅保持网页打开不会续期。
+3. 在手机浏览器选择拍照、相册、文件或文件夹。电脑浏览器可以粘贴截图、拖入文件，用 `⌘Enter` 或 `Ctrl+Enter` 发送文字。单文件默认上限 2 GiB。上传失败可在当前网页重试，单文件下载支持 Range 续传。
+4. 将文件夹拖入桌面互传面板，Inkcap 会在临时目录打包为 ZIP。浏览器上传文件夹时按相对路径逐个保存文件。网页点「多选」可下载所选文件的 ZIP，也可以只选图片。
+5. 桌面端双击预览文字或图片。右键图片可编辑、转 PNG、贴图、OCR 或问 AI。托盘支持直接发送剪贴板，专用快捷键可在设置中录制，默认关闭。
+6. 浏览器点昵称可修改显示名。桌面点设备数可单独撤销授权，刷新口令可断开全部设备。移除会话记录会同步更新各端，已保存的文件仍在接收目录。
+7. 选择隐藏可保留会话，通过托盘重新打开。关闭窗口时如有传输，可选择后台传完或立即断开。默认空闲 10 分钟自动结束，仅保持网页打开不会续期。
 
 ## 默认快捷键
 
@@ -143,7 +149,7 @@ Full 版按 `⇧⌘V` 或 `Ctrl+Shift+V` 打开剪贴板。即使刚刚又复制
 | 识别屏幕文字 | `⌃⌥⌘O` | `Ctrl+Alt+O` |
 | 开始或停止录屏 | `⌥⌘R` | `Ctrl+Shift+R` |
 | 打开剪贴板历史（Full） | `⇧⌘V` | `Ctrl+Shift+V` |
-| 局域网互传（当前源码 Full） | `⇧⌘L` | `Ctrl+Shift+L` |
+| 局域网互传（Full） | `⇧⌘L` | `Ctrl+Shift+L` |
 
 在「设置 → 快捷键」中可以改键，也可以为重复上次选区、截取当前窗口和延迟截图分配快捷键。Mac 键盘上的 `⌘`、`⌥`、`⌃` 和 `⇧` 分别代表 Command、Option、Control 和 Shift。
 
@@ -156,7 +162,7 @@ Full 版按 `⇧⌘V` 或 `Ctrl+Shift+V` 打开剪贴板。即使刚刚又复制
 | 截图文件 | 默认保存到 `~/Pictures/Inkcap`。文件名模板默认为 `SCR-%Y%m%d-%H%M%S`，可在光标处插入宽度 `%w`、高度 `%h` 和序号 `%seq`。 |
 | 截图历史 | 保存在内存中，退出应用后清空。默认保留 10 条，最多可设 20 条。较早的大图在后台压缩，超过 128 MiB 预算时优先淘汰旧图，保留最新一张。 |
 | 剪贴板历史（Full） | 本机以明文 JSON 和图片文件保存。未钉选记录默认保留 200 条，其中图片最多 30 张，单张上限 10 MB。可从菜单暂停监听，清空历史时可保留钉选项。 |
-| 局域网互传（当前源码 Full） | 收到的文件和原图默认保存在 `~/Downloads/Inkcap-Share`，会话结束后保留。默认自动复制文字，图片自动复制默认关闭，可在互传设置中分别调整。 |
+| 局域网互传（Full） | 收到的文件和原图默认保存在 `~/Downloads/Inkcap-Share`，会话结束后保留。默认自动复制文字，图片自动复制默认关闭，可在互传设置中分别调整。 |
 | AI 请求 | 发起请求时，所选图片或文字及提示词会发送到配置的服务。API 密钥保存在 macOS 钥匙串或 Windows 凭据管理器。 |
 
 <details>

@@ -2,9 +2,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hyper::StatusCode;
 use qrcode::{render::svg, QrCode};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     net::IpAddr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -19,11 +19,77 @@ struct Attempts {
     last: Instant,
 }
 
+pub(crate) struct Device {
+    pub id: String,
+    pub name: String,
+    pub connections: HashMap<String, tokio_util::sync::CancellationToken>,
+    pub uploads: HashMap<String, UploadStatus>,
+    pub folders: Arc<Mutex<crate::fs_util::Folders>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum UploadStatus {
+    Pending,
+    Complete,
+}
+
+fn default_name(agent: &str) -> String {
+    let platform = if agent.contains("Macintosh") && agent.contains("Mobile/") {
+        "iPad"
+    } else {
+        [
+            ("iPhone", "iPhone"),
+            ("iPad", "iPad"),
+            ("iPod", "iPod"),
+            ("Android", "Android"),
+            ("Windows", "Windows"),
+            ("CrOS", "ChromeOS"),
+            ("Macintosh", "Mac"),
+            ("Mac OS X", "Mac"),
+            ("Linux", "Linux"),
+        ]
+        .into_iter()
+        .find_map(|(token, name)| agent.contains(token).then_some(name))
+        .unwrap_or("未知设备")
+    };
+    // Chromium variants advertise both Chrome and Safari. iOS uses its own tokens.
+    let browser = [
+        ("EdgiOS/", "Edge"),
+        ("EdgA/", "Edge"),
+        ("Edg/", "Edge"),
+        ("Edge/", "Edge"),
+        ("FxiOS/", "Firefox"),
+        ("Firefox/", "Firefox"),
+        ("OPR/", "Opera"),
+        ("SamsungBrowser/", "Samsung Internet"),
+        ("CriOS/", "Chrome"),
+        ("Chrome/", "Chrome"),
+        ("Chromium/", "Chromium"),
+        ("Safari/", "Safari"),
+    ]
+    .into_iter()
+    .find_map(|(token, name)| agent.contains(token).then_some(name))
+    .unwrap_or("浏览器");
+    format!("{platform} · {browser}")
+}
+
+impl Device {
+    fn new(name: String) -> Self {
+        Self {
+            id: random_id(),
+            name,
+            connections: HashMap::new(),
+            uploads: HashMap::new(),
+            folders: Default::default(),
+        }
+    }
+}
+
 pub(crate) struct Auth {
     pub pin: String,
     pub token: String,
     pub svg: Arc<str>,
-    pub cookies: HashSet<String>,
+    pub cookies: HashMap<String, Device>,
     attempts: HashMap<IpAddr, Attempts>,
 }
 
@@ -44,7 +110,7 @@ impl Auth {
             pin,
             token: String::new(),
             svg: Arc::from(""),
-            cookies: HashSet::new(),
+            cookies: HashMap::new(),
             attempts: HashMap::new(),
         };
         auth.refresh_qr(url);
@@ -96,6 +162,7 @@ impl Auth {
         value: &str,
         url: &str,
         existing: Option<&str>,
+        agent: &str,
     ) -> Result<String, StatusCode> {
         if qr {
             if value != self.token {
@@ -104,14 +171,21 @@ impl Auth {
         } else {
             self.check_pin(ip, value, Instant::now())?;
         }
-        let cookie = if let Some(old) = existing.filter(|v| self.cookies.contains(*v)) {
+        let cookie = if let Some(old) = existing.filter(|v| self.cookies.contains_key(*v)) {
             old.to_owned()
         } else {
             if self.cookies.len() >= 64 {
                 return Err(StatusCode::TOO_MANY_REQUESTS);
             }
             let id = random_id();
-            self.cookies.insert(id.clone());
+            let base = default_name(agent);
+            let mut name = base.clone();
+            let mut number = 2;
+            while self.cookies.values().any(|device| device.name == name) {
+                name = format!("{base} {number}");
+                number += 1;
+            }
+            self.cookies.insert(id.clone(), Device::new(name));
             id
         };
         if qr {
@@ -124,6 +198,37 @@ impl Auth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_precedence_on_desktop_and_mobile() {
+        for (agent, expected) in [
+            (
+                "iPhone AppleWebKit/605 Mobile/15 Safari/604",
+                "iPhone · Safari",
+            ),
+            ("iPad CriOS/130 Mobile/15 Safari/604", "iPad · Chrome"),
+            ("iPhone EdgiOS/120 Mobile/15 Safari/604", "iPhone · Edge"),
+            (
+                "Android Linux Chrome/120 Mobile Safari/537 EdgA/120",
+                "Android · Edge",
+            ),
+            (
+                "Windows NT 10.0 Chrome/130 Safari/537 Edg/130",
+                "Windows · Edge",
+            ),
+            (
+                "Macintosh Intel Mac OS X Chrome/120 Safari/537",
+                "Mac · Chrome",
+            ),
+            (
+                "Macintosh Intel Mac OS X Mobile/15 Safari/605",
+                "iPad · Safari",
+            ),
+            ("X11 Linux Firefox/128", "Linux · Firefox"),
+        ] {
+            assert_eq!(default_name(agent), expected);
+        }
+    }
+
     #[test]
     fn pin_lock_is_per_ip_and_expires() {
         let mut auth = Auth::new("http://127.0.0.1:7890", "");

@@ -6,123 +6,217 @@
 <title>局域网互传</title>
 <style>
 :root {
-  color-scheme: light dark;
-  --bg:#f4f5f8; --panel:#fff; --border:rgba(0,0,0,.1); --text:#1d1d1f;
-  --muted:#606572; --accent:#0965cf; --danger:#bf322b; --ok:#1e7a34;
+  color-scheme:light dark;
+  --bg:#f4f6fa; --panel:#fff; --border:#15294a1c; --text:#192339; --muted:#606b80;
+  --accent:#1263c9; --danger:#bb352d; --ok:#15825b; --soft:#e6efff; --hover:#3569af10;
 }
 @media (prefers-color-scheme:dark) {
   :root {
-    --bg:#1e1f23; --panel:#28292f; --border:rgba(255,255,255,.12); --text:#f5f5f7;
-    --muted:#afb2bd; --accent:#82bcff; --danger:#ff908a; --ok:#30d158;
+    --bg:#1d2027; --panel:#262a32; --border:#ffffff1f; --text:#f3f5fc; --muted:#afb9ca;
+    --accent:#84bdff; --danger:#ff9289; --ok:#5bd9a9; --soft:#253f61; --hover:#a2c8ff14;
   }
 }
 * { box-sizing:border-box }
+[hidden] { display:none!important }
 body {
   margin:0; background:var(--panel); color:var(--text); font:13px -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;
-  display:grid; grid-template-columns:248px minmax(0,1fr); height:100vh; min-height:392px;
-  -webkit-user-select:none; user-select:none; font-variant-numeric:tabular-nums;
+  display:grid; grid-template-columns:clamp(226px,31vw,270px) minmax(0,1fr); height:100vh;
+  -webkit-user-select:none; user-select:none; font-variant-numeric:tabular-nums; overflow:hidden;
 }
-button,select { font:inherit; cursor:pointer; border:0; border-radius:6px; color:var(--accent); background:none; padding:4px 6px }
-button:hover,button:focus-visible { background:rgba(80,145,240,.13) }
-:focus-visible { outline:2px solid var(--accent) }
-.danger { color:var(--danger) }
-aside,main { min-height:0; display:flex; flex-direction:column }
-aside { background:var(--bg); padding:10px 14px; border-right:1px solid var(--border); justify-content:space-between; gap:4px }
-.line,header,footer,article { display:flex; align-items:center; gap:6px }
+button,select {
+  font:inherit; cursor:pointer; border:0; border-radius:6px; color:var(--accent);
+  background:none; padding:5px 7px; white-space:nowrap;
+}
+button:hover,button:focus-visible,button[aria-pressed=true] { background:var(--soft); color:var(--accent) }
+button:disabled { opacity:.48; cursor:default }
+:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+button.primary { background:#1165d4; color:white; padding:6px 12px }
+button.primary:hover { background:#0856bc }
+.danger,.danger:hover { color:var(--danger) }
+aside,main { min-height:0; min-width:0; display:flex; flex-direction:column }
+aside { background:var(--bg); padding:14px 16px; border-right:1px solid var(--border); gap:10px; overflow:auto }
+.line,header,footer,article,.toolbar { display:flex; align-items:center; gap:6px }
 header,footer { justify-content:space-between }
-header { height:30px; flex:none }
+header { min-height:28px; flex:none }
 strong { font-size:14px }
-small,footer,aside button { font-size:12px; color:var(--muted) }
-#qr { background:white; border-radius:10px; align-self:center; height:clamp(102px,31vh,150px); aspect-ratio:1; padding:4px }
+small,footer,aside button,.toolbar button,.actions button { font-size:12px }
+small,footer,.muted,aside header button { color:var(--muted) }
+#zoom { margin:auto; padding:5px; background:white; border-radius:10px; cursor:zoom-in; box-shadow:0 1px 6px #18234512 }
+#qr { display:block; height:clamp(124px,32vh,190px); aspect-ratio:1 }
 .address { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:2px }
 select,.ellipsis { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1 }
-select { color:var(--text); font-size:12px }
-.address button,#paste { color:var(--accent) }
-#host { width:100%; display:block; text-align:center }
-#host[hidden] { display:none }
-#pin { font:600 24px ui-monospace,monospace; letter-spacing:4px; -webkit-user-select:text; user-select:text }
-#drop { border:1px dashed var(--accent); border-radius:10px; padding:5px; text-align:center }
-#drop button { display:block; width:100% }
-#choose { font-size:13px; font-weight:500; color:var(--text) }
-footer { gap:2px; font-size:11px }
-#clients { color:var(--ok) }
-main header { margin:10px 16px 4px }
-#count { margin-left:6px; color:var(--muted); font-weight:400 }
-#flow { overflow:auto; flex:1; padding:0 14px }
-#empty { height:100%; display:grid; place-content:center; justify-items:center; gap:12px; color:var(--muted) }
-#empty[hidden] { display:none }
-svg { width:42px; stroke:var(--accent); fill:none; stroke-width:1.6; stroke-linejoin:round; stroke-linecap:round }
-article,.transfer { border-bottom:1px solid var(--border); padding:11px 2px }
-article { gap:10px; align-items:flex-start }
-.icon { display:grid; place-items:center; width:40px; height:40px; border-radius:9px; background:var(--bg); color:var(--accent); font-size:16px }
-.icon img { width:100%; height:100%; object-fit:cover; border-radius:inherit }
+select { color:var(--text); font-size:12px; background:var(--panel); padding-inline:2px }
+.address { gap:0 }
+#copyUrl { padding-inline:4px }
+#host { width:100%; display:block; text-align:center; margin-top:2px }
+#pin,#largePin { font:600 24px ui-monospace,monospace; letter-spacing:4px; -webkit-user-select:text; user-select:text }
+#pair { justify-content:space-between }
+#credentials { justify-content:center; gap:0 }
+#clients { color:var(--ok); border:1px solid var(--border); background:var(--panel); padding:8px }
+#clients::before { content:""; display:inline-block; border-radius:50%; width:7px; height:7px; background:currentColor; margin-right:7px }
+#clients.idle { color:var(--muted) }
+footer { border-top:1px solid var(--border); padding-top:8px }
+main header { padding:12px 16px 8px }
+#count { margin-left:7px; color:var(--muted); font-weight:400 }
+.toolbar { flex:none; padding:0 14px 10px; border-bottom:1px solid var(--border); gap:3px }
+.spacer { flex:1 }
+#flow { position:relative; overflow:auto; flex:1; min-height:0; overflow-anchor:none }
+#items { position:relative; margin:0 10px }
+#empty { height:100%; display:grid; place-content:center; justify-items:center; gap:10px; color:var(--muted) }
+svg { width:40px; stroke:var(--accent); fill:none; stroke-width:1.6; stroke-linejoin:round; stroke-linecap:round }
+article {
+  position:absolute; width:100%; padding:8px; gap:10px; border-radius:8px; cursor:default;
+  border-bottom:1px solid var(--border);
+}
+article:hover,article:focus-within { background:var(--hover) }
+article.selected { background:var(--soft) }
+input[type=checkbox] { accent-color:var(--accent); margin:0; cursor:pointer }
+.icon { display:grid; place-items:center; flex:none; width:42px; height:42px; border-radius:9px; background:var(--bg); color:var(--accent); font-size:14px; overflow:hidden }
+.icon img { width:100%; height:100%; object-fit:cover }
 .details { flex:1; min-width:0 }
-.name { font-weight:500; line-height:20px }
-small { display:block; margin-top:4px }
+.name { font-weight:500; line-height:21px }
+.details small { display:block; margin-top:3px }
 .inbound { color:var(--ok) }
 .outbound { color:var(--accent) }
-.actions { display:none; margin:5px 0 0 -5px; flex-wrap:wrap }
-.actions button { font-size:12px }
-article:hover .actions,article:focus-within .actions { display:flex }
-progress { width:100%; height:6px; accent-color:var(--accent) }
-dialog,#toast { border:1px solid var(--border); border-radius:14px; color:var(--text); background:var(--panel); box-shadow:0 8px 32px #0002; max-width:340px; padding:18px }
-dialog::backdrop { background:#0004 }
-p { line-height:1.6; color:var(--muted) }
+.actions { display:flex; align-items:center; gap:2px; margin-top:2px }
+.actions button { background:var(--panel); padding:3px 5px }
+.actions button:hover { color:var(--text) }
+article:not(:hover):not(:focus-within):not(.selected) .actions { display:none }
+article:is(:hover,:focus-within,.selected) small { display:none }
+#items .more { color:var(--muted) }
+.more { letter-spacing:1px; font-weight:600 }
+#selection { padding:8px 12px; border-top:1px solid var(--border); background:var(--bg); font-size:12px }
+#transfers { max-height:30vh; overflow:auto; background:var(--bg) }
+.transfer { border-bottom:1px solid var(--border); padding:8px 16px }
+progress { width:100%; height:6px; margin:5px 0; accent-color:var(--accent); display:block }
+dialog,#toast,#menu { border:1px solid var(--border); border-radius:14px; color:var(--text); background:var(--panel); box-shadow:0 8px 32px #0002; max-width:350px; padding:18px }
+dialog::backdrop { background:#09172e55 }
+dialog p { line-height:1.6; color:var(--muted); overflow-wrap:anywhere }
 dialog .line { justify-content:flex-end }
-#toast { position:fixed; right:12px; bottom:12px; padding:12px; overflow-wrap:anywhere }
-@media (max-height:430px) {
-  #qr { height:100px }
-  aside { padding-block:4px }
-  #drop { padding:0 }
+#toast { position:fixed; right:14px; bottom:14px; padding:12px; overflow-wrap:anywhere; z-index:10; pointer-events:none }
+#menu { position:fixed; z-index:3; padding:5px; min-width:156px; border-radius:10px; max-height:95vh; overflow:auto }
+#menu button { display:block; width:100%; text-align:left; padding:6px 11px; color:var(--text) }
+#menu .danger { color:var(--danger); border-top:1px solid var(--border) }
+#overlay { position:fixed; inset:0; background:var(--soft); z-index:20; padding:14px; pointer-events:none }
+#overlay div { display:grid; place-content:center; justify-items:center; gap:10px; height:100%; border:2px dashed var(--accent); border-radius:14px }
+#network { padding:7px 12px; background:var(--soft); font-size:12px; flex:none }
+#devices,#addresses { width:320px }
+#choices button { display:block; width:100%; text-align:left; margin-top:6px }
+#peers { max-height:54vh; overflow:auto; margin-top:10px }
+#peers .line { padding:7px 0; border-top:1px solid var(--border) }
+#scan { max-width:95vw; text-align:center }
+#largeQr { display:block; width:min(70vw,65vh); aspect-ratio:1; background:white; padding:8px; margin:8px auto }
+#preview { max-width:94vw; width:780px; max-height:92vh; padding:12px }
+#content { margin-top:10px; max-height:68vh; overflow:auto; background:var(--bg); border-radius:8px }
+#content img { display:block; max-width:100%; max-height:68vh; margin:auto; object-fit:contain }
+#content pre { margin:0; padding:14px; white-space:pre-wrap; overflow-wrap:anywhere; font:14px/1.6 ui-monospace,monospace; -webkit-user-select:text; user-select:text }
+@media (max-height:510px) {
+  aside { gap:5px; padding:9px 12px }
+  #qr { height:124px }
+  footer { padding-top:4px }
+}
+@media (max-width:720px) {
+  aside { padding-inline:10px }
+  .toolbar { padding-inline:8px; gap:0 }
+  main header { padding-inline:10px }
+  .toolbar button { padding-inline:5px }
+  article { gap:6px; padding-inline:5px }
+  #shortcut { display:none }
+  .actions button { padding-inline:3px }
 }
 </style>
 </head>
 <body>
 <aside>
   <header><strong>扫码连接</strong><button id="help">连不上？</button></header>
-  <img id="qr" alt="正在生成二维码">
+  <button id="zoom" title="放大二维码"><img id="qr" alt="放大二维码" draggable="false"></button>
   <div>
     <div class="line address">
       <select id="ip" aria-label="切换局域网地址"></select>
-      <button id="copyUrl">复制</button>
+      <button id="copyUrl" title="复制地址">复制</button>
     </div>
     <button hidden class="ellipsis" id="host"></button>
   </div>
-  <div class="line">
-    <small>PIN</small><span id="pin" class="ellipsis">····</span>
+  <div class="line" id="pair">
+    <small>PIN</small><span id="pin">····</span>
     <button id="rotate" title="刷新二维码和 PIN，断开所有设备">刷新并断开</button>
   </div>
-  <div id="drop">
-    <button id="choose">＋ 拖入或选择文件</button>
-    <button id="paste">粘贴发送 <span id="shortcut"></span></button>
+  <div class="line" id="credentials">
+    <button id="copyPair">复制地址和 PIN</button><button id="saveQr">保存二维码</button>
   </div>
-  <footer><span id="clients">等待连接</span><span id="timer" title="空闲自动关闭倒计时"></span><button class="danger" id="stop">停止会话</button></footer>
+  <button id="clients" class="idle">等待连接</button>
+  <footer><span id="timer" title="空闲自动关闭倒计时"></span><button class="danger" id="stop">停止会话</button></footer>
 </aside>
 <main>
-  <header><strong>收发记录<span id="count"></span></strong><small>所有已连接设备可见</small></header>
-  <div id="flow">
-    <div id="transfers"></div>
+  <header>
+    <strong>收发记录<span id="count"></span></strong>
+    <div class="line">
+      <button class="muted" id="top" aria-pressed="false">置顶</button>
+      <button class="muted" id="hide" title="隐藏面板，保持会话运行">隐藏</button>
+    </div>
+  </header>
+  <div class="toolbar">
+    <button class="primary" id="choose">＋ 选择文件</button>
+    <button id="folder" title="打包为 ZIP 后发送">选择文件夹</button>
+    <button id="paste">粘贴 <span id="shortcut"></span></button>
+    <span class="spacer"></span>
+    <button class="muted" id="selectAll">全选</button>
+    <button class="danger" id="clear">清空</button>
+  </div>
+  <div id="network" class="line" hidden role="alert">
+    <span id="networkText" class="spacer"></span><button id="rebind">选择新地址</button>
+  </div>
+  <div id="transfers"></div>
+  <div id="flow" tabindex="0" aria-label="收发记录">
     <div id="items"></div>
     <div id="empty">
       <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M5 14h29l-7-7M35 26H6l7 7"/></svg>
-      <span>等待发送或接收内容</span>
+      <strong>拖入文件或文件夹</strong>
+      <span>也可粘贴图片、文本或文件</span>
     </div>
   </div>
+  <div class="line" id="selection" hidden>
+    <span id="selectedCount" class="spacer"></span>
+    <button id="names">复制文件名</button><button id="remove" class="danger">移除</button><button id="reset">取消选择</button>
+  </div>
 </main>
+<div id="overlay" hidden><div>
+  <svg viewBox="0 0 40 40"><path d="M20 5v20m-8-8 8 8 8-8M5 24v10h30V24"/></svg>
+  <strong>松开以发送文件或文件夹</strong><small>文件夹将打包为 ZIP</small>
+</div></div>
+<div id="menu" hidden role="menu"></div>
+<dialog id="devices">
+  <header><strong>已授权设备</strong><button data-close>关闭</button></header>
+  <div id="peers"></div>
+</dialog>
+<dialog id="addresses">
+  <header><strong>选择新地址</strong><button data-close>取消</button></header>
+  <div id="choices"></div>
+</dialog>
+<dialog id="scan">
+  <header><strong>扫码连接</strong><button data-close>关闭</button></header>
+  <img id="largeQr" alt="会话二维码" draggable="false"><span id="largePin"></span>
+</dialog>
+<dialog id="preview">
+  <header><strong class="ellipsis" id="previewTitle"></strong><button id="previewEdit">编辑图片</button><button id="previewCopy">复制</button><button data-close>关闭</button></header>
+  <div id="content"></div>
+</dialog>
+<dialog id="confirm">
+  <strong id="question"></strong><p id="explanation"></p>
+  <div class="line"><button data-close>取消</button><button id="accept"></button></div>
+</dialog>
 <dialog id="tips">
   <strong>检查局域网连接</strong>
-  <p>请在可信局域网内使用 HTTP 互传。同一网络下，尝试切换上方 IP 地址，或直接输入 IP 和端口。</p>
+  <p>请在可信局域网内使用 HTTP 互传。同一网络下，尝试切换 IP 地址，或直接输入 IP 和端口。</p>
   <p id="permission"></p>
   <p>公共 Wi-Fi 可能开启设备隔离。可改用手机热点。</p>
-  <form method="dialog" class="line"><button>知道了</button></form>
+  <div class="line"><button data-close>知道了</button></div>
 </dialog>
 <dialog id="closing">
   <strong>仍有文件正在传输</strong>
   <p>后台传完将只等待当前传输完成。立即断开会中止传输。</p>
   <div class="line">
-    <button id="cancel">取消</button>
-    <button class="danger" id="force">立即断开</button>
-    <button id="drain">后台传完</button>
+    <button data-close>取消</button><button class="danger" id="force">立即断开</button><button id="drain">后台传完</button>
   </div>
 </dialog>
 <div hidden role="status" id="toast"></div>
@@ -130,170 +224,475 @@ dialog .line { justify-content:flex-end }
 'use strict';
 const $ = id => document.getElementById(id);
 const isMac = /Mac/.test(navigator.platform);
-const post = (action, id, value) => window.ipc.postMessage(JSON.stringify({action, id, value}));
+const post = (action, fields = {}) => window.ipc.postMessage(JSON.stringify({action, ...fields}));
+const flow = $('flow');
+const menu = $('menu');
+const selected = new Set();
+let items = [], byId = new Map(), anchor, hovered, previewId;
+let active = false, hidden = false, expires, toastTimer;
 $('shortcut').textContent = isMac ? '⌘V' : 'Ctrl+V';
 $('permission').textContent = isMac
   ? '在「系统设置 → 隐私与安全性 → 本地网络」中允许 Inkcap 访问。'
   : '请在 Windows 防火墙中允许 Inkcap 通过专用网络接收入站连接。';
 
-let active = false;
-let toastTimer;
-window.shareError = message => {
-  clearTimeout(toastTimer);
-  $('toast').textContent = message;
-  $('toast').hidden = false;
-  toastTimer = setTimeout(() => $('toast').hidden = true, 4000);
-};
-window.confirmClose = () => {
-  $('tips').close();
-  if (!$('closing').open) $('closing').showModal();
-};
-$('help').onclick = () => $('tips').showModal();
-$('stop').onclick = () => post('close');
-$('cancel').onclick = () => $('closing').close();
-for (const [id, action] of [['force','stop'], ['drain','drain'], ['paste','paste'], ['choose','choose_files'], ['rotate','rotate']]) {
-  $(id).onclick = () => {
-    $('closing').close();
-    post(action);
-  };
-}
-$('ip').onchange = event => post('switch_ip', undefined, event.target.value);
-document.addEventListener('keydown', event => {
-  if (document.querySelector('dialog[open]')) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v') {
-    event.preventDefault();
-    if (!event.repeat) post('paste');
-  } else if (event.key === 'Escape') post('close');
-});
-
-function size(bytes) {
-  const unit = bytes >= 1073741824 ? 3 : bytes >= 1048576 ? 2 : bytes >= 1024 ? 1 : 0;
-  return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + [' B',' KB',' MB',' GB'][unit];
-}
 function element(tag, className, text) {
   const node = document.createElement(tag);
   node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
 }
-function direction(item) {
-  return element('span', item.direction, item.direction === 'inbound' ? '↙ 收到' : '↗ 发出');
+function size(bytes) {
+  const unit = bytes >= 1073741824 ? 3 : bytes >= 1048576 ? 2 : bytes >= 1024 ? 1 : 0;
+  return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + [' B',' KB',' MB',' GB'][unit];
+}
+function toast(message) {
+  clearTimeout(toastTimer);
+  const parent = document.querySelector('dialog[open]') || document.body;
+  parent.append($('toast'));
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  toastTimer = setTimeout(() => $('toast').hidden = true, 2600);
+}
+window.shareError = toast;
+function closeDialogs() {
+  menu.hidden = true;
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+}
+for (const button of document.querySelectorAll('[data-close]')) {
+  button.onclick = () => button.closest('dialog').close();
+}
+function ask(title, explanation, label, proceed) {
+  closeDialogs();
+  $('question').textContent = title;
+  $('explanation').textContent = explanation;
+  $('accept').textContent = label;
+  $('accept').className = label === '切换地址' ? 'primary' : 'danger';
+  $('accept').onclick = () => {
+    $('confirm').close();
+    proceed();
+  };
+  $('confirm').showModal();
+}
+window.confirmClose = () => {
+  closeDialogs();
+  $('closing').showModal();
+};
+window.shareDrag = visible => {
+  if (visible) closeDialogs();
+  $('overlay').hidden = !visible;
+};
+$('help').onclick = () => $('tips').showModal();
+$('zoom').onclick = () => $('scan').showModal();
+$('clients').onclick = () => $('devices').showModal();
+$('top').onclick = () => {
+  const pinned = $('top').getAttribute('aria-pressed') !== 'true';
+  window.ipc.postMessage(pinned ? 'window_pin' : 'window_unpin');
+  $('top').setAttribute('aria-pressed', String(pinned));
+  $('top').textContent = pinned ? '取消置顶' : '置顶';
+};
+for (const [id, action] of Object.entries({
+  stop:'close', force:'stop', drain:'drain', choose:'choose_files', folder:'choose_folder',
+  paste:'paste', hide:'hide', saveQr:'save_qr'
+})) {
+  $(id).onclick = () => {
+    closeDialogs();
+    post(action);
+  };
+}
+$('rotate').onclick = () => ask('刷新二维码和 PIN？', '所有已连接设备都需要重新验证。', '刷新并断开', () => post('rotate'));
+function copyText(value, message) {
+  post('copy_url', {value});
+  toast(message);
 }
 
+function preview(item) {
+  if (item.kind === 'file') {
+    if (item.can_reveal !== false) post('reveal', {id:item.id});
+    return;
+  }
+  previewId = item.id;
+  $('previewTitle').textContent = item.name;
+  $('previewEdit').hidden = item.kind !== 'image';
+  $('content').replaceChildren(element('pre', 'muted', '正在加载…'));
+  $('preview').showModal();
+  post('preview', {id:item.id});
+}
+$('preview').onclose = () => {
+  if ($('preview').open) return;
+  previewId = undefined;
+  $('content').replaceChildren();
+};
+window.sharePreview = (id, value) => {
+  if (previewId !== id || !$('preview').open) return;
+  const item = byId.get(id);
+  if (!item) return;
+  if (!value && item.kind === 'image') {
+    $('content').replaceChildren(element('pre','muted','图片无法预览，可在文件管理器中打开原图。'));
+  } else if (item.kind === 'text') {
+    $('content').replaceChildren(element('pre', '', value));
+  } else {
+    const image = new Image();
+    image.alt = '图片无法预览';
+    if (value.startsWith('data:image/')) image.src = value;
+    $('content').replaceChildren(image);
+  }
+  $('content').scrollTop = 0;
+};
+$('previewEdit').onclick = () => {
+  post('edit', {id:previewId});
+  $('preview').close();
+};
+function copy(item) {
+  post('copy', {id:item.id});
+  toast(item.kind === 'image' ? '正在复制图片…' : item.kind === 'file' ? '已复制路径' : '已复制文本');
+}
+$('previewCopy').onclick = () => copy(byId.get(previewId));
+
+function remove(ids, clear = false) {
+  const label = clear ? '清空' : '移除';
+  ask(label + ' ' + ids.length + ' 条记录？', '所有设备都将无法继续访问这些记录。已保存的原文件会保留。', label, () => {
+    const remaining = ids.filter(id => byId.has(id));
+    if (remaining.length) post('remove', {ids:remaining});
+  });
+}
+function copyNames() {
+  const names = items.filter(item => selected.has(item.id) && item.kind !== 'text').map(item => item.name);
+  if (names.length) copyText(names.join('\n'), '已复制 ' + names.length + ' 个文件名');
+  else toast('请选择图片或文件');
+}
+function selectionChanged() {
+  $('selection').hidden = !selected.size;
+  $('selectedCount').textContent = '已选 ' + selected.size + ' 项';
+  $('selectAll').textContent = items.length && selected.size === items.length ? '取消全选' : '全选';
+  $('names').hidden = !Array.from(selected).some(id => byId.get(id)?.kind !== 'text');
+  for (const [id, row] of rows) {
+    row.classList.toggle('selected', selected.has(id));
+    row.querySelector('input').checked = selected.has(id);
+  }
+}
+function resetSelection() {
+  anchor = undefined;
+  selected.clear();
+  selectionChanged();
+}
+function select(item, event, toggle) {
+  if (event.shiftKey && byId.has(anchor)) {
+    const start = items.indexOf(byId.get(anchor));
+    const end = items.indexOf(item);
+    if (!event.metaKey && !event.ctrlKey) selected.clear();
+    for (let i = Math.min(start,end); i <= Math.max(start,end); i++) selected.add(items[i].id);
+  } else {
+    anchor = item.id;
+    if (!toggle && !event.metaKey && !event.ctrlKey) selected.clear();
+    if (selected.has(item.id)) selected.delete(item.id);
+    else selected.add(item.id);
+  }
+  selectionChanged();
+}
+function selectAll() {
+  for (const item of items) selected.add(item.id);
+  selectionChanged();
+}
+$('selectAll').onclick = () => selected.size === items.length ? resetSelection() : selectAll();
+$('clear').onclick = () => remove(items.map(item => item.id), true);
+$('remove').onclick = () => remove([...selected]);
+$('names').onclick = copyNames;
+$('reset').onclick = resetSelection;
+
+function openMenu(item, x, y) {
+  if (!selected.has(item.id)) select(item, {}, false);
+  menu.replaceChildren();
+  function add(label, handler, style = '') {
+    const button = element('button', style, label);
+    button.setAttribute('role', 'menuitem');
+    button.onclick = () => {
+      menu.hidden = true;
+      handler();
+    };
+    menu.append(button);
+  }
+  const send = action => () => post(action, {id:item.id});
+  if (selected.size > 1) {
+    if (!$('names').hidden) add('复制文件名', copyNames);
+  } else {
+    if (item.kind !== 'file') add('预览', () => preview(item));
+    add(item.kind === 'file' ? '复制路径' : '复制', () => copy(item));
+    if (item.kind !== 'text') add('复制文件名', copyNames);
+    if (item.kind === 'image') {
+      add('编辑图片', send('edit'));
+      if (item.direction === 'inbound' && !/\.png$/i.test(item.name)) {
+        add('转为 PNG', send('convert_png'));
+      }
+      add('贴图', send('pin'));
+      add('OCR 识别', send('ocr'));
+    }
+    if (item.kind !== 'file') add('问 AI', send('ai'));
+    if (item.kind !== 'text' && item.can_reveal !== false) add(isMac ? '在 Finder 中显示' : '打开所在位置', send('reveal'));
+    add('再次发送', send('resend'));
+  }
+  add('移除' + (selected.size > 1 ? ' ' + selected.size + ' 项' : ''), () => remove([...selected]), 'danger');
+  menu.hidden = false;
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px';
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
+  menu.firstChild.focus({preventScroll:true});
+}
+document.addEventListener('pointerdown', event => {
+  if (!menu.contains(event.target)) menu.hidden = true;
+});
+window.addEventListener('blur', () => {
+  menu.hidden = true;
+  hovered = undefined;
+});
+function copySelection(event) {
+  if (window.getSelection().toString()) return;
+  const dialog = document.querySelector('dialog[open]');
+  if (dialog && dialog !== $('preview')) return;
+  const target = selected.size ? selected.values().next().value : hovered;
+  const item = byId.get(dialog ? previewId : target);
+  if (!item) return;
+  event.preventDefault();
+  if (event.repeat) return;
+  menu.hidden = true;
+  if (!dialog && selected.size > 1) copyNames();
+  else copy(item);
+}
+// Cocoa's Edit menu can deliver clipboard commands directly to WKWebView.
+document.addEventListener('copy', copySelection);
+document.addEventListener('paste', event => {
+  if (document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  post('paste');
+});
+document.addEventListener('keydown', event => {
+  const key = event.key.toLowerCase();
+  const mod = event.metaKey || event.ctrlKey;
+  if (mod && key === 'c') return copySelection(event);
+  if (document.querySelector('dialog[open]')) return;
+  if (key === 'escape') {
+    event.preventDefault();
+    if (event.repeat) return;
+    if (!menu.hidden) menu.hidden = true;
+    else post('close');
+    return;
+  }
+  if (mod && ['v','a'].includes(key)) {
+    event.preventDefault();
+    if (event.repeat) return;
+    menu.hidden = true;
+    if (key === 'v') post('paste');
+    if (key === 'a') selectAll();
+  } else if (key === 'delete' && selected.size) {
+    event.preventDefault();
+    remove([...selected]);
+  }
+});
+
+// Only the viewport and two spare rows per side own DOM nodes or image data.
+const ROW = 68;
 const rows = new Map();
-// Only keep decoded thumbnails near the viewport.
-const visible = new Set();
-let loading;
-function loadNext() {
-  if (loading) return;
-  for (const target of visible) {
-    if (!target.isConnected || target.dataset.loaded) continue;
-    loading = target.dataset.id;
-    post('thumbnail', loading);
+let loading, frame, loadTimer;
+function requestThumbnail() {
+  if (loading || hidden || frame || loadTimer) return;
+  for (const [id, row] of rows) {
+    if (byId.get(id)?.kind !== 'image' || row.dataset.loaded) continue;
+    loading = id;
+    post('thumbnail', {id});
     return;
   }
 }
-const observer = new IntersectionObserver(entries => {
-  for (const {target, isIntersecting} of entries) {
-    if (!target.isConnected) continue;
-    if (isIntersecting) {
-      target.dataset.visible = '1';
-      visible.add(target);
-    } else {
-      visible.delete(target);
-      delete target.dataset.loaded;
-      delete target.dataset.visible;
-      target.textContent = '图';
+window.shareThumbnail = (id, url) => {
+  if (loading !== id) return;
+  loading = undefined;
+  const row = rows.get(id);
+  if (row) {
+    row.dataset.loaded = '1';
+    if (url && url.length <= 256 * 1024 && url.startsWith('data:image/jpeg')) {
+      const image = new Image();
+      image.alt = '图';
+      image.draggable = false;
+      image.src = url;
+      row.querySelector('.icon').replaceChildren(image);
     }
   }
-  loadNext();
-}, {root:$('flow'), rootMargin:'80px'});
-window.shareThumbnail = (id, dataUrl) => {
-  const icon = rows.get(id)?.firstElementChild;
-  if (loading === id) loading = undefined;
-  if (icon?.dataset.visible) icon.dataset.loaded = '1';
-  loadNext();
-  if (!icon?.dataset.visible || !dataUrl) return;
-  const image = new Image();
-  image.alt = '图';
-  image.src = dataUrl;
-  icon.replaceChildren(image);
+  requestThumbnail();
 };
-
 function itemRow(item) {
   const row = document.createElement('article');
+  row.dataset.id = item.id;
+  row.style.height = ROW + 'px';
   row.tabIndex = 0;
-  row.onclick = event => { if (!event.target.closest('button')) row.focus(); };
+  row.onmouseenter = () => hovered = item.id;
+  row.onmouseleave = () => { if (hovered === item.id) hovered = undefined; };
+  row.oncontextmenu = event => {
+    event.preventDefault();
+    openMenu(item, event.clientX, event.clientY);
+  };
+  row.onclick = event => {
+    if (event.target.closest('button')) return;
+    select(item, event, event.target === checkbox);
+  };
+  row.ondblclick = event => {
+    if (!event.target.closest('button,input')) preview(item);
+  };
+  row.onkeydown = event => {
+    if (event.target !== row) return;
+    if (event.key === 'Enter') preview(item);
+    if (event.key === ' ') {
+      event.preventDefault();
+      select(item, event, true);
+    }
+  };
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.setAttribute('aria-label', '选择 ' + item.name);
+  checkbox.checked = selected.has(item.id);
+  row.classList.toggle('selected', checkbox.checked);
   const icon = element('div', 'icon', {image:'图', file:'文件', text:'T'}[item.kind]);
-  if (item.kind === 'image') {
-    icon.dataset.id = item.id;
-    observer.observe(icon);
-  }
   const details = element('div', 'details');
   const name = element('div', 'name ellipsis', item.name);
   name.title = item.name;
-  const meta = document.createElement('small');
+  const meta = element('small', 'ellipsis');
+  const received = item.direction === 'inbound';
   const time = new Date(item.created_at).toLocaleTimeString('zh-CN', {hour12:false});
-  meta.append(direction(item), ' · ' + size(item.byte_size) + ' · ' + time);
+  const source = item.source_name || (received ? '远端设备' : '本机');
+  meta.append(element('span', item.direction, (received ? '↙ 收到 · ' : '↗ 发出 · ') + source), ' · ' + size(item.byte_size) + ' · ' + time);
+  meta.title = meta.textContent;
+  details.append(name, meta);
   const actions = element('div', 'actions');
-  function add(action, label) {
-    const button = element('button', '', label);
-    button.onclick = () => post(action, item.id);
+  function quick(label, handler) {
+    const button = element('button','',label);
+    button.onclick = handler;
     actions.append(button);
   }
-  add('copy', item.kind === 'file' ? '复制路径' : '复制');
+  const send = action => () => post(action, {id:item.id});
+  quick(item.kind === 'file' ? '复制路径' : '复制', () => copy(item));
   if (item.kind === 'image') {
-    add('pin', '贴图');
-    add('ocr', 'OCR');
+    quick('编辑', send('edit'));
+    quick('贴图', send('pin'));
+    quick('OCR', send('ocr'));
   }
-  if (item.kind !== 'file') add('ai', '问 AI');
-  if (item.kind !== 'text' && item.can_reveal !== false) add('reveal', isMac ? 'Finder 显示' : '定位');
-  add('resend', '再次发送');
-  details.append(name, meta, actions);
-  row.append(icon, details);
+  if (item.kind !== 'file') quick('问 AI', send('ai'));
+  if (item.kind !== 'text' && item.can_reveal !== false) quick(isMac ? 'Finder' : '定位', send('reveal'));
+  details.append(actions);
+  const more = element('button','more','···');
+  more.setAttribute('aria-label','更多操作');
+  more.onclick = () => {
+    const rect = more.getBoundingClientRect();
+    openMenu(item, rect.left, rect.bottom);
+  };
+  row.append(checkbox, icon, details, more);
   return row;
 }
-
-function renderItems(items) {
-  const ids = new Set(items.map(item => item.id));
-  for (const [id, row] of rows) {
-    if (ids.has(id)) continue;
-    visible.delete(row.firstElementChild);
-    observer.unobserve(row.firstElementChild);
-    row.remove();
-    rows.delete(id);
+function discardRow(id, row) {
+  if (hovered === id) hovered = undefined;
+  row.remove();
+  rows.delete(id);
+}
+function draw() {
+  frame = undefined;
+  if (hidden) return;
+  const first = Math.max(0, Math.floor(flow.scrollTop / ROW) - 2);
+  const end = Math.min(items.length, Math.ceil((flow.scrollTop + flow.clientHeight) / ROW) + 2);
+  const visible = new Set(items.slice(first,end).map(item => item.id));
+  for (const [id,row] of rows) {
+    if (!visible.has(id)) discardRow(id,row);
   }
   let next = $('items').firstChild;
-  for (const item of items) {
+  for (let i = first; i < end; i++) {
+    const item = items[i];
     if (!rows.has(item.id)) rows.set(item.id, itemRow(item));
     const row = rows.get(item.id);
+    row.style.top = i * ROW + 'px';
     if (row !== next) $('items').insertBefore(row, next);
     next = row.nextSibling;
   }
-  $('count').textContent = items.length || '';
+  if (loading || loadTimer) return;
+  loadTimer = setTimeout(() => {
+    loadTimer = undefined;
+    requestThumbnail();
+  }, 80);
 }
-
+function scheduleDraw() {
+  if (!frame && !hidden) frame = requestAnimationFrame(draw);
+}
+flow.onscroll = () => {
+  clearTimeout(loadTimer);
+  loadTimer = undefined;
+  menu.hidden = true;
+  scheduleDraw();
+};
+new ResizeObserver(scheduleDraw).observe(flow);
+window.shareHidden = () => {
+  hidden = true;
+  closeDialogs();
+  window.shareDrag(false);
+  for (const [id,row] of rows) discardRow(id,row);
+};
+window.shareShown = () => {
+  hidden = false;
+  scheduleDraw();
+};
+function renderItems(list) {
+  const first = Math.floor(flow.scrollTop / ROW);
+  const topId = items[first]?.id;
+  const offset = flow.scrollTop % ROW;
+  items = list;
+  const previous = byId;
+  byId = new Map(items.map(item => [item.id, item]));
+  for (const [id,row] of rows) {
+    const current = byId.get(id);
+    if (!current || current.source_name !== previous.get(id).source_name || current.name !== previous.get(id).name) discardRow(id,row);
+  }
+  if (previewId && !byId.has(previewId)) $('preview').close();
+  for (const id of selected) {
+    if (!byId.has(id)) {
+      selected.delete(id);
+      menu.hidden = true;
+    }
+  }
+  $('count').textContent = items.length || '';
+  $('clear').disabled = $('selectAll').disabled = !items.length;
+  $('items').style.height = items.length * ROW + 'px';
+  if (first && byId.has(topId) && items[first]?.id !== topId) {
+    flow.scrollTop = items.indexOf(byId.get(topId)) * ROW + offset;
+  }
+  selectionChanged();
+  scheduleDraw();
+}
 let samples = [];
+function duration(seconds) {
+  if (seconds < 60) return seconds + ' 秒';
+  if (seconds < 3600) return Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
+  return Math.floor(seconds / 3600) + ' 小时 ' + Math.floor(seconds / 60) % 60 + ' 分';
+}
 function renderTransfers(transfers) {
   const now = performance.now();
   active = transfers.length > 0;
-  samples = transfers.map(({name, done, total, direction}, index) => {
-    const key = JSON.stringify([name, total, direction]);
-    let sample = samples[index];
-    if (sample?.key !== key || done < sample.done) {
+  const previous = samples.slice();
+  samples = transfers.map(({id, name, done, total, direction}) => {
+    const key = id || JSON.stringify([name, total, direction]);
+    const index = previous.findIndex(s => s.key === key && s.done <= done);
+    let sample = index < 0 ? null : previous.splice(index, 1)[0];
+    if (!sample) {
       sample = {key, done, time:now, rate:'', node:element('div','transfer')};
       sample.node.append(element('div','ellipsis'), document.createElement('progress'), document.createElement('small'));
       sample.node.firstChild.textContent = (direction === 'inbound' ? '接收 · ' : '发送 · ') + name;
     }
-    if (now - sample.time >= 400) {
-      sample.rate = ' · ' + size((done - sample.done) * 1000 / (now - sample.time)) + '/s';
+    const elapsed = now - sample.time;
+    if (elapsed >= 400) {
+      const instant = (done - sample.done) * 1000 / elapsed;
+      const speed = sample.speed === undefined ? instant : 0.4 * instant + 0.6 * sample.speed;
+      sample.speed = speed;
+      sample.rate = ' · ' + size(speed) + '/s';
+      if (speed > 0 && total > done) sample.rate += ' · 剩余 ' + duration(Math.ceil((total - done) / speed));
       sample.time = now;
       sample.done = done;
     }
     const progress = sample.node.children[1];
     progress.max = total || 1;
-    progress.value = done;
-    sample.node.lastChild.textContent = size(done) + ' / ' + size(total) + sample.rate;
+    if (total) progress.value = done;
+    else progress.removeAttribute('value');
+    sample.node.lastChild.textContent = size(done) + (total ? ' / ' + size(total) : '') + (total && done === total ? ' · 完成中' : ' · ' + Math.floor(done * 100 / (total || 1)) + '%' + sample.rate);
     return sample;
   });
   const container = $('transfers');
@@ -301,8 +700,6 @@ function renderTransfers(transfers) {
     container.replaceChildren(...samples.map(s => s.node));
   }
 }
-
-let qr, addresses, expires;
 function countdown() {
   const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
   $('timer').textContent = active ? '传输中' : '空闲 ' + Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
@@ -310,39 +707,101 @@ function countdown() {
 window.shareProgress = state => {
   expires = Date.now() + state.remaining * 1000;
   renderTransfers(state.transfers);
-  $('empty').hidden = active || rows.size > 0;
+  $('empty').hidden = active || items.length > 0;
   countdown();
 };
-window.updateShare = state => {
+let deviceKey;
+function renderDevices(devices, count) {
+  const key = JSON.stringify([devices,count]);
+  if (key === deviceKey) return;
+  deviceKey = key;
+  $('clients').textContent = count || devices.length ? '已连接 ' + count + ' 台 · 管理设备 ›' : '等待连接';
+  $('clients').classList.toggle('idle', !count);
+  $('peers').replaceChildren();
+  if (!devices.length) $('peers').append(element('p','','暂无已授权设备'));
+  for (const {id,name,online = true} of devices) {
+    const row = element('div','line');
+    const label = element('span','ellipsis',name);
+    label.title = name;
+    const status = element('small',online ? 'inbound' : 'muted',online ? '在线' : '离线 · 已授权');
+    const action = online ? '断开' : '撤销授权';
+    const button = element('button','danger',action);
+    button.onclick = () => ask(action + '？', name + ' 需要重新验证才能继续访问。', action, () => post('disconnect',{id}));
+    row.append(label,status,button);
+    $('peers').append(row);
+  }
+}
+
+let qr, addresses, currentIp, available = [];
+$('rebind').onclick = () => $('addresses').showModal();
+$('ip').onchange = event => {
+  const value = event.target.value;
+  $('ip').value = currentIp;
+  switchAddress(value);
+};
+function switchAddress(value) {
+  if (!value || value === currentIp) return;
+  ask('切换到 ' + value + '？', '已连接设备需要使用新地址重新连接。', '切换地址', () => {
+    if (available.includes(value)) post('switch_ip', {value});
+    else toast('该地址已失效，请重新选择');
+  });
+}
+function renderConnection(state) {
+  const {ip, ips, hostname, pin, url, interfaces = {}} = state;
   if (qr !== state.qr) {
     qr = state.qr;
-    $('qr').src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr);
+    $('qr').src = $('largeQr').src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr);
   }
-  const key = JSON.stringify([state.ips, state.url, state.hostname]);
-  if (addresses !== key) {
-    addresses = key;
-    const {url:address, hostname} = state;
-    const url = new URL(address);
-    $('ip').replaceChildren(...state.ips.map(ip => {
-      url.hostname = ip;
-      return new Option(url.host, ip);
-    }));
-    $('ip').title = state.url;
-    $('copyUrl').onclick = () => post('copy_url', undefined, address);
-    $('host').hidden = !state.hostname;
-    if (state.hostname) {
-      $('host').textContent = new URL(state.hostname).host + '  ⧉';
-      $('host').title = '复制 ' + state.hostname;
-      $('host').onclick = () => post('copy_url', undefined, hostname);
-    }
+  const key = JSON.stringify([ip,ips,url,hostname,pin,interfaces]);
+  if (addresses === key) return;
+  addresses = key;
+  currentIp = ip;
+  available = ips;
+  const stale = !ips.includes(ip);
+  $('network').hidden = !stale;
+  $('networkText').textContent = ips.length ? '网络已变化，当前地址已失效。' : '网络已断开，请连接局域网后重试。';
+  $('rebind').hidden = !ips.length;
+  for (const id of ['copyUrl','copyPair','host','saveQr','zoom']) $(id).disabled = stale;
+  if (stale && $('scan').open) $('scan').close();
+  $('ip').disabled = !ips.length;
+  if ((!stale || !ips.length) && $('addresses').open) $('addresses').close();
+  function addressLabel(address) {
+    const endpoint = new URL(url);
+    endpoint.hostname = address;
+    return endpoint.host + (interfaces[address] ? ' · ' + interfaces[address] : '');
   }
-  $('ip').value = state.ip;
-  $('pin').textContent = state.pin;
-  $('clients').textContent = '已连接 ' + state.clients + ' 台';
+  $('choices').replaceChildren(...ips.map(address => {
+    const button = element('button','ellipsis',addressLabel(address));
+    button.title = button.textContent;
+    button.onclick = () => switchAddress(address);
+    return button;
+  }));
+  $('ip').replaceChildren(...ips.map(address => new Option(addressLabel(address), address)));
+  if (stale) {
+    const old = new Option(ip + '（失效）', ip);
+    old.disabled = true;
+    $('ip').prepend(old);
+  }
+  $('ip').value = ip;
+  $('ip').title = addressLabel(ip);
+  $('copyUrl').onclick = () => copyText(url, '已复制地址');
+  $('copyPair').onclick = () => copyText(url + '\nPIN: ' + pin, '已复制地址和 PIN');
+  $('host').hidden = !hostname;
+  if (hostname) {
+    $('host').textContent = new URL(hostname).host + '  ⧉';
+    $('host').title = '复制 ' + hostname;
+    $('host').onclick = () => copyText(hostname, '已复制主机地址');
+  }
+  $('pin').textContent = pin;
+  $('largePin').textContent = 'PIN ' + pin;
+}
+window.updateShare = state => {
+  renderConnection(state);
+  renderDevices(state.devices || [], state.clients);
   renderItems(state.items);
   window.shareProgress(state);
 };
-setInterval(() => { if (expires && !active) countdown(); }, 1000);
+setInterval(() => { if (expires && !active && !hidden) countdown(); }, 1000);
 post('ready');
 </script>
 </body>

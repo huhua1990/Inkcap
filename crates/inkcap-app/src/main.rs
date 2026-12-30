@@ -271,6 +271,10 @@ fn main() {
                 if let Some(action) = hotkeys.action_for_id(id) {
                     match action {
                         #[cfg(feature = "lan-share")]
+                        HotkeyAction::ShareClipboard => {
+                            let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::QuickPaste));
+                        }
+                        #[cfg(feature = "lan-share")]
                         HotkeyAction::LanShare => {
                             let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::Open));
                         }
@@ -312,6 +316,10 @@ fn main() {
             Event::UserEvent(AppEvent::Menu(ref menu_evt)) => {
                 let id = menu_evt.id.0.as_str();
                 match id {
+                    #[cfg(feature = "lan-share")]
+                    tray::MENU_SHARE_CLIPBOARD => {
+                        let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::QuickPaste));
+                    }
                     #[cfg(feature = "lan-share")]
                     tray::MENU_LAN_SHARE => {
                         let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::Open));
@@ -610,6 +618,24 @@ fn main() {
                     return;
                 }
                 match result {
+                    #[cfg(feature = "lan-share")]
+                    Ok(ImageResult::Edit(image)) => {
+                        if let Some(current) = &editor {
+                            current.window.set_focus();
+                            share.error("请先完成当前图片的编辑，再打开接收的图片");
+                            return;
+                        }
+                        ensure_edit_menu(true);
+                        match ShottrEditorSession::open(
+                            elwt, image.rgba, image.width, image.height, image.scale,
+                            config.general.prefer_100_zoom,
+                            config.general.editor_always_on_top,
+                            &config.ai.presets, &text_renderer,
+                        ) {
+                            Ok(ed) => editor = Some(ed),
+                            Err(message) => share.error(&message),
+                        }
+                    }
                     Ok(ImageResult::Copy(image)) => {
                         if copied(platform.write_image(&image.rgba, image.width, image.height)) {
                             feedback = Feedback::show(elwt, &text_renderer, "图片已复制");
@@ -707,9 +733,13 @@ fn main() {
                     Ok(share_ctrl::Effect::Received) => {
                         feedback = Feedback::show(elwt, &text_renderer, "已收到文件");
                     }
+                    Ok(share_ctrl::Effect::Feedback(message)) => {
+                        feedback = Feedback::show(elwt, &text_renderer, message);
+                    }
                     Ok(share_ctrl::Effect::None) => {}
                     Err(message) => share.error(&message),
                 }
+                tray.set_share_running(&history, &config.hotkeys, share.running());
             }
             Event::UserEvent(AppEvent::OpenSettings) => {
                 ensure_edit_menu(true);
@@ -758,12 +788,14 @@ fn main() {
                     #[cfg(feature = "lan-share")]
                     let shortcuts_changed = shortcuts_changed
                         || config.lan_share.enabled != next.lan_share.enabled
-                        || config.lan_share.hotkey != next.lan_share.hotkey;
+                        || config.lan_share.hotkey != next.lan_share.hotkey
+                        || config.lan_share.quick_paste_hotkey != next.lan_share.quick_paste_hotkey;
                     #[cfg(feature = "lan-share")]
                     if config.lan_share != next.lan_share {
                         tray.set_lan_share_state(&history, &next.hotkeys,
                             next.lan_share.enabled, &next.lan_share.hotkey);
                         share.apply_settings(&next.lan_share);
+                        tray.set_share_running(&history, &next.hotkeys, share.running());
                     }
                     if limit_changed {
                         history.set_limit(next.general.memory_history_limit);
@@ -987,6 +1019,7 @@ fn main() {
                 if share.window_id() == Some(window_id) {
                     if matches!(event, WindowEvent::CloseRequested) {
                         share.request_close();
+                        tray.set_share_running(&history, &config.hotkeys, share.running());
                     }
                     return;
                 }

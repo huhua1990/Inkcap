@@ -1,4 +1,5 @@
 //! On-demand LAN sharing over HTTP/1.1.
+mod archive;
 mod auth;
 mod fs_util;
 mod net;
@@ -9,14 +10,13 @@ mod tests;
 use auth::{random_id, Auth};
 use fs_util::Scratch;
 use inkcap_core::config::LanShareConfig;
-use net::Endpoint;
+use net::{Endpoint, Interfaces};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, VecDeque},
-    net::Ipv4Addr,
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -66,11 +66,17 @@ impl Drop for Owner {
     }
 }
 
+type Thumbnailer = fn(&Path) -> Option<Vec<u8>>;
+
 struct Shared {
+    thumbnailer: std::sync::OnceLock<Thumbnailer>,
+    thumbnails: Mutex<VecDeque<(String, hyper::body::Bytes)>>,
     uploads: Lane,
     downloads: Lane,
     runtime: tokio::runtime::Handle,
     rebound: Notify,
+    activity: Notify,
+    host: String,
     tasks: TaskTracker,
     config: LanShareConfig,
     temp: PathBuf,
@@ -89,6 +95,8 @@ struct State {
     draining: bool,
     active: Instant,
     items: VecDeque<Arc<Item>>,
+    temporary: HashMap<PathBuf, Weak<tempfile::TempPath>>,
+    interfaces: Arc<Interfaces>,
     text_bytes: u64,
     clients: HashMap<String, usize>,
     transfers: HashMap<String, Transfer>,
@@ -102,9 +110,14 @@ struct Transfer {
     done: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Item {
     id: String,
+    source_name: String,
+    #[serde(skip)]
+    source_id: String,
+    #[serde(skip)]
+    temporary: Option<Arc<tempfile::TempPath>>,
     kind: &'static str,
     direction: &'static str,
     name: String,
@@ -114,6 +127,7 @@ struct Item {
     source: Source,
 }
 
+#[derive(Clone)]
 enum Source {
     Text(String),
     File(PathBuf, SystemTime),
@@ -144,6 +158,9 @@ impl Item {
     ) -> Self {
         Self {
             id: random_id(),
+            source_name: String::new(),
+            source_id: String::new(),
+            temporary: None,
             source,
             kind,
             name,
@@ -227,7 +244,18 @@ impl State {
         self.items.len() < MAX_ITEMS && self.text_bytes + text <= MAX_TEXT_BYTES
     }
 
-    fn insert(&mut self, item: Item) {
+    fn insert(&mut self, mut item: Item, temp: &Path) {
+        if let Source::File(path, _) = &item.source {
+            if path.starts_with(temp) {
+                // A resent capture and any in-flight readers share one deletion guard.
+                let guard = self.temporary.entry(path.clone()).or_default();
+                item.temporary = guard.upgrade().or_else(|| {
+                    let file = Arc::new(tempfile::TempPath::try_from_path(path.clone()).ok()?);
+                    *guard = Arc::downgrade(&file);
+                    Some(file)
+                });
+            }
+        }
         if item.kind == "text" {
             self.text_bytes += item.byte_size;
         }
@@ -244,6 +272,18 @@ impl Shared {
     fn added(&self, received: Option<String>) {
         let _ = self.events.send("item_added");
         (self.notify)(received.map_or(Event::Changed, Event::Received));
+    }
+
+    fn refresh_ips(&self, endpoint: &Arc<Endpoint>, interfaces: Interfaces) {
+        let mut state = self.state.lock().unwrap();
+        if state.listener.is_some()
+            && Arc::ptr_eq(endpoint, &state.endpoint)
+            && *state.interfaces != interfaces
+        {
+            state.interfaces = Arc::new(interfaces);
+            drop(state);
+            (self.notify)(Event::Changed);
+        }
     }
 
     fn stop(&self) {
@@ -291,12 +331,17 @@ impl Session {
         config: LanShareConfig,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        Self::bind(config, vec![Ipv4Addr::LOCALHOST], None, notify)
+        Self::bind(
+            config,
+            Interfaces::from_ordered([(std::net::Ipv4Addr::LOCALHOST, "lo".into())]),
+            None,
+            notify,
+        )
     }
 
     fn bind(
         config: LanShareConfig,
-        ips: Vec<Ipv4Addr>,
+        interfaces: Interfaces,
         ip: Option<String>,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self, String> {
@@ -304,7 +349,7 @@ impl Session {
             return Err("局域网互传已禁用".into());
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
-        let (endpoint, listener) = Endpoint::bind(ips, ip, config.preferred_port)?;
+        let (endpoint, listener) = Endpoint::bind(&interfaces.ips, ip, config.preferred_port)?;
         let listener = tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?;
         let save = fs_util::save_dir(&config.save_dir)?;
         let scratch = Scratch::new().map_err(|e| e.to_string())?;
@@ -317,6 +362,8 @@ impl Session {
         let state = State {
             auth: Auth::new(&endpoint.url, ""),
             generation: shutdown.child_token(),
+            interfaces: Arc::new(interfaces),
+            temporary: HashMap::new(),
             endpoint: Arc::new(endpoint),
             listener: Some(listener),
             draining: false,
@@ -327,10 +374,18 @@ impl Session {
             transfers: HashMap::new(),
         };
         let shared = Arc::new(Shared {
+            thumbnailer: Default::default(),
+            thumbnails: Default::default(),
             uploads: Lane::new(),
             downloads: Lane::new(),
             runtime: runtime.clone(),
             rebound: Notify::new(),
+            activity: Notify::new(),
+            host: hostname::get()
+                .ok()
+                .and_then(|v| v.into_string().ok())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Inkcap".into()),
             tasks: TaskTracker::new(),
             config,
             temp,
@@ -378,12 +433,13 @@ impl Session {
             state.can_rebind()?;
             (state.endpoint.clone(), state.auth.pin.clone())
         };
-        let ips = if cfg!(test) && previous.ip.is_loopback() {
-            previous.ips.clone()
+        let interfaces = if cfg!(test) && previous.ip.is_loopback() {
+            Interfaces::from_ordered([(previous.ip, "lo".into())])
         } else {
             net::candidates()?
         };
-        let (endpoint, listener) = Endpoint::bind(ips, Some(ip), shared.config.preferred_port)?;
+        let (endpoint, listener) =
+            Endpoint::bind(&interfaces.ips, Some(ip), shared.config.preferred_port)?;
         let listener = {
             let _runtime = shared.runtime.enter();
             TcpListener::from_std(listener).map_err(|e| e.to_string())?
@@ -397,6 +453,7 @@ impl Session {
                 return Err("会话已更新，请重新选择网络地址".into());
             }
             state.listener = Some(listener);
+            state.interfaces = Arc::new(interfaces);
             state.endpoint = Arc::new(endpoint);
             state.rotate(&shared.shutdown, auth);
         }
@@ -421,15 +478,35 @@ impl Session {
         let pin = state.auth.pin.clone();
         let qr = state.auth.svg.clone();
         let clients = state.clients.len();
+        let interfaces = state.interfaces.clone();
+        let mut devices: Vec<_> = state
+            .auth
+            .cookies
+            .iter()
+            .map(|(cookie, device)| {
+                (
+                    device.name.clone(),
+                    device.id.clone(),
+                    state.clients.contains_key(cookie),
+                )
+            })
+            .collect();
         let remaining = shared.remaining(&state);
         let transfers = state.transfers();
         let items = state.items.clone();
         drop(state);
 
+        devices.sort_unstable();
+        let devices: Vec<_> = devices
+            .into_iter()
+            .map(|(name, id, online)| json!({"id":id,"name":name,"online":online}))
+            .collect();
         let mut snapshot = json!({
+            "devices": devices,
             "url": endpoint.url,
             "hostname": endpoint.hostname,
-            "ips": endpoint.ips,
+            "ips": interfaces.ips,
+            "interfaces": interfaces.names,
             "ip": endpoint.ip,
             "pin": pin,
             "qr": &*qr,
@@ -445,6 +522,63 @@ impl Session {
             value
         }).collect());
         snapshot
+    }
+
+    pub fn remove(&self, ids: &[String]) -> Result<(), String> {
+        let shared = self.shared();
+        let ids: HashSet<_> = ids.iter().collect();
+        let mut state = shared.state.lock().unwrap();
+        if !state.available() {
+            return Err("会话已关闭或正在结束".into());
+        }
+        let mut removed = Vec::new();
+        state.items.retain(|item| {
+            if ids.contains(&item.id) {
+                removed.push(item.clone());
+                return false;
+            }
+            true
+        });
+        if removed.is_empty() {
+            return Ok(());
+        }
+        state.text_bytes -= removed
+            .iter()
+            .filter(|item| item.kind == "text")
+            .map(|item| item.byte_size)
+            .sum::<u64>();
+        state.temporary.retain(|_, guard| guard.strong_count() > 0);
+        drop(state);
+        drop(removed);
+        shared.thumbnails.lock().unwrap().retain(|(id, _)| !ids.contains(id));
+        let _ = shared.events.send("item_removed");
+        (shared.notify)(Event::Changed);
+        Ok(())
+    }
+
+    pub fn disconnect(&self, id: &str) -> Result<(), String> {
+        let shared = self.shared();
+        let mut state = shared.state.lock().unwrap();
+        let cookie = state
+            .auth
+            .cookies
+            .iter()
+            .find(|(_, device)| device.id == id)
+            .map(|(cookie, _)| cookie.clone())
+            .ok_or("设备已断开")?;
+        let device = state.auth.cookies.remove(&cookie).unwrap();
+        state.clients.remove(&cookie);
+        for connection in device.connections.values() {
+            connection.cancel();
+        }
+        drop(state);
+        let _ = shared.events.send("client_count");
+        (shared.notify)(Event::Changed);
+        Ok(())
+    }
+
+    pub fn save_directory(&self) -> PathBuf {
+        self.shared().save.clone()
     }
 
     pub fn temp_dir(&self) -> PathBuf {
@@ -506,7 +640,7 @@ impl Session {
         ))
     }
 
-    fn add(&self, item: Item) -> Result<(), String> {
+    fn add(&self, mut item: Item) -> Result<(), String> {
         let shared = self.shared();
         {
             let mut state = shared.state.lock().unwrap();
@@ -520,7 +654,8 @@ impl Session {
             }) {
                 return Err("会话容量已满".into());
             }
-            state.insert(item);
+            item.source_name = shared.host.clone();
+            state.insert(item, &shared.temp);
         }
         shared.added(None);
         Ok(())

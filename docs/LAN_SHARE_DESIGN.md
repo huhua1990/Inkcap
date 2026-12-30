@@ -1,6 +1,6 @@
 # Inkcap 局域网零云端双向采集与互传（`inkcap-share`）方案设计文档
 
-> **版本**：v1.2 实现与验证记录
+> **版本**：v1.5.0 实现与验证记录
 > **更新日期**：2026-12-30
 > **关联文档**：[Inkcap PRD](PRD.md) · [剪贴板方案设计](CLIPBOARD_DESIGN.md)
 > **目标形态**：独立 crate `crates/inkcap-share` + 独立 Cargo feature `lan-share`（不强依赖 `clipboard`），由 `inkcap-app` 的 `full` 聚合打包；Base 独立验证依赖与权限隔离
@@ -97,14 +97,14 @@ flowchart TD
     subgraph CORE["独立互传核心 (crates/inkcap-share)"]
         NET["网卡探测与优先端口绑定 (7890 顺延)"]
         AUTH["认证与限流 (qr_token / 4位PIN / Cookie / 轮换)"]
-        HTTP["流式 HTTP/1.1 服务 (64 KiB 分块 · Range 续传)"]
+        HTTP["流式 HTTP/1.1 服务 (128 KiB 分块 · Range 续传)"]
         SSE["SSE 实时事件推送 (新条目 / 会话关闭)"]
         QR["纯 Rust SVG 二维码生成器"]
         TMP["会话临时文件与 .part 清理器"]
     end
 
     subgraph UI["按需交互层"]
-        MACUI["桌面端 SharePanelHandle (640x460 wry · 关窗销毁)"]
+        MACUI["桌面端 SharePanelHandle (800x560 wry · 关窗销毁)"]
         WEBUI["远端浏览器单页 HTML (手机扫码 / 电脑短址+PIN)"]
     end
 
@@ -139,13 +139,13 @@ flowchart TD
 | `crates/inkcap-share/src/lib.rs` | 新建 | `lan-share` | 统一对外导出、会话、条目与传输状态 |
 | `crates/inkcap-share/src/net.rs` | 新建 | `lan-share` | IPv4 网卡探测、过滤虚拟网卡、`hostname.local` 获取、优先端口顺延绑定 |
 | `crates/inkcap-share/src/auth.rs` | 新建 | `lan-share` | 128-bit `qr_token`、4 位动态 PIN、Cookie 校验、IP 限流锁定、SVG 二维码与凭据轮换 |
-| `crates/inkcap-share/src/server.rs` | 新建 | `lan-share` | 基于 Tokio + Hyper 的流式 HTTP/1.1 服务、`Range` 续传、SSE 广播、64 KiB 分块落盘 |
+| `crates/inkcap-share/src/server.rs` | 新建 | `lan-share` | 基于 Tokio + Hyper 的流式 HTTP/1.1 服务、`Range` 续传、SSE 广播、128 KiB 分块落盘 |
 | `crates/inkcap-share/src/fs_util.rs` | 新建 | `lan-share` | 文件名安全净化（防路径穿越）、重名 `(1)` 后缀、`.part` 与会话临时目录清理 |
 | `crates/inkcap-share/src/tests.rs` | 新建 | `lan-share` | 回环测试覆盖登录、收发、Range、超时与清理 |
-| `crates/inkcap-share/src/assets/remote_web.html` | 新建 | `lan-share` | 内嵌零 CDN 远端极简收发单页网页（目标 < 25 KB，手机/桌面自适应） |
+| `crates/inkcap-share/src/assets/remote_web.html` | 新建 | `lan-share` | 内嵌零 CDN 远端极简收发单页网页（压缩后目标 < 25 KB，手机/桌面自适应） |
 | `crates/inkcap-core/Cargo.toml` & `src/config.rs` | 修改 | Base/Full | 新增 `lan-share` feature 及 `LanShareConfig`（双向兼容 `config.toml`） |
 | `crates/inkcap-ui-web` 的 `build.rs`、`src/lib.rs`、`src/share.rs` | 修改 | Base/Full | 新增 `lan-share` feature 与 `SharePanelHandle` |
-| `crates/inkcap-ui-web/src/assets/share_panel.html` | 新建 | `lan-share` | 桌面端 `640×460` 双栏互传浮窗（二维码/短址/PIN/拖放区/联动收发流） |
+| `crates/inkcap-ui-web/src/assets/share_panel.html` | 新建 | `lan-share` | 桌面端 `800×560` 双栏互传浮窗（二维码/短址/PIN/拖放区/联动收发流） |
 | `crates/inkcap-ui-web/src/assets/settings.html` | 修改 | Base/Full | 在 `lan-share` 启用时注入「局域网互传」独立页签 |
 | `crates/inkcap-app/Cargo.toml` | 修改 | Base/Full | 新增 `lan-share` 与 `full = ["clipboard", "lan-share"]` feature |
 | `crates/inkcap-app/src/share_ctrl.rs` | 新建 | `lan-share` | 整合会话启停、空闲重置、系统剪贴板写回、Pin/OCR/AI/Finder 联动 |
@@ -165,6 +165,7 @@ flowchart TD
 pub struct LanShareConfig {
     pub enabled: bool,                    // Full 包默认 true（仅控制功能可用性，平时不监听端口）
     pub hotkey: String,                   // macOS "Shift+Super+L"，Windows "Control+Shift+L"
+    pub quick_paste_hotkey: String,       // 默认空，用户主动录制后直接发送剪贴板
     pub preferred_port: u16,              // 默认 7890（冲突自动顺延）
     pub idle_timeout_secs: u64,           // 默认 600（10 分钟无传输自动关闭）
     pub save_dir: String,                 // 默认 "~/Downloads/Inkcap-Share"
@@ -195,6 +196,9 @@ impl Session {
     pub fn text(&self, id: &str) -> Option<String>;
     pub fn path(&self, id: &str) -> Option<PathBuf>;
     pub fn add_text(&self, text: String) -> Result<(), String>;
+    pub fn add_folder(&self, path: PathBuf) -> Result<(), String>;
+    pub fn remove(&self, ids: &[String]) -> Result<(), String>;
+    pub fn disconnect(&self, id: &str) -> Result<(), String>;
     pub fn add_file(&self, path: PathBuf) -> Result<(), String>;
     pub fn temp_dir(&self) -> PathBuf;
 }
@@ -225,9 +229,9 @@ impl Session {
 | **未保存截图 / 剪贴板图** | `Session::temp_dir()` | 写临时 PNG 后流式下载 | 传输结束且会话关闭后清理 |
 | **会话记录** | 内存中的条目元数据、路径与有上限的文本 | SSE 通知刷新列表 | 关闭后释放 |
 
-以约 64 KiB 为流式读写缓冲目标，按下游读写速度施加背压。上传、下载各自允许 2 个活动传输和 8 个排队请求。单会话最多保存 512 条记录、累计 16 MiB 文本，避免整文件缓冲、Base64 原图和列表批量解码。
+以约 128 KiB 为流式读写缓冲目标，按下游读写速度施加背压。上传、下载各自允许 2 个活动传输和 8 个排队请求。单会话最多保存 512 条记录、累计 16 MiB 文本，避免整文件缓冲、Base64 原图和列表批量解码。
 
-桌面端按可见区域串行请求缩略图，最长边 240 像素。图片解码限制为源文件 32 MiB、单边 16,384 像素，缩略图源图最多 6,400 万像素，完整解码最多 1,600 万像素。HEIC 解码取决于系统支持。超出预算或解码失败时仍可保存、下载原始文件。
+桌面端按可见区域串行请求缩略图，最长边 240 像素。桌面和浏览器共用按条目 ID 缓存的 JPEG，每个不超过 128 KiB，最多 32 条，移除条目后清理。图片解码限制为源文件 32 MiB、单边 16,384 像素，缩略图源图最多 6,400 万像素，完整解码最多 1,600 万像素。HEIC 解码取决于系统支持。超出预算或解码失败时仍可保存、下载原始文件。
 
 **文件名安全净化规则**：剥离 `/`、`\`、`..` 及控制字符；保留 UTF-8 中文名并截断过长文件名（≤ 200 字节）；若目标已存在同名文件，自动追加 ` (1)`、` (2)` 后缀避免静默覆盖。
 
@@ -263,13 +267,17 @@ impl Session {
 | `GET /` | 公开 | 内嵌收发页，支持扫码与 PIN 登录 |
 | `POST /api/auth/qr` | 公开 | `{"token":"…"}` |
 | `POST /api/auth/pin` | 公开 | `{"pin":"0482"}`，保留前导零 |
+| `GET /api/me` | 必选 | 当前设备显示名和主机名 |
+| `POST /api/nickname` | 必选 | JSON 字段 `name`，1 至 32 个字符 |
+| `GET /api/thumbnail/:id` | 必选 | 按需生成 JPEG 缩略图 |
+| `GET /api/archive?ids=id1,id2` | 必选 | 选择文件、图片，流式下载 ZIP |
 | `GET /api/items` | 必选 | 第 4.1 节的 `items` 数组，最新在前 |
-| `GET /api/events` | 必选 | `text/event-stream`，命名事件 `item_added`、`session_closed`，可选的 `client_count` 提示连接数变化。心跳仅保活 |
+| `GET /api/events` | 必选 | `text/event-stream`，命名事件 `item_added`、`item_removed`、`items_changed`、`session_closed`，可选的 `client_count` 提示连接数变化。心跳仅保活 |
 | `POST /api/upload/text` | 必选 | UTF-8 纯文本，单条上限 1 MiB |
 | `POST /api/upload/file` | 必选 | 原始文件体，`X-File-Name` 为 URL 编码文件名，`X-File-Kind` 取 `image` 或 `file`，附 `Content-Type` 与 `Content-Length` |
 | `GET /api/download/:id` | 必选 | 按 ID 返回正文或流式文件，文件支持单段 `Range` |
 
-浏览器用 `xhr.send(file)` 直接发送文件，由浏览器设置长度，使用 `upload.onprogress` 显示进度并支持取消。服务端校验声明长度和实际字节数，超限返回 `413`，中断清理 `.part`。**上传失败从头重发**。若最后响应丢失，先刷新列表确认是否已收妥。
+浏览器用 `xhr.send(file)` 直接发送文件，由浏览器设置长度，使用 `upload.onprogress` 显示进度并支持取消。服务端校验声明长度和实际字节数，超限返回 `413`，中断清理 `.part`。**上传失败从头重发**。每个任务使用随机 `X-Upload-Id`。同一设备凭据下重试使用原 ID，已完成返回 204，处理中返回 409。网页保留失败任务供单项或批量重试，刷新网页后需要重新选择文件。
 
 **下载可续传**。完整下载返回 `200`，有效的 `Range: bytes=start-end` 返回 `206` 和 `Content-Range`，不可满足的区间返回 `416`。在同一有效会话内按文件偏移读取，浏览器原生下载大文件。命令行客户端也需先认证并携带 Cookie。
 
@@ -280,7 +288,7 @@ impl Session {
 2. **截图编辑器工具栏**：在 `full` / `lan-share` 编译下于动作区新增轻量「局域网发送」按钮，将当前合成 PNG 写入会话临时目录并拉起面板。
 3. **录屏快剪窗（`inkcap-rec`）**：通过「局域网发送」导出动作，将生成的 MP4 / GIF 文件路径通过既有子进程通信回传 `inkcap-app`，主进程直接以 `add_file` 引用原文件。
 4. **剪贴板面板（仅当 `clipboard` 与 `lan-share` 共存时）**：选中任意历史条目按 `⌘L` 或点右键「局域网发送」推入当前会话。
-5. **互传面板直接投喂**：支持从 Finder 拖拽多文件/文件夹外文件进左栏拖放区，或直接按 `⌘V` 粘贴当前剪贴板文本/图片/文件。
+5. **互传面板直接投喂**：支持拖拽多个文件或文件夹到整个窗口，或直接按 `⌘V` 粘贴当前剪贴板文本/图片/文件。
 
 #### 远端 → 桌面（极简自动承接 + 一键高阶联动）
 1. **收到文本**：`auto_copy_received_text == true` 时立即写入 系统剪贴板（若同时开启 `clipboard` 扩展，正常收录供后续复用）；面板条目提供「复制」「问 AI」「再次发送」。
@@ -293,7 +301,16 @@ impl Session {
 3. **收到文件**：流式直写 `save_dir` 并在完成后弹出轻量系统反馈；面板条目提供「在 Finder 中显示」「复制路径」「再次转发」。
 4. **空闲超时保护**：登录成功或实际收发数据时刷新空闲计时。SSE 心跳、列表刷新与面板倒计时均不续期。仅有空闲连接时默认 600 秒后结束会话。
 
-### 5.5 V2 演进预留（聚焦自有生态直传，不接入第三方协议）
+### 5.5 v1.5.0 会话与传输增强
+
+- 桌面面板支持置顶、位置和大小记忆、拖放、多选移除、清空记录、双击预览与右键操作。隐藏会释放窗口并保留会话，托盘显示运行状态。打开会话时每 15 秒检查网卡变化，地址失效后由主机选择新地址重新绑定。
+- 浏览器按平台和浏览器识别默认名称，重名追加编号。自定义昵称保存在浏览器本地。主机可单独撤销设备授权，终止该设备的 SSE 与活跃传输。其他设备保留连接。记录展示来源，移除记录会广播列表变化。临时原件由共享引用管理，最后一个引用释放后清理。
+- 桌面文件夹先在会话目录打包为 ZIP，保留子目录和空目录。目录层级上限 64，最多 10,000 个条目，名称总量上限 2 MiB，生成文件受当前单文件上限约束。遇到链接或特殊文件会中止打包。浏览器使用目录选择器，`X-Folder-Id` 标识批次，`X-File-Path` 传递编码后的相对路径，每个文件占一条记录，路径最多 32 层目录、2,048 个 UTF-8 字节。浏览器只提交文件，空目录会被省略。
+- 批量 ZIP 下载只接受当前会话文件和图片 ID。采用存储模式，重名条目自动区分。阻塞线程打包，最多排队两个缓冲块，断连后停止生产。动态 ZIP 需重新下载，桌面提前生成的文件夹 ZIP 支持 Range。
+- 手机端的相机、相册和文件入口由浏览器与系统提供。列表只取可见缩略图，点击图片后请求原图，支持滑动切换和双指缩放。网络中断时退避重连，回到前台同步列表。桌面图片可送入编辑器再发送，或通过系统解码后另存 PNG。
+- 服务端保存前检查目录和剩余空间。权限不足返回 403，空间不足返回 507。按命名规则和排他锁清理遗留上传临时文件。
+
+### 5.6 V2 演进预留（聚焦自有生态直传，不接入第三方协议）
 
 V1 不开启常驻 mDNS，但在架构上预留 `inkcap-share::discovery` 边界，用于演进两项**不依赖浏览器**的轻量化直传能力（**明确不做 LocalSend v2 等第三方协议兼容**）：
 
@@ -308,7 +325,7 @@ V1 不开启常驻 mDNS，但在架构上预留 `inkcap-share::discovery` 边界
 
 ## 6. 双端 UI 交互规范
 
-### 6.1 桌面端独立轻量浮窗（`640 × 460`，按需 `wry`）
+### 6.1 桌面端独立轻量浮窗（默认 `800 × 560`，最小 `640 × 460`，按需 `wry`）
 
 视觉复用 [settings.html](../crates/inkcap-ui-web/src/assets/settings.html) CSS Design Tokens（自适应浅/深色、系统字体、零 CDN），关闭窗口即停止会话并销毁 WebView（若当前有活跃文件传输，弹出轻量确认条避免误断）：
 
@@ -325,7 +342,7 @@ V1 不开启常驻 mDNS，但在架构上预留 `inkcap-share::discovery` 边界
 
 ### 6.2 远端浏览器网页（手机 & 桌面响应式单页 HTML）
 
-严格坚持**极简纯收发**，单文件内嵌目标 < 25 KB，零外部 CDN：
+严格坚持**极简纯收发**，单文件内嵌压缩后目标 < 25 KB，零外部 CDN：
 
 - **未认证视图**：居中卡片仅包含 Inkcap 图标 + 提示文字 + 4 位大号数字格（自动提交校验）。
 - **已认证视图**：
@@ -351,7 +368,7 @@ V1 不开启常驻 mDNS，但在架构上预留 `inkcap-share::discovery` 边界
 | 阶段 | 主要交付内容 | 依赖关系 |
 | :--- | :--- | :--- |
 | **Phase 1：骨架与 Feature 隔离** | 新建 `crates/inkcap-share`（会话模型、网卡、认证、文件管理、二维码与单测）；在 `core` / `ui-web` / `app` 配齐 `lan-share` 与 `full` feature 门控 | 无 |
-| **Phase 2：流式 HTTP/1.1 + SSE 服务** | 实现 `server.rs`（路由、Cookie、PIN 限流、`Range` 续传、64 KiB 分块上传、`.part` 原子落盘与清理、活跃传输重置空闲超时） | Phase 1 |
+| **Phase 2：流式 HTTP/1.1 + SSE 服务** | 实现 `server.rs`（路由、Cookie、PIN 限流、`Range` 续传、128 KiB 分块上传、`.part` 原子落盘与清理、活跃传输重置空闲超时） | Phase 1 |
 | **Phase 3：双端 UI 实现** | 编写零 CDN 远端 `remote_web.html` 与 桌面端 `share_panel.html` / `SharePanelHandle`；扩展 `settings.html`「局域网互传」页签 | Phase 2 |
 | **Phase 4：主程序与入口联动** | 新增 `crates/inkcap-app/src/share_ctrl.rs`；极薄接入托盘、热键、剪贴板自动写入、Pin/OCR/AI/Finder 联动，以及编辑器、录屏快剪、剪贴板面板发送入口 | Phase 3 |
 | **Phase 5：打包脚本与 CI 升级** | 两平台主程序和录屏子进程同步选择版本，Full 专属本地网络权限说明，四路测试及 Base 隔离检查 | Phase 4 |
@@ -389,7 +406,7 @@ V1 不开启常驻 mDNS，但在架构上预留 `inkcap-share::discovery` 边界
   5. 一键「刷新口令 & 踢出设备」后旧设备立即需要重新认证；
   6. 仅保留 SSE 心跳至超时，另测主动关闭及等现有传输完成后停止，确认监听端口关闭、会话临时目录已清理、WebView 已销毁。
 
-### 7.4 本地验证记录（2026-12-30）
+### 7.4 v1.4.1 开发基线（2026-12-30）
 
 开发中工作区快照，版本 1.4.1，macOS 27.0.1 arm64，Rust 1.95.0。使用同一临时副本的 Release 配置构建。主程序取 Cargo 输出（打包签名前），DMG 取脚本生成的 Ad-hoc 签名包。单位均为字节。
 
@@ -405,3 +422,20 @@ Full 主程序较仅剪贴板增加 **369,776 字节**（约 361.1 KiB），超�
 - 独立 Release 测试进程连续启停 50 次，逐次检查端口释放与临时目录清理。随后以单客户端顺序上传、下载并校验 2 GiB 文件，每约 50 ms 采样一次，共 30 次。服务进程 RSS 起始 7,376 KiB、采样峰值 8,112 KiB、末次 6,912 KiB。此测量仅覆盖回环服务进程。
 - 两个独立 Chromium 浏览器上下文连接同一回环服务，验证一次性二维码令牌登录、四位 PIN 登录、中文文本与多文件同步、轮换凭据后重新进入登录页。
 - Windows x64 MSVC 目标的 Full 主程序、录屏组件及相关测试代码通过 `cargo check` 交叉检查。Windows 运行与安装、手机真机扫码、实际 Wi-Fi 吞吐、桌面主程序与 WebView 的完整 RSS 仍待实测。
+
+### 7.5 v1.5.0 本地验证记录（2026-12-30）
+
+macOS ARM64 Release，Rust 1.95.0。本机回环以 2 GiB 单文件依次上传、下载并逐块校验。每种缓冲区各测一次，服务进程 RSS 每约 50 ms 采样，以下为选型时的开发快照。
+
+| 缓冲区 | 上传耗时 | 下载含校验 | 采样峰值相对起始增量 |
+| --- | ---: | ---: | ---: |
+| 64 KiB | 1.071 s | 0.723 s | 784 KiB |
+| 128 KiB | 0.809 s | 0.497 s | 1,376 KiB |
+| 256 KiB | 0.998 s | 0.364 s | 2,448 KiB |
+
+选择 128 KiB。最终版本单独运行 `large_transfer`，上传 0.641 秒，下载含校验 0.501 秒。另一轮浏览器联调后的服务进程采样为 15,776 → 16,592 KiB（峰值），增量 816 KiB。实际无线网络速度取决于设备和路由器。
+
+- 四种构建测试通过次数依次为 Base 58、仅剪贴板 75、仅互传 98、Full 116。Windows x64 MSVC 目标通过 Full 和相关测试代码交叉检查，待 Windows 真机运行。
+- 两个独立 Chromium 上下文连接同一服务，通过扫码令牌、PIN、修改昵称、上传失败重试、嵌套目录、缩略图、批量 ZIP、单独撤销和轮换。另用 8 个客户端同时提交 4 个上传和 4 个下载任务，核对下载内容、ZIP 校验值及内层中文路径。手机相机、锁屏及跨 Wi-Fi 切换仍待真机测试。
+- 主程序体积为 6,977,920 字节，同环境仅剪贴板构建为 6,397,040 字节，增加 580,880 字节，超过 350 KB 预算。远端单页构建时压缩后为 13,627 字节。
+- 隔离的 Full 开发快照关闭剪贴板监听和全局快捷键，使用回环服务与不可见原生 WebView。连续 100 次打开、等待页面就绪、关闭。主进程 RSS 初始 76,464 KiB，首次关闭 90,928 KiB，第 40 次关闭 98,864 KiB，第 100 次关闭 94,672 KiB，3 秒后仍为 94,672 KiB。样本包含加载的框架和共享页，未计入独立 WebKit 进程。主进程 RSS 高于 20 MB 目标。可见窗口和大图编辑时的整机峰值待实测。

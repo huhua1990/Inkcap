@@ -1,5 +1,6 @@
 use fs2::FileExt;
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io,
     path::{Path, PathBuf},
@@ -97,17 +98,138 @@ pub fn clean_name(value: &str) -> String {
     with_suffix(&clean, "")
 }
 
+// Each authenticated browser has its own map. The first file exclusively
+// creates the batch directory; later files may only reuse directories we made.
+#[derive(Default)]
+pub(crate) struct Folders {
+    paths: HashMap<(String, PathBuf), PathBuf>,
+}
+
+fn checked_dir(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    if !metadata.is_dir() || metadata.is_symlink() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+impl Folders {
+    pub fn directory(
+        &mut self,
+        base: &Path,
+        batch: &str,
+        components: &[String],
+    ) -> io::Result<PathBuf> {
+        let mut dir = base.to_owned();
+        let mut relative = PathBuf::new();
+        for component in components {
+            let clean = clean_name(component);
+            relative.push(component);
+            let key = (batch.to_owned(), relative.clone());
+            if let Some(existing) = self.paths.get(&key) {
+                if existing.parent() != Some(dir.as_path()) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                checked_dir(existing)?;
+                dir = existing.clone();
+                continue;
+            }
+            if self.paths.len() >= 4096 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let mut n = 0;
+            loop {
+                let name = if n == 0 {
+                    clean.clone()
+                } else {
+                    with_suffix(&clean, &format!(" ({n})"))
+                };
+                let path = dir.join(name);
+                match fs::create_dir(&path) {
+                    Ok(()) => {
+                        checked_dir(&path)?;
+                        self.paths.insert(key, path.clone());
+                        dir = path;
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 999 => {
+                        if fs::symlink_metadata(&path)?.is_symlink() {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        n += 1;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(dir)
+    }
+}
+
+pub fn check_destination(base: &Path, directory: &Path) -> io::Result<()> {
+    let mut current = base.to_owned();
+    checked_dir(&current)?;
+    let relative = directory
+        .strip_prefix(base)
+        .map_err(|_| io::ErrorKind::PermissionDenied)?;
+    for component in relative.components() {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        current.push(component);
+        checked_dir(&current)?;
+    }
+    Ok(())
+}
+
+// Stage all uploads at the save root, including browser folder uploads. Only
+// reap private names, and never touch files held by a concurrent session.
+pub fn cleanup_parts(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(".inkcap-"))
+            .and_then(|n| n.strip_suffix(".part"))
+        else {
+            continue;
+        };
+        if id.len() != 22
+            || !id.bytes().all(|c| c.is_ascii_alphanumeric())
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        if let Ok(file) = File::options().write(true).open(entry.path()) {
+            if file.try_lock_exclusive().is_ok() {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 pub fn create_part(dir: &Path) -> io::Result<(tokio::fs::File, TempPath)> {
     let file = tempfile::Builder::new()
         .prefix(".inkcap-")
+        .rand_bytes(22)
         .suffix(".part")
         .tempfile_in(dir)?;
+    file.as_file().try_lock_exclusive()?;
     let (file, path) = file.into_parts();
     Ok((tokio::fs::File::from_std(file), path))
 }
 
-pub fn publish(mut part: TempPath, name: &str) -> io::Result<PathBuf> {
-    let dir = part.parent().unwrap().to_owned();
+pub fn publish(mut part: TempPath, dir: &Path, name: &str) -> io::Result<PathBuf> {
     for n in 0..1000 {
         let candidate = if n == 0 {
             name.to_owned()
@@ -139,7 +261,10 @@ mod tests {
         for name in ["a.txt", "a (1).txt", "a (2).txt"] {
             let (file, path) = create_part(dir.path()).unwrap();
             drop(file);
-            assert_eq!(publish(path, "a.txt").unwrap(), dir.path().join(name));
+            assert_eq!(
+                publish(path, dir.path(), "a.txt").unwrap(),
+                dir.path().join(name)
+            );
         }
         let (file, path) = create_part(dir.path()).unwrap();
         drop(file);

@@ -1,10 +1,11 @@
-use std::path::Path;
-#[cfg(windows)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PIXELS: u32 = 16_000_000;
 const MAX_EDGE: u32 = 16_384;
+
+// Full images and thumbnails share the same native decoders across WebView and HTTP jobs.
+static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn paste() -> crate::PasteboardSnapshot {
     crate::pasteboard_snapshot(crate::PasteboardLimits {
@@ -28,6 +29,7 @@ pub fn decode_photo(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
     if !valid_file(path) {
         return None;
     }
+    let _guard = DECODER.lock().ok()?;
     #[cfg(target_os = "macos")]
     return mac::decode(path);
     #[cfg(windows)]
@@ -59,6 +61,7 @@ pub fn thumbnail(path: &Path) -> Option<Vec<u8>> {
     if !valid_file(path) {
         return None;
     }
+    let _guard = DECODER.lock().ok()?;
     let (rgba, width, height) = win::decode(path, true)?;
     let small = image::RgbaImage::from_raw(width, height, rgba)?;
     let rgb = image::DynamicImage::ImageRgba8(small).into_rgb8();
@@ -83,6 +86,7 @@ mod mac {
             allocate: extern "C" fn(*mut c_void, u32, u32) -> *mut u8,
         ) -> bool;
         fn inkcap_pick_share_files(
+            folders: bool,
             ctx: *mut c_void,
             add: extern "C" fn(*mut c_void, *const c_char),
         );
@@ -117,7 +121,7 @@ mod mac {
         ok.then_some(photo)
     }
 
-    pub fn pick_files() -> Vec<PathBuf> {
+    pub fn select_paths(folders: bool) -> Vec<PathBuf> {
         extern "C" fn add(ctx: *mut c_void, path: *const c_char) {
             // NSOpenPanel invokes this synchronously while paths and the URL are live.
             unsafe {
@@ -126,7 +130,7 @@ mod mac {
             }
         }
         let mut paths = Vec::<PathBuf>::new();
-        unsafe { inkcap_pick_share_files(std::ptr::from_mut(&mut paths).cast(), add) };
+        unsafe { inkcap_pick_share_files(folders, std::ptr::from_mut(&mut paths).cast(), add) };
         paths
     }
 
@@ -141,6 +145,7 @@ mod mac {
             }
         }
         let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let _guard = super::DECODER.lock().ok()?;
         let mut bytes = Vec::<u8>::new();
         unsafe {
             inkcap_share_thumbnail(path.as_ptr(), std::ptr::from_mut(&mut bytes).cast(), output)
@@ -150,23 +155,37 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{pick_files, thumbnail};
+use mac::select_paths;
+#[cfg(target_os = "macos")]
+pub use mac::thumbnail;
+
+pub fn pick_files() -> Vec<PathBuf> {
+    select_paths(false)
+}
+
+pub fn pick_folders() -> Vec<PathBuf> {
+    select_paths(true)
+}
 
 #[cfg(windows)]
-pub fn pick_files() -> Vec<PathBuf> {
+fn select_paths(folders: bool) -> Vec<PathBuf> {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::Shell::{
         FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM,
-        SIGDN_FILESYSPATH,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
     unsafe {
         let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let result = (|| -> windows::core::Result<Vec<PathBuf>> {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
-            dialog.SetOptions(dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM)?;
+            let mut options = dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM;
+            if folders {
+                options |= FOS_PICKFOLDERS;
+            }
+            dialog.SetOptions(options)?;
             dialog.Show(None)?;
             let items = dialog.GetResults()?;
             let mut paths = Vec::new();

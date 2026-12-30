@@ -23,6 +23,8 @@ pub enum HotkeyAction {
     ClipboardHistory,
     #[cfg(feature = "lan-share")]
     LanShare,
+    #[cfg(feature = "lan-share")]
+    ShareClipboard,
 }
 
 pub struct HotkeyController {
@@ -100,6 +102,11 @@ impl HotkeyController {
         #[cfg(feature = "lan-share")]
         if share_cfg.enabled {
             entries.push(("lan_share", &share_cfg.hotkey, HotkeyAction::LanShare));
+            entries.push((
+                "share_clipboard",
+                &share_cfg.quick_paste_hotkey,
+                HotkeyAction::ShareClipboard,
+            ));
         }
 
         let mut desired = Vec::with_capacity(entries.len());

@@ -549,6 +549,10 @@ impl ShottrEditorSession {
                 match ch.to_ascii_lowercase().as_str() {
                     "c" if command => return self.handle_target(EditorHitTarget::CopyDone),
                     "s" if command => return self.handle_target(EditorHitTarget::Save),
+                    #[cfg(feature = "lan-share")]
+                    "l" if command && !mods.shift_key() => {
+                        return self.handle_target(EditorHitTarget::Share)
+                    }
                     "z" if command && !mods.shift_key() => {
                         return self.handle_target(EditorHitTarget::Undo)
                     }

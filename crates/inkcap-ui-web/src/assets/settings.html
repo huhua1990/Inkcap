@@ -676,6 +676,7 @@
           </div>
         </div>
         <div id="shareHotkey" class="form-row"></div>
+        <div id="sharePasteHotkey" class="form-row"></div>
         <div class="form-row note">
           <div></div>
           <div class="help-note">仅在可信网络中使用。会话期间通过 HTTP 明文传输。</div>
@@ -978,6 +979,7 @@
     if (key === "clipboard_history") return [cfg.clipboard, "hotkey"];
     // end
     // lan-share
+    if (key === "share_clipboard") return [cfg.lan_share, "quick_paste_hotkey"];
     if (key === "lan_share") return [cfg.lan_share, "hotkey"];
     // end
     return [cfg.hotkeys, key];
@@ -1014,7 +1016,8 @@
     }
     // end
     // lan-share
-    defs.push(["lan_share", "局域网互传"]);
+    defs.push(["lan_share", "局域网互传"], ["share_clipboard", "发送剪贴板到局域网"]);
+    document.getElementById("sharePasteHotkey").innerHTML = hotkeyControls("share_clipboard", "直接发送剪贴板");
     document.getElementById("shareHotkey").innerHTML = hotkeyControls("lan_share", "全局快捷键");
     // end
     function hotkeyControls(k, label) {
@@ -1270,6 +1273,7 @@
   // end
   document.getElementById("resetHkBtn").onclick = () => {
     // lan-share
+    cfg.lan_share.quick_paste_hotkey = "";
     cfg.lan_share.hotkey = isMac ? "Shift+Super+L" : "Control+Shift+L";
     // end
     cfg.hotkeys.fullscreen = isMac ? "Shift+Super+1" : "Control+Shift+1";
