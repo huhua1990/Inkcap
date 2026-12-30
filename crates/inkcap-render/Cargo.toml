@@ -2,7 +2,7 @@
 name = "inkcap-render"
 version.workspace = true
 edition.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 lan-share = []

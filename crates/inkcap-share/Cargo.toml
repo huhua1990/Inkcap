@@ -2,7 +2,7 @@
 name = "inkcap-share"
 version.workspace = true
 edition.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 inkcap-core = { workspace = true, features = ["lan-share"] }
