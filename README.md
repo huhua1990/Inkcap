@@ -9,7 +9,7 @@
 置顶参考图，离线提取文字，录完直接快剪。也可以接入自己的 AI，围绕截图继续提问。
 
 [![最新版本](https://img.shields.io/github/v/release/huhua1990/Inkcap?style=flat&color=3478F6)](https://github.com/huhua1990/Inkcap/releases)
-[![macOS 与 Windows 持续集成](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml?query=branch%3Adev)
+[![macOS 与 Windows 持续集成](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml?query=branch%3Amain)
 [![MITNC 仅限非商业用途](https://img.shields.io/badge/license-MITNC%20%C2%B7%20non--commercial-6854C5)](LICENSE)
 
 [**下载 Inkcap**](#下载与安装)　·　[功能预览](#功能预览)　·　[快捷键](#默认快捷键)　·　[数据与隐私](#数据与隐私)　·　[本地开发](#本地开发)
@@ -33,24 +33,20 @@ Inkcap 使用 Rust 编写，复用系统的文字识别、音视频编码和 Web
 
 **Base** 包含上面的全部截图、标注、识别、AI 和录屏功能。想保存剪贴板历史、使用片段和快链，请选 **Full**。Full 首次启动时默认开启剪贴板监听。
 
-### 正式版 v1.3.0
+### 正式版 v1.4.0
+
+**本版更新**　框选时按住空格移动选区，拖动复制标注，双击修改文字。Full 版支持多个关键词搜索剪贴板。截图历史和编辑器也减少了大图占用的内存。
 
 Apple 芯片 Mac 推荐 ARM64，Intel Mac 请选择通用版。Windows 可以直接安装，也可以下载 ZIP 解压使用。
 
 | 系统 | Base 基础版 | Full 全量版 |
 | --- | --- | --- |
-| macOS · Apple 芯片 | [ARM64 DMG · 3.99 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/Inkcap-1.3.0-arm64.dmg) | [ARM64 DMG · 4.11 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/Inkcap-1.3.0-full-arm64.dmg) |
-| macOS · Intel 与 Apple 芯片 | [通用 DMG · 7.12 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/Inkcap-1.3.0-universal.dmg) | [通用 DMG · 7.62 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/Inkcap-1.3.0-full-universal.dmg) |
-| Windows 10 / 11 x64 · 安装版 | [EXE · 2.11 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/Inkcap-1.3.0-windows-x64-setup.exe) | [EXE · 2.37 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/Inkcap-1.3.0-full-windows-x64-setup.exe) |
-| Windows 10 / 11 x64 · 便携版 | [ZIP · 2.71 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/Inkcap-1.3.0-windows-x64.zip) | [ZIP · 3.14 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/Inkcap-1.3.0-full-windows-x64.zip) |
+| macOS · Apple 芯片 | [ARM64 DMG · 约 3.93 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-arm64.dmg) | [ARM64 DMG · 约 4.15 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-full-arm64.dmg) |
+| macOS · Intel 与 Apple 芯片 | [通用 DMG · 约 7.00 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-universal.dmg) | [通用 DMG · 约 7.72 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-full-universal.dmg) |
+| Windows 10 / 11 x64 · 安装版 | [EXE · 约 2.10 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-windows-x64-setup.exe) | [EXE · 约 2.43 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-full-windows-x64-setup.exe) |
+| Windows 10 / 11 x64 · 便携版 | [ZIP · 约 2.68 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-windows-x64.zip) | [ZIP · 约 3.21 MB](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/Inkcap-1.4.0-full-windows-x64.zip) |
 
-[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.3.0) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.3.0/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
-
-### 开发版 1.4.0
-
-新版支持在框选时按住空格移动选区、拖动复制标注、双击修改文字，以及按多个关键词搜索剪贴板。下方预览由 1.4.0 的界面和渲染器生成，图表、剪贴板内容和 AI 回复均为示例。
-
-登录 GitHub 后，在 [1.4.0 构建页面](https://github.com/huhua1990/Inkcap/actions/runs/52652968275) 的 **Artifacts** 下载 `macos-assets` 或 `windows-assets`。解压后可按文件名选择版本，`-full-` 表示全量版。压缩包内附 SHA-256 校验清单。若产物已过期，可查阅 [dev 打包记录](https://github.com/huhua1990/Inkcap/actions/workflows/release.yml?query=branch%3Adev) 或[自行构建](#本地开发)。
+[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.4.0) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.4.0/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
 
 <details>
 <summary><strong>macOS 安装与权限</strong></summary>
@@ -71,6 +67,8 @@ Apple 芯片 Mac 推荐 ARM64，Intel Mac 请选择通用版。Windows 可以直
 </details>
 
 ## 功能预览
+
+以下预览使用 Inkcap 1.4.0 的界面和渲染器生成，图表、剪贴板内容和 AI 回复均为示例。
 
 ### 截下来，直接用
 
