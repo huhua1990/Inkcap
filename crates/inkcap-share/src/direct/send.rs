@@ -10,7 +10,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use std::{io, time::Duration};
-use tokio::{io::AsyncReadExt, net::TcpStream, sync::watch, time};
+use tokio::{io::AsyncReadExt, net::TcpSocket, sync::watch, time};
 
 const CHUNK: usize = 128 * 1024;
 const STALL: Duration = Duration::from_secs(60);
@@ -21,6 +21,7 @@ pub(super) async fn send(
     item: Arc<Item>,
     id: String,
 ) -> Result<(), String> {
+    let local = shared.state.lock().unwrap().endpoint.ip;
     let text = item.kind == "text";
     let offer = Offer {
         target: peer.id.clone(),
@@ -41,7 +42,7 @@ pub(super) async fn send(
         .header(CONTENT_LENGTH, json.len())
         .body(Full::new(Bytes::from(json)))
         .map_err(|e| e.to_string())?;
-    let token = time::timeout(Duration::from_secs(40), post(&peer, request, true))
+    let token = time::timeout(Duration::from_secs(40), post(peer.addr, local, request, 22))
         .await
         .map_err(|_| "等待对方确认超时")??;
     if !matches!(URL_SAFE_NO_PAD.decode(&token), Ok(bytes) if bytes.len() == 16) {
@@ -98,7 +99,7 @@ pub(super) async fn send(
             .header(CONTENT_LENGTH, size)
             .body(StreamBody::new(chunks))
             .map_err(|e| e.to_string())?;
-        post(&peer, request, false).await
+        post(peer.addr, local, request, 0).await
     };
     tokio::pin!(upload);
     loop {
@@ -117,18 +118,26 @@ pub(super) async fn send(
     }
 }
 
-async fn post<B>(
-    peer: &crate::discovery::Peer,
+pub(crate) async fn post<B>(
+    addr: std::net::SocketAddr,
+    local: std::net::Ipv4Addr,
     request: Request<B>,
-    read_token: bool,
+    response_limit: usize,
 ) -> Result<Bytes, String>
 where
     B: Body<Data = Bytes> + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let socket = TcpStream::connect(peer.addr)
-        .await
-        .map_err(|e| e.to_string())?;
+    let discovery = request.uri().path() == "/api/direct/hello";
+    let socket = TcpSocket::new_v4().map_err(|e| e.to_string())?;
+    socket.bind((local, 0).into()).map_err(|e| e.to_string())?;
+    let socket = socket.connect(addr).await.map_err(|e| {
+        if discovery {
+            format!("无法连接，请核对对方互传面板的地址和端口（{e}）")
+        } else {
+            e.to_string()
+        }
+    })?;
     let (mut sender, connection) = http1::handshake(TokioIo::new(socket))
         .await
         .map_err(|e| e.to_string())?;
@@ -138,6 +147,18 @@ where
             .await
             .map_err(|e| e.to_string())?;
         if response.status() != StatusCode::OK {
+            if discovery {
+                return Err(match response.status() {
+                    StatusCode::NOT_FOUND => {
+                        "对方不支持手动添加，请核对端口或更新对方的 Inkcap".into()
+                    }
+                    StatusCode::GONE => "请打开对方的互传面板，并在设置中开启「允许发现」".into(),
+                    StatusCode::FORBIDDEN => {
+                        "对方拒绝了发现请求，请检查双方是否选择了同一子网的地址".into()
+                    }
+                    status => format!("设备发现失败（{status}）"),
+                });
+            }
             return Err(match response.status() {
                 StatusCode::FORBIDDEN => "对方已拒绝或确认超时".into(),
                 StatusCode::GONE => "对方已停止接收，请重新选择设备".into(),
@@ -147,10 +168,10 @@ where
                 status => format!("直传失败（{status}）"),
             });
         }
-        if !read_token {
+        if response_limit == 0 {
             return Ok(Bytes::new());
         }
-        Limited::new(response.into_body(), 22)
+        Limited::new(response.into_body(), response_limit)
             .collect()
             .await
             .map(|body| body.to_bytes())

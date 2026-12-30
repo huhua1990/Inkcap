@@ -266,10 +266,30 @@ impl ShareController {
                     return Ok(Effect::Feedback("剪贴板内容已发送"));
                 }
             }
-            Action::Server(_, Event::Incoming { summary, reply }) => {
+            Action::Server(
+                _,
+                Event::Incoming {
+                    sender: device,
+                    ip,
+                    name,
+                    size,
+                    text,
+                    deadline,
+                    reply,
+                },
+            ) => {
                 let sender = reply.lock().unwrap_or_else(|err| err.into_inner()).take();
                 if let Some(sender) = sender.filter(|sender| !sender.is_closed()) {
-                    let accepted = inkcap_platform::share::confirm_incoming(&summary);
+                    let request = inkcap_platform::share::Incoming {
+                        sender: &device,
+                        ip,
+                        name: &name,
+                        size,
+                        text,
+                        deadline,
+                    };
+                    let owner = self.panel.as_ref().map(|panel| panel.native_window_ptr());
+                    let accepted = inkcap_platform::share::confirm_incoming(&request, owner);
                     let _ = sender.send(accepted);
                 }
             }
@@ -342,6 +362,12 @@ impl ShareController {
                         save_qr(&folder, svg)?;
                     }
                     return Ok(Effect::Feedback("二维码已保存"));
+                }
+            }
+            Action::Ipc(_, ShareIpc::RefreshPeers) => session.refresh_peers()?,
+            Action::Ipc(_, ShareIpc::AddPeer { address }) => {
+                if session.add_peer(&address)? {
+                    return Ok(Effect::Feedback("设备已在列表中，点击设备卡片即可直传"));
                 }
             }
             Action::Ipc(_, ShareIpc::TargetPeer { id }) => self.select_peer(id)?,

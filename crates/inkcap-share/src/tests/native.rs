@@ -143,23 +143,10 @@ async fn shortcut_checks_pin_and_saves_privately() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires loopback multicast and 2 GiB free disk"]
 async fn native_large_transfer() {
-    use std::net::Ipv4Addr;
     let mut from = Fixture::new();
     let to = Fixture::new();
-    for (fixture, browse) in [(&from, true), (&to, false)] {
-        fixture
-            .session
-            .shared()
-            .discovery
-            .start(
-                Ipv4Addr::LOCALHOST,
-                fixture.peer().addr.port(),
-                "Inkcap".into(),
-                browse,
-                Arc::new(|| {}),
-            )
-            .unwrap();
-    }
+    from.start_discovery(true);
+    to.start_discovery(false);
     let target = to.peer().id;
     until(|| {
         from.session
@@ -243,4 +230,105 @@ async fn discovery_off_blocks_native_offers_but_preserves_browser_access() {
         .request("GET /api/items", &cookie, "", "")
         .await
         .contains("200 OK"));
+}
+
+impl Fixture {
+    fn start_discovery(&self, browse: bool) {
+        self.session
+            .shared()
+            .discovery
+            .start(
+                std::net::Ipv4Addr::LOCALHOST,
+                self.peer().addr.port(),
+                "Test Mac".into(),
+                browse,
+                Arc::new(|| {}),
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn manual_hello_works_both_ways_without_multicast() {
+    let from = Fixture::new();
+    let to = Fixture::new();
+    for fixture in [&from, &to] {
+        fixture.start_discovery(true);
+        fixture.session.shared().discovery.disable_mdns();
+    }
+    from.session
+        .add_peer(&format!("http://{}/", to.host))
+        .unwrap();
+    until(|| {
+        from.session.snapshot()["nearby"][0]["id"] == to.peer().id
+            && to.session.snapshot()["nearby"][0]["id"] == from.peer().id
+    })
+    .await;
+    for fixture in [&from, &to] {
+        assert!(fixture
+            .session
+            .shared()
+            .state
+            .lock()
+            .unwrap()
+            .direct
+            .grants
+            .is_empty());
+        assert_eq!(
+            fixture.session.snapshot()["nearby"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    to.session.set_receive_minutes(-2);
+    assert!(to.session.add_peer(&from.host).is_err());
+    assert!(to.session.refresh_peers().is_err());
+    from.session.add_peer(&to.host).unwrap();
+    until(|| {
+        !from.session.snapshot()["discoveryError"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    assert_eq!(to.session.snapshot()["nearby"], json!([]));
+    assert_eq!(from.session.snapshot()["nearby"], json!([]));
+    assert!(from.session.snapshot()["discoveryError"]
+        .as_str()
+        .unwrap()
+        .contains("允许发现"));
+}
+
+#[tokio::test]
+#[ignore = "requires multicast on the loopback interface"]
+async fn two_daemons_discover_and_withdraw() {
+    let from = Fixture::new();
+    let to = Fixture::new();
+    from.start_discovery(true);
+    to.start_discovery(false);
+    until(|| from.session.snapshot()["nearby"][0]["id"] == to.peer().id).await;
+    assert!(to.session.shared().discovery.peers().is_empty());
+    to.session.stop();
+    until(|| from.session.shared().discovery.peers().is_empty()).await;
+}
+
+#[tokio::test]
+async fn network_change_follows_only_original_adapter_and_rotates_access() {
+    let fixture = Fixture::new();
+    let shared = fixture.session.shared();
+    let old_pin = fixture.session.snapshot()["pin"].clone();
+    let stale = Arc::new(Endpoint {
+        ip: "192.168.1.2".parse().unwrap(),
+        url: "http://192.168.1.2:7890".into(),
+        hostname: None,
+    });
+    shared.state.lock().unwrap().endpoint = stale.clone();
+    let ip = std::net::Ipv4Addr::LOCALHOST;
+    shared.refresh_ips(&stale, Interfaces::from_ordered([(ip, "another".into())]));
+    assert_eq!(fixture.session.snapshot()["ip"], "192.168.1.2");
+    shared.refresh_ips(&stale, Interfaces::from_ordered([(ip, "lo".into())]));
+    assert_eq!(fixture.session.snapshot()["ip"], "127.0.0.1");
+    assert_ne!(fixture.session.snapshot()["pin"], old_pin);
 }

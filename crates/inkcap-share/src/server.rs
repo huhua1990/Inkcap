@@ -49,8 +49,9 @@ pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
             .tasks
             .spawn(watch_network(shared.clone(), net::candidates));
     }
+    let mut expired = false;
     loop {
-        let (busy, idle) = {
+        let (busy, idle, expiry) = {
             let state = shared.state.lock().unwrap();
             let timeout = Duration::from_secs(shared.config.idle_timeout_secs.max(1));
             (
@@ -60,8 +61,13 @@ pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
                     .remaining()
                     .map(Duration::from_secs)
                     .unwrap_or_else(|| timeout.saturating_sub(state.active.elapsed())),
+                state.direct.remaining() == Some(0),
             )
         };
+        if busy && expiry && !expired {
+            shared.sync_discovery();
+        }
+        expired = expiry;
         tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => break,

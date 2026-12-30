@@ -138,7 +138,7 @@ fn to_hwnd(ptr: *mut c_void) -> Option<HWND> {
     }
 }
 
-fn set_corner_preference(hwnd: HWND, pref: i32) {
+pub(crate) fn set_corner_preference(hwnd: HWND, pref: i32) {
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,

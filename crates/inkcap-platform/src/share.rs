@@ -11,22 +11,112 @@ const MAX_EDGE: u32 = 16_384;
 // Limit concurrent full-resolution decodes.
 static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Call on the main UI thread. Only explicit acceptance within 30 seconds succeeds.
-/// A second offer during the native modal loop is declined immediately.
-pub fn confirm_incoming(summary: &str) -> bool {
+pub struct Incoming<'a> {
+    pub sender: &'a str,
+    pub ip: std::net::IpAddr,
+    pub name: &'a str,
+    pub size: u64,
+    pub text: bool,
+    pub deadline: std::time::Instant,
+}
+
+impl Incoming<'_> {
+    fn device(&self) -> &str {
+        let device = self.sender.trim_end_matches('.');
+        device
+            .get(..device.len().saturating_sub(6))
+            .filter(|prefix| {
+                !prefix.is_empty() && device[prefix.len()..].eq_ignore_ascii_case(".local")
+            })
+            .unwrap_or(device)
+    }
+
+    fn size_label(&self) -> String {
+        for (unit, bytes) in [("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1024)] {
+            if self.size >= bytes {
+                return format!("{:.2} {unit}", self.size as f64 / bytes as f64);
+            }
+        }
+        format!("{} 字节", self.size)
+    }
+
+    #[cfg(any(windows, test))]
+    fn kind(&self) -> &'static str {
+        if self.text {
+            return "文字";
+        }
+        let extension = self
+            .name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext)
+            .unwrap_or_default();
+        match extension.to_ascii_lowercase().as_str() {
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "heic" | "heif" | "avif" | "tiff" => {
+                "图片"
+            }
+            "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" => "压缩包",
+            _ => "文件",
+        }
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "{}（{}）请求发送\n{} · {}",
+            self.device(),
+            self.ip,
+            self.name,
+            self.size_label()
+        )
+    }
+}
+
+#[cfg(any(windows, test))]
+fn fit_filename(value: &str, mut fits: impl FnMut(&str) -> bool) -> String {
+    if fits(value) {
+        return value.to_owned();
+    }
+    let chars: Vec<_> = value.chars().collect();
+    let extension = value
+        .rsplit_once('.')
+        .map_or(0, |(_, ext)| ext.chars().count() + 1);
+    let mut low = 0;
+    let mut high = chars.len();
+    let mut best = String::from("…");
+    while low < high {
+        let keep = (low + high) / 2;
+        let suffix = (keep / 3).max(extension).min(keep);
+        let mut candidate: String = chars[..keep - suffix].iter().collect();
+        candidate.push('…');
+        candidate.extend(&chars[chars.len() - suffix..]);
+        if fits(&candidate) {
+            best = candidate;
+            low = keep + 1;
+        } else {
+            high = keep;
+        }
+    }
+    best
+}
+
+/// Call on the main UI thread. The deadline includes time spent waiting for UI dispatch.
+pub fn confirm_incoming(request: &Incoming<'_>, _owner: Option<*mut std::ffi::c_void>) -> bool {
     static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let Ok(_guard) = ACTIVE.try_lock() else {
         return false;
     };
-    let timeout = std::time::Duration::from_secs(30);
-    let start = std::time::Instant::now();
+    let timeout = request
+        .deadline
+        .saturating_duration_since(std::time::Instant::now());
+    if timeout.is_zero() {
+        return false;
+    }
     #[cfg(target_os = "macos")]
-    let accepted = mac::confirm(summary, timeout);
+    let accepted = mac::confirm(&request.summary(), timeout);
     #[cfg(windows)]
-    let accepted = share_confirm::confirm(summary, timeout);
+    let accepted = share_confirm::confirm(request, _owner);
     #[cfg(not(any(windows, target_os = "macos")))]
     let accepted = false;
-    accepted && start.elapsed() < timeout
+    accepted && std::time::Instant::now() < request.deadline
 }
 
 pub fn paste() -> crate::PasteboardSnapshot {
@@ -256,6 +346,34 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incoming_details_and_long_names() {
+        let mut request = Incoming {
+            sender: "我的电脑.LOCAL.",
+            ip: "192.168.1.25".parse().unwrap(),
+            name: "文字",
+            size: 33,
+            text: true,
+            deadline: std::time::Instant::now(),
+        };
+        assert_eq!(request.device(), "我的电脑");
+        assert_eq!(request.size_label(), "33 字节");
+        assert_eq!(request.kind(), "文字");
+        assert!(!confirm_incoming(&request, None));
+        request.text = false;
+        request.name = "截图📷一二三四五六七八.PNG";
+        request.size = 1536;
+        assert_eq!(request.size_label(), "1.50 KB");
+        assert_eq!(request.kind(), "图片");
+        let short = fit_filename(request.name, |s| s.chars().count() <= 9);
+        assert_eq!(short, "截图📷一….PNG");
+        assert_eq!(fit_filename("a&b.zip", |_| true), "a&b.zip");
+        request.name = "项目.zip";
+        assert_eq!(request.kind(), "压缩包");
+        request.name = "图片.png.exe";
+        assert_eq!(request.kind(), "文件");
+    }
 
     #[test]
     fn image_budgets() {

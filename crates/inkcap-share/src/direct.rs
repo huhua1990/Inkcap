@@ -1,6 +1,6 @@
 use super::*;
 use std::{net::IpAddr, time::Duration};
-mod send;
+pub(crate) mod send;
 
 #[derive(serde::Deserialize, Serialize)]
 pub(super) struct Offer {
@@ -149,6 +149,15 @@ impl Shared {
 }
 
 impl Session {
+    pub fn refresh_peers(&self) -> Result<(), String> {
+        self.shared().discovery.refresh()
+    }
+
+    /// Returns true when an existing mDNS-only device can be selected directly.
+    pub fn add_peer(&self, address: &str) -> Result<bool, String> {
+        self.shared().discovery.add(address)
+    }
+
     pub fn target(&self) -> &str {
         &self.1
     }

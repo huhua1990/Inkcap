@@ -3,7 +3,7 @@
 !include "LogicLib.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.6.0"
+  !define APP_VERSION "1.6.1"
 !endif
 !ifndef VARIANT_SUFFIX
   !define VARIANT_SUFFIX ""

@@ -40,6 +40,7 @@ fn priority(name: &str, ip: Ipv4Addr) -> Option<bool> {
 #[derive(Default, PartialEq)]
 pub(crate) struct Interfaces {
     pub ips: Vec<Ipv4Addr>,
+    masks: std::collections::BTreeMap<Ipv4Addr, Ipv4Addr>,
     pub names: std::collections::BTreeMap<Ipv4Addr, String>,
 }
 
@@ -59,17 +60,22 @@ impl Interfaces {
 
 pub(crate) fn candidates() -> Result<Interfaces, String> {
     let mut choices = Vec::new();
+    let mut masks = std::collections::BTreeMap::new();
     for interface in if_addrs::get_if_addrs().map_err(|e| e.to_string())? {
         if let IpAddr::V4(ip) = interface.ip() {
             if let Some(rank) = priority(&interface.name, ip).filter(|_| interface.is_oper_up()) {
+                if let if_addrs::IfAddr::V4(v4) = interface.addr {
+                    masks.insert(ip, v4.netmask);
+                }
                 choices.push((rank, interface.name, ip));
             }
         }
     }
     choices.sort();
-    Ok(Interfaces::from_ordered(
-        choices.into_iter().map(|(_, name, ip)| (ip, name)),
-    ))
+    let mut interfaces =
+        Interfaces::from_ordered(choices.into_iter().map(|(_, name, ip)| (ip, name)));
+    interfaces.masks = masks;
+    Ok(interfaces)
 }
 
 impl Endpoint {

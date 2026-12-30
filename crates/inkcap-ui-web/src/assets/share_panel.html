@@ -106,6 +106,8 @@ dialog .line { justify-content:flex-end }
 #scan { max-width:95vw; text-align:center }
 #largeQr { display:block; width:min(70vw,65vh); aspect-ratio:1; background:white; padding:8px; margin:8px auto }
 #destinations { margin:0 14px 10px; flex:none }
+#peerAddress { width:100%; user-select:text; -webkit-user-select:text; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:9px; margin:6px 0 14px }
+#peerActions button { font-size:12px; padding:2px 4px }
 #targets { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:5px; max-height:101px; overflow:auto; margin-top:6px }
 .target { display:flex; align-items:center; gap:7px; height:48px; padding:5px 8px; text-align:left; color:var(--text); border:1px solid var(--border); border-radius:9px }
 .target span { display:block }
@@ -163,7 +165,13 @@ dialog .line { justify-content:flex-end }
     </div>
   </header>
   <section id="destinations" aria-label="发送目标">
-    <div id="destination" class="ellipsis" role="status">发送目标</div>
+    <div class="line">
+      <div id="destination" class="ellipsis" role="status">发送目标</div>
+      <div id="peerActions" class="line" hidden>
+        <button id="refreshPeers" title="刷新附近设备">刷新</button>
+        <button id="addPeer">手动添加</button>
+      </div>
+    </div>
     <div id="targets" role="group" aria-label="选择发送目标"></div>
     <div id="discoveryError" class="danger" role="alert" hidden></div>
   </section>
@@ -199,6 +207,15 @@ dialog .line { justify-content:flex-end }
   </div>
 </main>
 <div id="menu" hidden role="menu"></div>
+<dialog id="manualPeer">
+  <form id="peerForm">
+    <strong>手动添加设备</strong>
+    <p>如果设备已在「发送目标」中，直接点击设备卡片即可。否则输入对方 Inkcap 互传面板上的地址，默认端口为 7890。</p>
+    <label for="peerAddress">设备地址</label>
+    <input id="peerAddress" placeholder="192.168.1.9:7890" autocomplete="off" maxlength="64" required autofocus>
+    <div class="line"><button type="button" data-close>取消</button><button class="primary" type="submit">查找设备</button></div>
+  </form>
+</dialog>
 <dialog id="devices">
   <header><strong>已授权设备</strong><button data-close>关闭</button></header>
   <div id="peers"></div>
@@ -350,6 +367,26 @@ function renderTargets() {
   if (!nearby.length) list.append(element('small','muted',receiveMinutes === -2 ? '设备发现已关闭' : '暂无附近设备'));
   list.scrollTop = scrollTop;
 }
+$('refreshPeers').onclick = () => {
+  post('refresh_peers');
+  $('refreshPeers').disabled = true;
+  $('refreshPeers').textContent = '刷新中…';
+  setTimeout(() => {
+    $('refreshPeers').disabled = false;
+    $('refreshPeers').textContent = '刷新';
+  }, 3000);
+};
+$('addPeer').onclick = () => {
+  $('manualPeer').showModal();
+  $('peerAddress').select();
+};
+$('peerForm').onsubmit = event => {
+  event.preventDefault();
+  const address = $('peerAddress').value.trim();
+  if (!address) return;
+  $('manualPeer').close();
+  post('add_peer', {address});
+};
 function renderDiscovery(state) {
   nearby = state.nearby || [];
   // Only an explicit public selection can release an offline private target.
@@ -358,6 +395,8 @@ function renderDiscovery(state) {
     targetName = '';
   }
   receiveMinutes = state.receiveMinutes ?? 0;
+  $('peerActions').hidden = receiveMinutes === -2;
+  if (receiveMinutes === -2) $('manualPeer').close();
   $('discoveryError').textContent = state.discoveryError || '';
   $('discoveryError').hidden = !state.discoveryError;
   renderTargets();

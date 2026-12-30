@@ -37,22 +37,22 @@ Inkcap 使用 Rust 编写，复用系统的文字识别、音视频编码和 Web
 
 **Base** 支持截图、标注、贴图、OCR、AI 和录屏。**Full** 额外提供局域网互传、剪贴板历史、片段和快链。Full 首次启动时默认开启剪贴板监听。
 
-### 正式版 v1.6.0
+### 正式版 v1.6.1
 
-**Full 新增局域网电脑直传与设备发现**：同一局域网内打开互传面板即可自动发现附近 Inkcap 设备，支持选设备或拖放文件/文件夹直传；接收端由系统弹窗逐个确认（30 秒超时自动拒绝），直传记录仅保存在接收端，与浏览器共享区隔离。
+**Full 版改进了局域网设备发现。** 两台电脑只有一端能发现对方时，Inkcap 会尝试反向连接。面板支持刷新、按地址手动添加和重连最近设备。已通过自动发现加入列表的旧版设备可直接选中。
 
-**灵活控制可见性与快捷指令**：支持在「设置 → 局域网互传 → 允许发现」配置关闭、仅面板打开时、限时（10 / 30 / 60 分钟）或整个会话期间后台接收；提供 iPhone 分享菜单快捷指令。本版本同时包含 v1.5.1 / v1.5.2 的全部 Windows 修复（截图黑屏、录屏 HUD 定位与停止死锁、GIF 时长、编辑器文字/IME 输入、缩略卡色彩、提示气泡显示与 RGB 取色复制）。
+**Windows 接收弹窗** 分行显示设备名、IP、文件名和大小，支持深色模式和高 DPI。倒计时最后 5 秒会突出提醒，30 秒后自动拒绝。建议两端都更新到 v1.6.1 Full，以使用双向发现和手动添加。
 
 Apple 芯片 Mac 推荐 ARM64，Intel Mac 请选择通用版。Windows 可以直接安装，也可以下载 ZIP 解压使用。
 
 | 系统 | Base 基础版 | Full 全量版 |
 | --- | --- | --- |
-| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-full-arm64.dmg) |
-| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-full-universal.dmg) |
-| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-full-windows-x64-setup.exe) |
-| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-full-windows-x64.zip) |
+| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-full-arm64.dmg) |
+| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-full-universal.dmg) |
+| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-full-windows-x64-setup.exe) |
+| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-full-windows-x64.zip) |
 
-[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.6.0) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
+[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.6.1) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
 
 <details>
 <summary><strong>macOS 安装与权限</strong></summary>
@@ -139,6 +139,7 @@ Full 版可在可信局域网内免登录收发原图、文字和文件，支持
 ![局域网互传面板：左侧展示扫码二维码、局域网地址与 PIN，右侧可选择附近 Inkcap 设备直传或会话共享并查看收发记录](docs/assets/share.png)
 
 - **电脑直传**　两台电脑均打开互传面板即可发现附近设备，选中设备或直接将文件/文件夹拖到设备上发送；接收端弹出系统窗口逐个确认（30 秒超时自动拒绝），直传记录仅保留在接收端。
+- **找不到设备时**　点击发送目标旁的「刷新」，或选「手动添加」输入对方互传面板上的地址，如 `192.168.1.9:7890`。省略端口时默认使用 7890。连接成功后，选中目标再发送。
 - **扫码与 PIN 共享**　手机扫码或另一台电脑用浏览器输入地址与 4 位 PIN 加入会话；支持拍照、相册、文件、文件夹上传（单文件默认上限 2 GiB）、断网重试与多选打包下载。
 - **直接衔接后续处理**　右键收到的图片可编辑、转 PNG、贴图、OCR 或问 AI；iPhone 也可配合 [分享菜单快捷指令](docs/shortcuts/README.md) 快速发送。
 
@@ -146,6 +147,7 @@ Full 版可在可信局域网内免登录收发原图、文字和文件，支持
 <summary>发现范围、连接与安全说明</summary>
 
 - **允许发现**：默认仅在互传面板打开时搜索与广播；可在「设置 → 局域网互传 → 允许发现」设为关闭，或选择 10 / 30 / 60 分钟及「整个会话期间」用于后台接收。
+- **附近设备**　新版支持 mDNS、UDP 子网广播和 HTTP 双向发现。最多缓存 10 个最近验证成功的地址，有效期 30 天，重新连接时会再次验证。
 - **网络与文件**：多网卡时请选择同一子网的 IP，首次使用请允许本地网络访问（Windows 选择专用网络）。拖入桌面面板的文件夹会自动打包为 ZIP，浏览器上传文件夹会按相对路径逐个保存。
 - **权限与生命周期**：点击设备数可单独撤销授权，刷新口令可断开全部设备；隐藏窗口可保留会话，默认空闲 10 分钟自动结束。HTTP 为明文传输，请仅在可信局域网中使用并妥善保管二维码和 PIN。
 

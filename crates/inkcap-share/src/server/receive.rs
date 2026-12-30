@@ -20,6 +20,15 @@ impl Connection {
                 return Err(Status::GONE);
             }
         }
+        if path == "/api/direct/hello" {
+            let bytes = collect(body, 1024, None).await?;
+            let state = self.shared.state.lock().unwrap();
+            if !state.available() || !state.direct.enabled() || self.generation.is_cancelled() {
+                return Err(Status::GONE);
+            }
+            let response = self.shared.discovery.hello(self.ip, &bytes)?;
+            return Ok(reply(Status::OK, response));
+        }
         if path == "/api/direct/offer" {
             return self.offer(body).await;
         }
@@ -95,18 +104,20 @@ impl Connection {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Status::TOO_MANY_REQUESTS)?;
-        let summary = format!(
-            "{}（{}）请求发送\n{} · {} 字节",
-            offer.sender, self.ip, offer.name, offer.size
-        );
+        let deadline = Instant::now() + Duration::from_secs(30);
         let (sender, decision) = tokio::sync::oneshot::channel();
         *self.progress.lock().unwrap() = time::Instant::now();
         (self.shared.notify)(Event::Incoming {
-            summary,
+            sender: offer.sender.clone(),
+            ip: self.ip,
+            name: offer.name.clone(),
+            size: offer.size,
+            text: offer.text,
+            deadline,
             reply: Arc::new(Mutex::new(Some(sender))),
         });
         if !matches!(
-            time::timeout(Duration::from_secs(30), decision).await,
+            time::timeout_at(deadline.into(), decision).await,
             Ok(Ok(true))
         ) {
             return Err(Status::FORBIDDEN);

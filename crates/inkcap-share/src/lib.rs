@@ -54,7 +54,12 @@ pub enum Event {
     Progress,
     Received(String),
     Incoming {
-        summary: String,
+        sender: String,
+        ip: std::net::IpAddr,
+        name: String,
+        size: u64,
+        text: bool,
+        deadline: Instant,
         reply: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
     },
     DirectSent,
@@ -105,6 +110,7 @@ struct State {
     items: VecDeque<Arc<Item>>,
     temporary: HashMap<PathBuf, Weak<tempfile::TempPath>>,
     interfaces: Arc<Interfaces>,
+    adapter: String,
     text_bytes: u64,
     clients: HashMap<String, usize>,
     transfers: HashMap<String, Transfer>,
@@ -286,14 +292,70 @@ impl Shared {
         (self.notify)(received.map_or(Event::Changed, Event::Received));
     }
 
-    fn refresh_ips(&self, endpoint: &Arc<Endpoint>, interfaces: Interfaces) {
-        let mut state = self.state.lock().unwrap();
-        if state.listener.is_some()
-            && Arc::ptr_eq(endpoint, &state.endpoint)
-            && *state.interfaces != interfaces
+    fn bind_address(
+        self: &Arc<Self>,
+        previous: Arc<Endpoint>,
+        pin: String,
+        interfaces: Interfaces,
+        ip: String,
+    ) -> Result<(), String> {
+        let shared = self;
+        let (endpoint, listener) =
+            Endpoint::bind(&interfaces.ips, Some(ip), shared.config.preferred_port)?;
+        let listener = {
+            let _runtime = shared.runtime.enter();
+            TcpListener::from_std(listener).map_err(|e| e.to_string())?
+        };
+        let auth = Auth::new(&endpoint.url, &pin);
         {
+            // A transfer, rotation or another rebind may have won the race while binding.
+            let mut state = shared.state.lock().unwrap();
+            state.can_rebind()?;
+            if !Arc::ptr_eq(&previous, &state.endpoint) || pin != state.auth.pin {
+                return Err("会话已更新，请重新选择网络地址".into());
+            }
+            state.listener = Some(listener);
+            state.adapter = interfaces.names[&endpoint.ip].clone();
+            state.interfaces = Arc::new(interfaces);
+            state.endpoint = Arc::new(endpoint);
+            state.rotate(&shared.shutdown, auth);
+        }
+        shared.sync_discovery();
+        shared.rebound.notify_one();
+        (shared.notify)(Event::Changed);
+        Ok(())
+    }
+
+    fn refresh_ips(self: &Arc<Self>, endpoint: &Arc<Endpoint>, interfaces: Interfaces) {
+        let mut state = self.state.lock().unwrap();
+        if !state.available() || !Arc::ptr_eq(endpoint, &state.endpoint) {
+            return;
+        }
+        let missing = !interfaces.ips.contains(&endpoint.ip);
+        if missing && state.direct.enabled() && state.transfers.is_empty() {
+            // Only follow DHCP on the selected adapter. Other networks require explicit selection.
+            let mut matches = interfaces
+                .names
+                .iter()
+                .filter(|(_, name)| **name == state.adapter);
+            if let Some((&ip, _)) = matches.next() {
+                if matches.next().is_none() {
+                    let pin = state.auth.pin.clone();
+                    drop(state);
+                    if let Err(error) =
+                        self.bind_address(endpoint.clone(), pin, interfaces, ip.to_string())
+                    {
+                        discovery::trace(error);
+                        self.sync_discovery();
+                    }
+                    return;
+                }
+            }
+        }
+        if *state.interfaces != interfaces {
             state.interfaces = Arc::new(interfaces);
             drop(state);
+            self.sync_discovery();
             (self.notify)(Event::Changed);
         }
     }
@@ -379,6 +441,7 @@ impl Session {
             direct: direct::Control::new(config.discovery_minutes),
             auth: Auth::new(&endpoint.url, ""),
             generation: shutdown.child_token(),
+            adapter: interfaces.names[&endpoint.ip].clone(),
             interfaces: Arc::new(interfaces),
             temporary: HashMap::new(),
             endpoint: Arc::new(endpoint),
@@ -418,7 +481,7 @@ impl Session {
         Ok(Self(Arc::new(Owner { shared }), String::new()))
     }
 
-    fn shared(&self) -> &Shared {
+    fn shared(&self) -> &Arc<Shared> {
         &self.0.shared
     }
 
@@ -458,29 +521,7 @@ impl Session {
         } else {
             net::candidates()?
         };
-        let (endpoint, listener) =
-            Endpoint::bind(&interfaces.ips, Some(ip), shared.config.preferred_port)?;
-        let listener = {
-            let _runtime = shared.runtime.enter();
-            TcpListener::from_std(listener).map_err(|e| e.to_string())?
-        };
-        let auth = Auth::new(&endpoint.url, &pin);
-        {
-            // A transfer, rotation or another rebind may have won the race while binding.
-            let mut state = shared.state.lock().unwrap();
-            state.can_rebind()?;
-            if !Arc::ptr_eq(&previous, &state.endpoint) || pin != state.auth.pin {
-                return Err("会话已更新，请重新选择网络地址".into());
-            }
-            state.listener = Some(listener);
-            state.interfaces = Arc::new(interfaces);
-            state.endpoint = Arc::new(endpoint);
-            state.rotate(&shared.shutdown, auth);
-        }
-        self.0.shared.sync_discovery();
-        shared.rebound.notify_one();
-        (shared.notify)(Event::Changed);
-        Ok(())
+        self.0.shared.bind_address(previous, pin, interfaces, ip)
     }
 
     pub fn progress(&self) -> Value {
@@ -529,12 +570,13 @@ impl Session {
             .into_iter()
             .map(|(name, id, online)| json!({"id":id,"name":name,"online":online}))
             .collect();
+        let (nearby, lookup_error) = shared.discovery.snapshot();
         let mut snapshot = json!({
             "devices": devices,
-            "nearby":shared.discovery.peers(),
+            "nearby":nearby,
             "target":self.1,
             "receiveMinutes":minutes,
-            "discoveryError":error,
+            "discoveryError": if error.is_empty() {lookup_error} else {error},
             "directTransfers":direct,
             "url": endpoint.url,
             "hostname": endpoint.hostname,

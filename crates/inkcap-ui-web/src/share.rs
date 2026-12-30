@@ -46,6 +46,10 @@ pub enum ShareIpc {
     ConvertPng {
         id: String,
     },
+    RefreshPeers,
+    AddPeer {
+        address: String,
+    },
     TargetPeer {
         id: String,
     },
