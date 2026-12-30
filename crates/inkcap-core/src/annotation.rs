@@ -327,6 +327,7 @@ struct Translation {
 enum Edit {
     Remove(usize),
     Insert(usize, Annotation),
+    Replace(usize, Annotation),
     Move(Translation),
     Clear,
     Restore(Vec<Annotation>),
@@ -336,7 +337,7 @@ impl Edit {
     fn bytes(&self) -> usize {
         size_of::<Self>()
             + match self {
-                Self::Insert(_, item) => item.heap_bytes(),
+                Self::Insert(_, item) | Self::Replace(_, item) => item.heap_bytes(),
                 Self::Restore(items) => {
                     items.capacity() * size_of::<Annotation>()
                         + items.iter().map(Annotation::heap_bytes).sum::<usize>()
@@ -351,6 +352,9 @@ impl Edit {
             Self::Insert(index, item) => {
                 items.insert(index, item);
                 Self::Remove(index)
+            }
+            Self::Replace(index, item) => {
+                Self::Replace(index, mem::replace(&mut items[index], item))
             }
             Self::Move(mut delta) => {
                 items[delta.index].translate(delta.dx, delta.dy);
@@ -481,6 +485,25 @@ impl SceneGraph {
         self.changed();
     }
 
+    pub fn update_text(&mut self, index: usize, value: String) {
+        let Some(Annotation::Text { text, pos, color, size }) = self.items.get(index) else {
+            return;
+        };
+        if text == &value || value.trim().is_empty() {
+            return;
+        }
+        let replacement = Annotation::Text {
+            text: value,
+            pos: *pos,
+            color: *color,
+            size: *size,
+        };
+        self.finish_move();
+        let original = mem::replace(&mut self.items[index], replacement);
+        self.record(Edit::Replace(index, original));
+        self.changed();
+    }
+
     pub fn delete_selected(&mut self) -> bool {
         let Some(index) = self.selected_index.take().filter(|&i| i < self.items.len()) else {
             return false;
@@ -594,6 +617,26 @@ mod tests {
             color: PRESET_COLORS[0],
             size: StrokeSize::Medium,
         }
+    }
+
+    #[test]
+    fn changing_text_preserves_layer_order_and_undo() {
+        let mut scene = SceneGraph::new();
+        let label = Annotation::Text {
+            pos: Point::new(1.0, 3.0),
+            text: "旧".into(),
+            color: PRESET_COLORS[2],
+            size: StrokeSize::Large,
+        };
+        scene.push(label.clone());
+        scene.push(step(1));
+        scene.update_text(0, "新".into());
+        let edited = scene.items().to_vec();
+        assert!(scene.undo());
+        assert_eq!(scene.items(), &[label, step(1)]);
+        scene.update_text(0, "旧".into());
+        assert!(scene.redo());
+        assert_eq!(scene.items(), edited);
     }
 
     #[test]

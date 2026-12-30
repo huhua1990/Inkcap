@@ -115,7 +115,10 @@
     content: ""; width: 14px; height: 14px; background: #fff;
     border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.25);
   }
-  .fr > .chk:only-child input:checked + .box::after { margin-left: auto; }
+  .fr > .chk:only-child input:checked + .box::after { transform: translateX(13px); }
+  @media (prefers-reduced-motion: no-preference) {
+    .fr > .chk:only-child .box::after { transition: transform 150ms ease; }
+  }
   .form-row {
     display: grid;
     grid-template-columns: 39% minmax(0, 1fr);
@@ -251,13 +254,27 @@
     position: fixed; bottom: 10px; left: 16px; padding: 6px 12px; border-radius: 8px;
     background: rgba(28, 29, 33, 0.90); color: #fff; font-size: 11.5px;
     display: inline-flex; align-items: center; gap: 6px;
-    opacity: 0; transform: translateY(6px); pointer-events: none; transition: all 0.14s;
+    opacity: 0; transform: translateY(6px); pointer-events: none; max-width: calc(100% - 32px); overflow-wrap: anywhere; transition: opacity 0.14s, transform 0.14s;
   }
+  @media (prefers-reduced-motion: reduce) {
+    .pane.active { animation: none; }
+    .ptab, .toast, .soft-btn { transition: none; }
+  }
+  .toast.error svg { display: none; }
+  .toast.error { background: #ad3030; }
   .toast.show { opacity: 1; transform: none; }
+  dialog {
+    width: 320px; padding: 18px; border-radius: 14px; border: 1px solid var(--border);
+    color: var(--text); background: var(--panel); box-shadow: 0 14px 42px #0003;
+  }
+  dialog::backdrop { background: rgba(0,0,0,.26); }
+  dialog p { margin: 0 0 16px; line-height: 1.6; font-size: 13px; }
+  dialog form { display: flex; justify-content: flex-end; gap: 10px; }
+  dialog #confirmAction { color: var(--danger); }
 </style>
 </head>
 <body>
-  <nav class="tabs-bar">
+  <nav class="tabs-bar" role="tablist" aria-label="设置分类">
     <button class="ptab active" data-pane="general">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="12 2 20 7 20 17 12 22 4 17 4 7"/><circle cx="12" cy="12" r="3"/></svg>
       常规
@@ -644,7 +661,28 @@
     <span id="toastTxt">已保存</span>
   </div>
 
+  <dialog id="confirmDialog" aria-labelledby="confirmText">
+    <p id="confirmText"></p>
+    <form method="dialog">
+      <button class="soft-btn" value="cancel" autofocus>取消</button>
+      <button class="soft-btn" value="confirm" id="confirmAction">清空</button>
+    </form>
+  </dialog>
+
 <script>
+  const confirmation = document.getElementById("confirmDialog");
+  function askConfirmation(message, label, onConfirm) {
+    if (confirmation.open) return;
+    document.getElementById("confirmText").textContent = message;
+    document.getElementById("confirmAction").textContent = label;
+    confirmation.returnValue = "";
+    confirmation.onclose = () => {
+      confirmation.onclose = null;
+      if (confirmation.returnValue === "confirm") onConfirm();
+    };
+    confirmation.showModal();
+  }
+
   for (const field of document.querySelectorAll(".form-row .mac-in, .form-row select")) {
     if (!field.hasAttribute("aria-label")) {
       field.setAttribute("aria-label", field.closest(".form-row").querySelector(".fl").textContent);
@@ -660,18 +698,64 @@
   let recKey = null;
   let tt = null;
 
-  function toast(m = "已自动保存") {
+  let revision = 0;
+  let savedMessage = "";
+  let providerId;
+  let pendingAi = null;
+  const keyField = document.getElementById("provKey");
+  const aiButton = document.getElementById("saveAiBtn");
+
+  function toast(m, error = false) {
     document.getElementById("toastTxt").textContent = m;
     const t = document.getElementById("toast");
+    t.classList.toggle("error", error);
     t.classList.add("show");
     clearTimeout(tt);
-    tt = setTimeout(() => t.classList.remove("show"), 1500);
+    tt = setTimeout(() => t.classList.remove("show"), error ? 4500 : 1200);
   }
   function commitCfg(msg) {
     if (!cfg) return;
-    sendIpc({ action: "save_config", config: cfg });
-    if (msg) toast(msg);
+    savedMessage = msg;
+    sendIpc({ action: "save_config", config: cfg, revision: ++revision });
   }
+
+  window.__inkcapSettingsResult = ([action, value, error]) => {
+    if (action === "rollback") {
+      const [failed, previous, previousConflicts] = value;
+      if (failed !== revision) return;
+      window.__inkcapLoadSettings(previous, previousConflicts, true);
+    } else if (action === "ai") {
+      aiButton.disabled = false;
+      if (!error && pendingAi) {
+        cfg.ai = pendingAi.ai;
+        if (providerId === cfg.ai.active_provider && keyField.value === pendingAi.key) keyField.value = "";
+        toast("AI 配置已保存");
+      }
+      pendingAi = null;
+    } else if (action === "saved") {
+      if (value !== revision) return;
+      if (!error && savedMessage) toast(savedMessage);
+    } else if (action === "conflicts") {
+      conflicts = value;
+      renderHotkeys();
+    } else if (action === "login") {
+      cfg.general.launch_at_login = value;
+      document.getElementById("launchLogin").checked = value;
+    } else if (action === "folder") {
+      cfg.general.save_dir = value;
+      document.getElementById("saveDirText").textContent = value;
+      requestAnimationFrame(syncWindowHeight);
+    } else if (action === "confirmClear") {
+      const [keep, ids, pinned] = value;
+      if (!ids.length) return toast("没有可清空的记录");
+      const scope = keep ? `非钉选记录？将保留 ${pinned} 条钉选记录` : `历史记录？其中包含 ${pinned} 条钉选记录`;
+      askConfirmation(`清空全部 ${ids.length} 条${scope}。此操作无法撤销。`, keep ? "清空" : "清空全部",
+        () => sendIpc({ action: "clear_clipboard_history", keep_pinned: keep, ids }));
+    } else if (action === "cleared" && !error) {
+      toast(`已清空 ${value} 条记录`);
+    }
+    if (error) toast(error, true);
+  };
 
   function syncWindowHeight() {
     const tabsBar = document.querySelector(".tabs-bar");
@@ -683,15 +767,44 @@
     sendIpc({ action: "resize_height", height: target });
   }
 
-  document.querySelectorAll(".ptab").forEach(btn => {
-    btn.onclick = () => {
+  const tabs = [...document.querySelectorAll(".ptab")];
+  function setTabState(tab, active) {
+    tab.classList.toggle("active", active);
+    tab.tabIndex = active ? 0 : -1;
+    tab.setAttribute("aria-selected", String(active));
+    document.getElementById("pane-" + tab.dataset.pane).classList.toggle("active", active);
+  }
+
+  tabs.forEach(tab => {
+    const pane = document.getElementById("pane-" + tab.dataset.pane);
+    tab.id ||= "tab-" + tab.dataset.pane;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", pane.id);
+    pane.setAttribute("role", "tabpanel");
+    pane.setAttribute("aria-labelledby", tab.id);
+    setTabState(tab, tab.classList.contains("active"));
+    tab.onclick = () => {
       if (recKey) { recKey = null; renderHotkeys(); }
-      document.querySelectorAll(".ptab").forEach(b => b.classList.remove("active"));
-      document.querySelectorAll(".pane").forEach(p => p.classList.remove("active"));
-      btn.classList.add("active");
-      document.getElementById("pane-" + btn.dataset.pane).classList.add("active");
+      if (tab.classList.contains("active")) return;
+      tabs.forEach(item => setTabState(item, item === tab));
       document.querySelector("main").scrollTop = 0;
       requestAnimationFrame(syncWindowHeight);
+    };
+    tab.onkeydown = e => {
+      if (recKey || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const visible = tabs.filter(item => item.offsetWidth > 0);
+      const index = visible.indexOf(tab);
+      let next;
+      switch (e.key) {
+        case "ArrowLeft": next = (index + visible.length - 1) % visible.length; break;
+        case "ArrowRight": next = (index + 1) % visible.length; break;
+        case "Home": next = 0; break;
+        case "End": next = visible.length - 1; break;
+        default: return;
+      }
+      e.preventDefault();
+      visible[next].focus();
+      visible[next].click();
     };
   });
 
@@ -707,7 +820,8 @@
   document.querySelectorAll("[data-tok]").forEach(btn => {
     btn.onclick = () => {
       const inp = document.getElementById("tplInput");
-      inp.value = inp.value + btn.dataset.tok;
+      inp.setRangeText(btn.dataset.tok, inp.selectionStart, inp.selectionEnd, "end");
+      inp.focus();
       cfg.general.filename_template = inp.value;
       updateTplExample();
       commitCfg("已更新命名模板");
@@ -772,7 +886,7 @@
   }
 
   window.addEventListener("keydown", (e) => {
-    if (!recKey || !cfg) return;
+    if (confirmation.open || !recKey || !cfg) return;
     e.preventDefault(); e.stopPropagation();
     if (e.key === "Escape") { recKey = null; renderHotkeys(); return; }
     const spec = eventToSpec(e);
@@ -803,7 +917,7 @@
       const val = k === "clipboard_history" ? (cfg.clipboard ? (cfg.clipboard.hotkey || "") : "") : (cfg.hotkeys[k] || "");
       const shown = escapeHtml(fmtHotkey(val));
       const isRec = recKey === k;
-      const cf = conflicts[k] ? `<span class="conflict-tag">冲突</span>` : "";
+      const cf = conflicts[k] ? `<span class="conflict-tag" title="${escapeHtml(conflicts[k])}">冲突</span>` : "";
       return `
         <div class="hk-row">
           <div class="fl">${label}${cf}</div>
@@ -838,7 +952,7 @@
   }
 
   function renderProviders() {
-    const active = cfg.ai.active_provider;
+    const active = providerId;
     document.getElementById("provGrid").innerHTML = cfg.ai.providers.map(p => {
       const sub = p.is_local
         ? "本地免 Key · Ollama 等"
@@ -851,10 +965,18 @@
     `;
     }).join("");
     document.querySelectorAll("[data-pid]").forEach(b => b.onclick = () => {
-      if (cfg.ai.active_provider === b.dataset.pid) return;
-      document.getElementById("provKey").value = "";
-      cfg.ai.active_provider = b.dataset.pid;
-      renderProviders();
+      if (pendingAi || providerId === b.dataset.pid) return;
+      const switchProvider = () => {
+        keyField.value = "";
+        providerId = b.dataset.pid;
+        renderProviders();
+      };
+      if (cur && (keyField.value || document.getElementById("provUrl").value !== cur.base_url ||
+          document.getElementById("provModel").value !== cur.model)) {
+        askConfirmation("切换服务将丢弃当前服务尚未保存的修改。继续切换？", "放弃并切换", switchProvider);
+      } else {
+        switchProvider();
+      }
     });
     const cur = cfg.ai.providers.find(x => x.id === active) || cfg.ai.providers[0];
     if (cur) {
@@ -865,7 +987,7 @@
     }
   }
 
-  window.__inkcapLoadSettings = (c, cf) => {
+  window.__inkcapLoadSettings = (c, cf, keepDraft = false) => {
     cfg = c; conflicts = cf || {};
     document.getElementById("showMagnifier").checked = c.general.show_magnifier;
     document.getElementById("rememberSel").checked = c.general.remember_last_selection;
@@ -879,7 +1001,9 @@
     document.getElementById("saveDirText").textContent = c.general.save_dir;
     document.querySelectorAll('input[name="saveFmt"]').forEach(r => r.checked = r.value === c.general.save_format);
     document.getElementById("downscale1x").checked = c.general.downscale_retina_1x;
-    document.getElementById("tplInput").value = c.general.filename_template;
+    const template = document.getElementById("tplInput");
+    template.value = c.general.filename_template;
+    template.setSelectionRange(template.value.length, template.value.length);
     updateTplExample();
 
     document.getElementById("ocrLang").value = c.general.ocr_language || "zh-Hans";
@@ -891,7 +1015,11 @@
     document.getElementById("colorFmt").value = c.general.color_copy_format;
     document.getElementById("histLimit").value = c.general.memory_history_limit;
 
-    document.getElementById("maxEdge").value = String(c.ai.max_image_edge);
+    if (!keepDraft) {
+      providerId = c.ai.providers.find(p => p.id === c.ai.active_provider)?.id || c.ai.providers[0]?.id;
+      document.getElementById("maxEdge").value = String(c.ai.max_image_edge);
+      renderProviders();
+    }
     document.getElementById("recFmt").value = c.recording.default_format;
     document.getElementById("recCodec").value = c.recording.codec || "hevc";
     document.getElementById("recQuality").value = c.recording.quality || "balanced";
@@ -913,15 +1041,15 @@
     }
 
     renderHotkeys();
-    renderProviders();
     requestAnimationFrame(syncWindowHeight);
   };
 
   window.__inkcapUpdateClipboardMeta = (meta) => {
     if (!meta) return;
     const badge = document.getElementById("cbAxBadge");
+    badge.title = meta.accessibility_trusted ? "支持直贴与自动展开" : "授权后支持直贴与自动展开";
     if (meta.accessibility_trusted) {
-      badge.textContent = "已授权 · 支持直贴与自动展开";
+      badge.textContent = "已授权 · 支持直贴";
       badge.style.background = "var(--ok-bg)";
       badge.style.color = "var(--ok-fg)";
     } else {
@@ -983,7 +1111,7 @@
 
   document.getElementById("openSysBtn").onclick = () => sendIpc({ action: "open_system_shortcuts" });
   document.getElementById("pickDirBtn").onclick = () => sendIpc({ action: "pick_save_folder" });
-  document.getElementById("cbEnabled").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.enabled = e.target.checked; commitCfg(e.target.checked ? "剪贴板工具已启用" : "剪贴板工具已关闭并释放资源"); } };
+  document.getElementById("cbEnabled").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.enabled = e.target.checked; commitCfg("已保存"); } };
   document.getElementById("cbAutoExpand").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.snippet_auto_expand = e.target.checked; commitCfg("已保存"); } };
   bindLimit("cbMaxHist", "clipboard", "max_history", 200);
   bindLimit("cbMaxImg", "clipboard", "max_images", 30);
@@ -991,8 +1119,8 @@
   document.getElementById("cbIdleTtl").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.panel_idle_ttl_secs = Number(e.target.value); commitCfg("已保存"); } };
   document.getElementById("cbOpenAxBtn").onclick = () => sendIpc({ action: "open_accessibility_settings" });
   document.getElementById("cbRefreshAxBtn").onclick = () => sendIpc({ action: "refresh_accessibility_status" });
-  document.getElementById("cbClearUnpinnedBtn").onclick = () => { sendIpc({ action: "clear_clipboard_history", keep_pinned: true }); toast("已清空非钉选记录"); };
-  document.getElementById("cbClearAllBtn").onclick = () => { sendIpc({ action: "clear_clipboard_history", keep_pinned: false }); toast("已清空全部记录"); };
+  document.getElementById("cbClearUnpinnedBtn").onclick = () => sendIpc({ action: "prepare_clear_history", keep_pinned: true });
+  document.getElementById("cbClearAllBtn").onclick = () => sendIpc({ action: "prepare_clear_history", keep_pinned: false });
   document.getElementById("resetHkBtn").onclick = () => {
     cfg.hotkeys.fullscreen = isMac ? "Shift+Super+1" : "Control+Shift+1";
     cfg.hotkeys.capture = isMac ? "Alt+Super+A" : "Control+Shift+A";
@@ -1008,18 +1136,18 @@
     renderHotkeys();
     commitCfg("已恢复默认快捷键");
   };
-  document.getElementById("saveAiBtn").onclick = () => {
-    const id = cfg.ai.active_provider;
-    cfg.ai.max_image_edge = Number(document.getElementById("maxEdge").value) || 1568;
-    const p = cfg.ai.providers.find(x => x.id === id);
-    if (p) {
-      p.base_url = document.getElementById("provUrl").value.trim();
-      p.model = document.getElementById("provModel").value.trim();
-    }
-    const apiKey = document.getElementById("provKey").value.trim();
-    document.getElementById("provKey").value = "";
-    sendIpc({ action: "save_ai_config", config: cfg, provider_id: id, api_key: apiKey });
-    toast("AI 配置已保存");
+  aiButton.onclick = () => {
+    if (pendingAi) return;
+    const ai = JSON.parse(JSON.stringify(cfg.ai));
+    ai.active_provider = providerId;
+    ai.max_image_edge = Number(document.getElementById("maxEdge").value) || 1568;
+    const provider = ai.providers.find(x => x.id === providerId);
+    if (!provider) return toast("请选择可用的 AI 服务", true);
+    provider.base_url = document.getElementById("provUrl").value.trim();
+    provider.model = document.getElementById("provModel").value.trim();
+    pendingAi = { ai, key: keyField.value };
+    aiButton.disabled = true;
+    sendIpc({ action: "save_ai_config", config: { ...cfg, ai }, provider_id: providerId, api_key: keyField.value.trim() });
   };
 
   function applyPlatformCopy() {

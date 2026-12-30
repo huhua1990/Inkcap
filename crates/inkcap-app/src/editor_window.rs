@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use inkcap_core::{
     AiPreset, Annotation, PenSubTool, Point, PrivacySubTool, Rect, SceneGraph, ShapeSubTool,
@@ -39,6 +40,7 @@ pub enum EditorAction {
 enum EditorDrag {
     Drawing { start: Point },
     Moving { last: Point },
+    Duplicating { index: usize, start: Point, last: Point },
     Panning { last: Point },
 }
 
@@ -59,7 +61,9 @@ pub struct ShottrEditorSession {
     pub styles: ToolStyleMemory,
     pub active_tool: Option<ToolKind>,
     pub draft: Option<Annotation>,
-    pub text_input: Option<(Point, String)>,
+    text_input: Option<(Point, String)>,
+    editing_label: Option<usize>,
+    last_label_click: Option<(Instant, Point, usize)>,
     pub ai_menu_open: bool,
     pub cursor: Point,
     pub layout: EditorLayout,
@@ -168,6 +172,8 @@ impl ShottrEditorSession {
             active_tool: None,
             draft: None,
             text_input: None,
+            editing_label: None,
+            last_label_click: None,
             ai_menu_open: false,
             cursor: Point::new(0.0, 0.0),
             layout,
@@ -330,7 +336,27 @@ impl ShottrEditorSession {
         changed
     }
 
-    pub fn on_pointer_move(&mut self, pt: Point) -> EditorAction {
+    pub fn update_constraint(&mut self, shift: bool) {
+        let Some(EditorDrag::Drawing { start }) = self.drag else { return };
+        let Some(tool @ (ToolKind::Shape | ToolKind::Arrow)) = self.active_tool else { return };
+        let mut end = self.clamp_to_image(self.layout.window_to_image(self.cursor));
+        if shift {
+            if tool == ToolKind::Shape {
+                let bounds = Rect::new(0.0, 0.0, self.img_logical_w, self.img_logical_h);
+                end = bounds.square_endpoint(start, end);
+            } else if (end.x - start.x).abs() >= (end.y - start.y).abs() {
+                end.y = start.y;
+            } else {
+                end.x = start.x;
+            }
+        }
+        self.draft = Some(self.make_draft(tool, start, end));
+    }
+
+    pub fn on_pointer_move(&mut self, pt: Point, shift: bool) -> EditorAction {
+        if self.last_label_click.is_some_and(|(_, pos, _)| pos.distance_to(pt) > 4.0) {
+            self.last_label_click = None;
+        }
         let previous = self.cursor;
         self.cursor = pt;
         let color_changed = self.sample_color(pt);
@@ -361,13 +387,32 @@ impl ShottrEditorSession {
                         {
                             points.push(img_pt);
                         }
+                    } else if matches!(tool, ToolKind::Shape | ToolKind::Arrow) {
+                        self.update_constraint(shift);
                     } else {
                         self.draft = Some(self.make_draft(tool, start, img_pt));
                     }
                 }
                 EditorAction::Redraw
             }
+            EditorDrag::Duplicating { index, start, last } => {
+                if let Some(draft) = &mut self.draft {
+                    draft.translate(img_pt.x - last.x, img_pt.y - last.y);
+                } else if start.distance_to(img_pt) * self.layout.display_scale >= 3.0 {
+                    let mut copy = self.scene.items()[index].clone();
+                    if let Annotation::Step { number, .. } = &mut copy {
+                        *number = self.scene.next_step_number();
+                    }
+                    copy.translate(img_pt.x - start.x, img_pt.y - start.y);
+                    self.draft = Some(copy);
+                }
+                self.drag = Some(EditorDrag::Duplicating { index, start, last: img_pt });
+                EditorAction::Redraw
+            }
             EditorDrag::Moving { last } => {
+                if self.last_label_click.is_some() {
+                    return EditorAction::Redraw;
+                }
                 self.scene
                     .translate_selected(img_pt.x - last.x, img_pt.y - last.y);
                 self.drag = Some(EditorDrag::Moving { last: img_pt });
@@ -376,7 +421,8 @@ impl ShottrEditorSession {
         }
     }
 
-    pub fn on_left_down(&mut self, pt: Point) -> EditorAction {
+    pub fn on_left_down(&mut self, pt: Point, duplicate: bool, renderer: &TextRenderer) -> EditorAction {
+        let previous = self.last_label_click.take();
         self.cursor = pt;
         if let Some(target) = self.layout.hit_test(pt) {
             return self.handle_target(target);
@@ -416,6 +462,7 @@ impl ShottrEditorSession {
                     EditorAction::Redraw
                 }
                 ToolKind::Text => {
+                    self.scene.selected_index = None;
                     self.text_input = Some((img_pt, String::new()));
                     EditorAction::Redraw
                 }
@@ -425,8 +472,35 @@ impl ShottrEditorSession {
                     EditorAction::Redraw
                 }
             }
-        } else if let Some(idx) = self.scene.hit_test_top(img_pt) {
+        } else if let Some(idx) = self.scene.items().iter().rposition(|item| {
+            if let Annotation::Text { pos, text, size, .. } = item {
+                let height = size.font_size() as f64 * 1.4;
+                if img_pt.y < pos.y || img_pt.y > pos.y + height || img_pt.x < pos.x {
+                    return false;
+                }
+                let width = renderer.measure_width(text, size.font_size()) as f64;
+                img_pt.x <= pos.x + width.max(20.0) + 3.0
+            } else {
+                item.hit_test(img_pt)
+            }
+        }) {
             self.scene.selected_index = Some(idx);
+            if duplicate {
+                self.drag = Some(EditorDrag::Duplicating { index: idx, start: img_pt, last: img_pt });
+                return EditorAction::Redraw;
+            }
+            if let Annotation::Text { pos, text, .. } = &self.scene.items()[idx] {
+                let now = Instant::now();
+                if previous.is_some_and(|(time, point, index)| {
+                    index == idx && point.distance_to(pt) <= 4.0
+                        && now.duration_since(time) <= Duration::from_millis(350)
+                }) {
+                    self.editing_label = Some(idx);
+                    self.text_input = Some((*pos, text.clone()));
+                    return EditorAction::Redraw;
+                }
+                self.last_label_click = Some((now, pt, idx));
+            }
             self.scene.snapshot_before_move();
             self.drag = Some(EditorDrag::Moving { last: img_pt });
             EditorAction::Redraw
@@ -468,6 +542,10 @@ impl ShottrEditorSession {
     }
 
     pub fn on_key(&mut self, key: &Key, mods: ModifiersState) -> EditorAction {
+        self.last_label_click = None;
+        if self.drag.is_some() && !matches!(key, Key::Escape) {
+            return EditorAction::None;
+        }
         let command = mods.super_key() || mods.control_key();
         if let Key::Character(ch) = key {
             if command || self.text_input.is_none() {
@@ -497,7 +575,10 @@ impl ShottrEditorSession {
 
         if let Some((_, text)) = self.text_input.as_mut() {
             match key {
-                Key::Escape => self.text_input = None,
+                Key::Escape => {
+                    self.text_input = None;
+                    self.editing_label = None;
+                }
                 Key::Enter => self.commit_text_input(),
                 Key::Backspace => {
                     text.pop();
@@ -540,6 +621,8 @@ impl ShottrEditorSession {
                     self.on_left_up();
                 } else if self.active_tool.is_some() {
                     self.active_tool = None;
+                } else if self.scene.selected_index.is_some() {
+                    self.scene.selected_index = None;
                 } else {
                     return EditorAction::Close;
                 }
@@ -563,6 +646,7 @@ impl ShottrEditorSession {
     }
 
     pub fn on_focus_lost(&mut self) -> EditorAction {
+        self.last_label_click = None;
         self.on_key_up(&Key::Space);
         self.on_left_up();
         self.ai_menu_open = false;
@@ -652,7 +736,9 @@ impl ShottrEditorSession {
     fn commit_text_input(&mut self) {
         if let Some((pos, text)) = self.text_input.take() {
             let trimmed = text.trim();
-            if !trimmed.is_empty() {
+            if let Some(index) = self.editing_label.take() {
+                self.scene.update_text(index, trimmed.to_owned());
+            } else if !trimmed.is_empty() {
                 let st = self.styles.text;
                 self.scene.push(Annotation::Text {
                     pos,

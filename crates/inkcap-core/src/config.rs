@@ -74,7 +74,7 @@ fn default_panel_idle_ttl_secs() -> u64 {
 }
 
 #[cfg(feature = "clipboard")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipboardConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -168,7 +168,7 @@ pub enum ColorCopyFormat {
     Rgb,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeyConfig {
     #[serde(default = "default_fullscreen_hotkey")]
     pub fullscreen: String,
@@ -468,12 +468,18 @@ impl AppConfig {
 
     pub fn save(&self) -> Result<PathBuf, String> {
         let path = Self::config_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
-        }
+        use std::io::Write;
+        let parent = path.parent().ok_or("missing config directory")?;
+        fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
         let body =
             toml::to_string_pretty(self).map_err(|e| format!("serialize config failed: {e}"))?;
-        fs::write(&path, body).map_err(|e| format!("write config failed: {e}"))?;
+        // Keep the previous configuration readable even if the new write fails.
+        let mut file = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|e| format!("create temporary config failed: {e}"))?;
+        file.write_all(body.as_bytes())
+            .map_err(|e| format!("write config failed: {e}"))?;
+        file.persist(&path)
+            .map_err(|e| format!("replace config failed: {e}"))?;
         Ok(path)
     }
 

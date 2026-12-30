@@ -32,6 +32,7 @@ pub struct DisplayOverlay {
     pub frame: DisplayFrame,
     pub state: CaptureStateMachine,
     pub hud_layout: HudLayout,
+    pub last_click: Option<(std::time::Instant, Point)>,
     rgba: Vec<u8>,
 }
 
@@ -115,6 +116,7 @@ impl OverlaySession {
                 frame,
                 state,
                 hud_layout: HudLayout::default(),
+                last_click: None,
                 rgba: Vec::new(),
             };
             disp.redraw(purpose, color_fmt, show_magnifier, text_renderer);
@@ -208,6 +210,22 @@ impl DisplayOverlay {
             rgba_to_softbuffer_u32(&self.rgba, &mut buffer);
             let _ = buffer.present();
         }
+    }
+
+    pub fn double_click(&mut self, pt: Point, eligible: bool) -> bool {
+        let previous = self.last_click.take();
+        if !eligible {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        if previous.is_some_and(|(time, start)| {
+            now.duration_since(time) < std::time::Duration::from_millis(320)
+                && start.distance_to(pt) <= 4.0
+        }) {
+            return true;
+        }
+        self.last_click = Some((now, pt));
+        false
     }
 
     pub fn handle_left_down(&mut self, local_pt: Point) -> CaptureAction {

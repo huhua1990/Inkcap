@@ -40,6 +40,16 @@ impl Rect {
         }
     }
 
+    /// Constrain the opposite corner without shifting the drag anchor at an edge.
+    pub fn square_endpoint(self, start: Point, end: Point) -> Point {
+        let dx = end.x - start.x;
+        let dy = end.y - start.y;
+        let room_x = if dx < 0.0 { start.x - self.x } else { self.right() - start.x };
+        let room_y = if dy < 0.0 { start.y - self.y } else { self.bottom() - start.y };
+        let side = dx.abs().max(dy.abs()).min(room_x).min(room_y).max(0.0);
+        Point::new(start.x + side.copysign(dx), start.y + side.copysign(dy))
+    }
+
     pub fn normalized(self) -> Self {
         let (x, w) = if self.w < 0.0 {
             (self.x + self.w, -self.w)

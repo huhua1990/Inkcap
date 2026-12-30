@@ -352,11 +352,14 @@ int inkcap_macos_keychain_set(const char *account, const char *secret) {
             (__bridge id)kSecAttrService: service,
             (__bridge id)kSecAttrAccount: acct,
         };
-        SecItemDelete((__bridge CFDictionaryRef)query);
-
-        NSMutableDictionary *add_query = [query mutableCopy];
-        add_query[(__bridge id)kSecValueData] = secret_data;
-        OSStatus status = SecItemAdd((__bridge CFDictionaryRef)add_query, NULL);
+        NSDictionary *changes = @{ (__bridge id)kSecValueData: secret_data };
+        OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query,
+                                        (__bridge CFDictionaryRef)changes);
+        if (status == errSecItemNotFound) {
+            NSMutableDictionary *add_query = [query mutableCopy];
+            [add_query addEntriesFromDictionary:changes];
+            status = SecItemAdd((__bridge CFDictionaryRef)add_query, NULL);
+        }
         return (int)status;
     }
 }

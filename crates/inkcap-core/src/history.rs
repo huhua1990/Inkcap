@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use miniz_oxide::deflate::core::{compress_to_output, CompressorOxide, TDEFLFlush, TDEFLStatus};
@@ -8,7 +9,7 @@ use miniz_oxide::inflate::decompress_slice_iter_to_slice;
 use miniz_oxide::DataFormat;
 
 const MAX_ENTRIES: usize = 20;
-const HOT_ENTRIES: usize = 2;
+const LARGE_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 const HISTORY_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -55,17 +56,23 @@ impl Pixels {
 /// screenshots alive. A burst can only displace jobs older than the ring.
 #[derive(Debug, Default)]
 struct CompressionQueue {
-    pending: VecDeque<Weak<Mutex<Pixels>>>,
+    pending: VecDeque<(Weak<Mutex<Pixels>>, Instant)>,
     running: bool,
 }
 
 impl CompressionQueue {
-    fn enqueue(queue: &Arc<Mutex<Self>>, pixels: &Arc<Mutex<Pixels>>) {
+    fn enqueue(queue: &Arc<Mutex<Self>>, pixels: &Arc<Mutex<Pixels>>, large: bool) {
         let mut state = queue.lock().unwrap();
         if state.pending.len() == MAX_ENTRIES {
             state.pending.pop_front();
         }
-        state.pending.push_back(Arc::downgrade(pixels));
+        // During a burst, let superseded large frames expire before the
+        // worker takes a strong reference and allocates compression buffers.
+        let mut ready = Instant::now();
+        if large {
+            ready += Duration::from_millis(120);
+        }
+        state.pending.push_back((Arc::downgrade(pixels), ready));
         if state.running {
             return;
         }
@@ -79,7 +86,7 @@ impl CompressionQueue {
 
     fn run(queue: Arc<Mutex<Self>>) {
         loop {
-            let job = {
+            let (job, ready) = {
                 let mut state = queue.lock().unwrap();
                 let Some(job) = state.pending.pop_front() else {
                     state.running = false;
@@ -87,6 +94,9 @@ impl CompressionQueue {
                 };
                 job
             };
+            if let Some(delay) = ready.checked_duration_since(Instant::now()) {
+                thread::sleep(delay);
+            }
             if let Some(pixels) = job.upgrade() {
                 Pixels::compress(&pixels);
             }
@@ -214,10 +224,23 @@ impl MemoryHistory {
         });
         self.entries.truncate(self.limit);
         self.trim_to_budget(HISTORY_BYTES);
-        if let Some(entry) = self.entries.get(HOT_ENTRIES) {
-            CompressionQueue::enqueue(&self.compressor, &entry.pixels);
-        }
+        self.queue_compression(LARGE_CAPTURE_BYTES);
         id
+    }
+
+    fn queue_compression(&self, large_bytes: usize) {
+        // Keep the newest capture raw. Large frames can fill the budget before
+        // a third capture arrives, so enqueue them one position earlier.
+        for (index, entry) in self.entries.iter().enumerate().skip(1).take(2) {
+            let large = match &*entry.pixels.lock().unwrap() {
+                Pixels::Raw(data) => data.capacity() >= large_bytes,
+                Pixels::Compressed { .. } => continue,
+            };
+            let cold_index = if large { 1 } else { 2 };
+            if index == cold_index {
+                CompressionQueue::enqueue(&self.compressor, &entry.pixels, large);
+            }
+        }
     }
 
     fn trim_to_budget(&mut self, budget: usize) {
@@ -287,6 +310,20 @@ mod tests {
         assert!(history.get(first).is_none());
         let decoded = thread::spawn(move || entry.rgba()).join().unwrap().unwrap();
         assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn large_frames_compress_before_the_third_capture() {
+        let mut history = MemoryHistory::new(2);
+        let rgba = Arc::new(vec![42; 64 * 64 * 4]);
+        let first = history.push("first", 64, 64, rgba.clone());
+        let latest = history.push("latest", 64, 64, rgba.clone());
+        history.queue_compression(rgba.len());
+        wait_for_worker(&history);
+        let old = history.get(first).unwrap();
+        assert!(old.pixels.lock().unwrap().retained_bytes() < rgba.len());
+        assert_eq!(old.rgba().unwrap(), rgba);
+        assert!(Arc::ptr_eq(&history.get(latest).unwrap().rgba().unwrap(), &rgba));
     }
 
     #[test]

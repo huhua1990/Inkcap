@@ -164,6 +164,8 @@
   .selected .row-ico { color: var(--accent); background: var(--panel); }
   .row-ico img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .swatch-dot { width: 18px; height: 18px; border-radius: 5px; border: 0.5px solid rgba(0,0,0,0.18); }
+  mark { background: rgba(255, 189, 38, .38); color: inherit; border-radius: 2px; }
+  .row-key { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .row-body { flex: 1; min-width: 0; }
   .row-title {
     font-size: 13px; font-weight: 500; color: var(--text);
@@ -198,12 +200,16 @@
     margin: 0; font-family: "SF Mono", ui-monospace, Menlo, "PingFang SC", monospace;
   }
   .preview-img-wrap {
-    display: flex; align-items: center; justify-content: center;
+    display: flex; overflow: auto; max-height: 100%;
     min-height: 180px; border-radius: 9px; padding: 10px;
     background: repeating-conic-gradient(rgba(128,128,128,0.10) 0% 25%, transparent 0% 50%) 50% / 14px 14px;
     border: 0.5px solid var(--sep);
   }
-  .preview-img-wrap img { max-width: 100%; max-height: 235px; border-radius: 5px; }
+  .preview-img-wrap img {
+    margin: auto; flex: none; max-width: 100%; max-height: 235px;
+    border-radius: 5px; cursor: zoom-in;
+  }
+  .preview-img-wrap img.zoomed { max-width: none; max-height: none; cursor: zoom-out; }
   .color-card {
     border-radius: 12px; height: 118px; width: 100%;
     border: 0.5px solid rgba(0,0,0,0.12); margin-bottom: 12px;
@@ -300,6 +306,14 @@
     padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
     cursor: pointer;
   }
+  dialog {
+    width: 320px; padding: 18px; border-radius: 14px; border: 1px solid var(--border);
+    color: var(--text); background: var(--panel); box-shadow: 0 14px 42px #0003;
+  }
+  dialog::backdrop { background: rgba(0,0,0,.26); }
+  dialog p { margin: 0 0 16px; line-height: 1.6; font-size: 13px; }
+  dialog form { display: flex; justify-content: flex-end; gap: 10px; }
+  dialog #confirmAction { color: var(--danger); }
 </style>
 </head>
 <body>
@@ -355,7 +369,28 @@
     <button type="button" class="perm-warn" id="permBtn" style="display:none">仅复制模式 · 开启直贴</button>
   </footer>
 
+  <dialog id="confirmDialog" aria-labelledby="confirmText">
+    <p id="confirmText"></p>
+    <form method="dialog">
+      <button class="act-btn" value="cancel" autofocus>取消</button>
+      <button class="act-btn" value="confirm" id="confirmAction">清空</button>
+    </form>
+  </dialog>
+
 <script>
+  const confirmation = document.getElementById("confirmDialog");
+  function askConfirmation(message, label, onConfirm) {
+    if (confirmation.open) return;
+    document.getElementById("confirmText").textContent = message;
+    document.getElementById("confirmAction").textContent = label;
+    confirmation.returnValue = "";
+    confirmation.onclose = () => {
+      confirmation.onclose = null;
+      if (confirmation.returnValue === "confirm") onConfirm();
+    };
+    confirmation.showModal();
+  }
+
   const sendIpc = (msg) => {
     if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
   };
@@ -377,6 +412,8 @@
   let tab = "history"; // history | snippets | quicklinks
   let filter = "all";
   let query = "";
+  let terms = [];
+  let highlightPattern = null;
   let selectedId = null;
   let selectedIndex = -1;
   let filteredList = null;
@@ -445,38 +482,68 @@
     return `rgb(${r}, ${g}, ${b})`;
   }
 
+  function setQuery(value) {
+    query = value;
+    terms = [...new Set(value.toLowerCase().split(/\s+/).filter(Boolean))];
+    // Keep very long pasted queries out of the regular expression compiler.
+    highlightPattern = null;
+    if (terms.length && value.length <= 256) {
+      const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      highlightPattern = new RegExp(escaped.sort((a, b) => b.length - a.length).join("|"), "giu");
+    }
+    resetResults();
+  }
+
+  function highlight(element) {
+    if (!highlightPattern) return;
+    const value = element.textContent;
+    const parts = document.createDocumentFragment();
+    let offset = 0;
+    let count = 0;
+    for (const match of value.matchAll(highlightPattern)) {
+      parts.append(value.slice(offset, match.index));
+      const mark = document.createElement("mark");
+      mark.textContent = match[0];
+      parts.append(mark);
+      offset = match.index + match[0].length;
+      if (++count >= 100) break;
+    }
+    if (count) {
+      parts.append(value.slice(offset));
+      element.replaceChildren(parts);
+    }
+  }
+
+  function matchesFields(fields) {
+    // Search short metadata first. Fold a long clipboard body at most once per entry.
+    if (terms.length === 1) return fields.some(value => value && value.toLowerCase().includes(terms[0]));
+    const folded = [];
+    return terms.every(term => fields.some((value, index) => {
+      if (!value) return false;
+      folded[index] ??= value.toLowerCase();
+      return folded[index].includes(term);
+    }));
+  }
+
   function filteredEntries() {
-    const q = query.trim().toLowerCase();
     if (!sortedHistory) {
       sortedHistory = state.entries.slice().sort((a, b) =>
         (b.pinned - a.pinned) || (b.created_at - a.created_at));
     }
-    if (!q && filter === "all") return sortedHistory;
+    if (!terms.length && filter === "all") return sortedHistory;
     return sortedHistory.filter(e => {
       if (filter === "pinned" && !e.pinned) return false;
       if (filter !== "all" && filter !== "pinned" && e.kind !== filter) return false;
-      if (!q) return true;
-      return (e.preview || "").toLowerCase().includes(q)
-        || (e.text || "").toLowerCase().includes(q)
-        || (e.source_app || "").toLowerCase().includes(q)
-        || (e.color_hex || "").toLowerCase().includes(q)
-        || (e.files || []).some(f => f.toLowerCase().includes(q));
+      return !terms.length || matchesFields([e.preview, e.source_app, e.color_hex, ...(e.files || []), e.text]);
     });
   }
 
   function filteredSnippets() {
-    const q = query.trim().toLowerCase();
-    return state.snippets.filter(s => !q
-      || (s.name || "").toLowerCase().includes(q)
-      || (s.keyword || "").toLowerCase().includes(q)
-      || (s.content || "").toLowerCase().includes(q));
+    return state.snippets.filter(s => !terms.length || matchesFields([s.name, s.keyword, s.content]));
   }
 
   function filteredQuicklinks() {
-    const q = query.trim().toLowerCase();
-    return state.quicklinks.filter(l => !q
-      || (l.name || "").toLowerCase().includes(q)
-      || (l.template || "").toLowerCase().includes(q));
+    return state.quicklinks.filter(l => !terms.length || matchesFields([l.name, l.template]));
   }
 
   // Only state, tab, filter and search changes invalidate the visible result set.
@@ -548,6 +615,16 @@
     row.innerHTML = '<div class="row-ico">' + icon + '</div><div class="row-body">' +
       '<div class="row-title">' + esc(tab === "history" ? item.preview : item.name) + '</div>' +
       '<div class="row-sub">' + subtitle + '</div></div>';
+    if (highlightPattern) {
+      row.querySelectorAll(".row-title, .row-sub span:not(.time):not(.pin-mark)").forEach(highlight);
+    }
+    if (tab === "history" && index < 9) {
+      const key = document.createElement("span");
+      key.className = "row-key";
+      key.textContent = modSym + (index + 1);
+      key.title = "快捷粘贴";
+      row.append(key);
+    }
     if (item.kind === "color") {
       row.querySelector(".swatch-dot").style.backgroundColor = item.color_hex || "#888";
     } else if (item.kind === "image") {
@@ -592,7 +669,7 @@
     rows.replaceChildren();
     if (!filteredList.length) {
       rows.style.height = "100%";
-      const msg = tab === "history" ? "暂无匹配的剪贴板记录" : (tab === "snippets" ? "暂无文本片段，点右上角新建" : "暂无快捷跳转，点右上角新建");
+      const msg = terms.length ? "没有匹配结果，按 Esc 清空搜索" : tab === "history" ? "暂无匹配的剪贴板记录" : (tab === "snippets" ? "暂无文本片段，点右上角新建" : "暂无快捷跳转，点右上角新建");
       rows.innerHTML = '<div class="empty">' + msg + '</div>';
       return;
     }
@@ -693,11 +770,48 @@
     }
   };
 
+  function enableImageZoom(image) {
+    const viewport = image.parentElement;
+    let scale = 1;
+    let fittedWidth = 0;
+    image.title = "滚轮缩放，双击放大或还原";
+    function zoomTo(next, event) {
+      if (!image.naturalWidth) return;
+      const box = image.getBoundingClientRect();
+      if (!box.width || !box.height) return;
+      const x = (event.clientX - box.left) / box.width;
+      const y = (event.clientY - box.top) / box.height;
+      if (scale === 1) fittedWidth = box.width;
+      scale = Math.max(1, Math.min(next, Math.max(8, image.naturalWidth / fittedWidth)));
+      image.classList.toggle("zoomed", scale > 1);
+      image.style.width = scale === 1 ? "" : fittedWidth * scale + "px";
+      const resized = image.getBoundingClientRect();
+      viewport.scrollLeft += resized.left + resized.width * x - event.clientX;
+      viewport.scrollTop += resized.top + resized.height * y - event.clientY;
+    }
+    image.onload = () => {
+      scale = 1;
+      image.style.width = "";
+      image.classList.remove("zoomed");
+    };
+    image.ondblclick = event => {
+      const original = image.naturalWidth / image.getBoundingClientRect().width;
+      zoomTo(scale > 1 ? 1 : original > 1 ? original : 2, event);
+    };
+    viewport.addEventListener("wheel", event => {
+      if (!event.deltaY || event.shiftKey) return;
+      event.preventDefault();
+      const delta = event.deltaMode === 0 ? event.deltaY : event.deltaY * 32;
+      zoomTo(scale * Math.exp(-Math.max(-160, Math.min(160, delta)) / 450), event);
+    }, { passive: false });
+  }
+
   function renderPreview(sel) {
     const body = document.getElementById("previewBody");
     const meta = document.getElementById("metaBar");
     const acts = document.getElementById("actsBar");
     body.scrollTop = 0;
+    body.scrollLeft = 0;
     closeMore();
     document.getElementById("saveSnippetSheet").style.display = savingSnippet ? "flex" : "none";
 
@@ -752,6 +866,7 @@
         }
         body.innerHTML = '<div class="preview-img-wrap"><img id="previewImgEl" alt="加载中…" /></div>';
         const preview = document.getElementById("previewImgEl");
+        enableImageZoom(preview);
         if (cached) preview.src = cached;
         else if (fullImgCache.has(sel.id)) preview.alt = "图片不可用";
       } else if (sel.kind === "color") {
@@ -783,6 +898,11 @@
       detailParts.push(relTime(sel.created_at));
       meta.innerHTML = `<span>${detailParts.join(" · ")}</span><span>${sel.pinned ? "已钉选 · 免淘汰" : ""}</span>`;
 
+      if (highlightPattern) {
+        body.querySelectorAll(".preview-text, .file-path").forEach(highlight);
+        const first = body.querySelector("mark");
+        if (first) body.scrollTop = first.getBoundingClientRect().top - body.getBoundingClientRect().top - 24;
+      }
       renderHistoryActions(acts, sel);
     } else if (tab === "snippets") {
       body.innerHTML = `
@@ -927,8 +1047,7 @@
 
   // Event bindings
   document.getElementById("searchInput").oninput = (e) => {
-    query = e.target.value;
-    resetResults();
+    setQuery(e.target.value);
   };
   document.querySelectorAll("#tabSeg button").forEach(b => {
     b.onclick = () => {
@@ -945,7 +1064,14 @@
     };
   });
   document.getElementById("pauseBtn").onclick = () => sendIpc({ action: "toggle_pause" });
-  document.getElementById("clearUnpinnedBtn").onclick = () => sendIpc({ action: "clear_history", keep_pinned: true });
+  const clearButton = document.getElementById("clearUnpinnedBtn");
+  clearButton.onclick = () => {
+    const ids = state.entries.filter(entry => !entry.pinned).map(entry => entry.id);
+    if (!ids.length) return;
+    const pinned = state.entries.length - ids.length;
+    askConfirmation(`清空全部 ${ids.length} 条非钉选记录？将保留 ${pinned} 条钉选记录。此操作无法撤销。`,
+      "清空", () => sendIpc({ action: "clear_history", keep_pinned: true, ids }));
+  };
   document.getElementById("permBtn").onclick = () => sendIpc({ action: "open_accessibility_settings" });
   document.getElementById("newBtn").onclick = () => {
     editingEntryId = null;
@@ -967,7 +1093,7 @@
   };
 
   window.addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (confirmation.open || e.isComposing || e.keyCode === 229) return;
     const menu = document.querySelector(".more[open]");
     if (menu && e.key === "Escape") {
       e.preventDefault();
@@ -991,6 +1117,13 @@
         clearEditing();
         renderPreview(ensureSelection());
         document.getElementById("searchInput").focus();
+        return;
+      }
+      if (query) {
+        const search = document.getElementById("searchInput");
+        search.value = "";
+        setQuery("");
+        search.focus();
         return;
       }
       sendIpc({ action: "hide" });
@@ -1035,8 +1168,16 @@
     const sel = ensureSelection();
     if (!sel) return;
     const k = e.key.toLowerCase();
+    if (tab === "history" && !e.shiftKey && !e.altKey && /^[1-9]$/.test(k)) {
+      e.preventDefault();
+      const item = filteredList[Number(k) - 1];
+      if (item && !e.repeat) sendIpc({ action: "paste_entry", id: item.id, edited_text: null });
+      return;
+    }
 
+    const search = document.getElementById("searchInput");
     if (k === "c" && !e.shiftKey) {
+      if (document.activeElement === search && search.selectionStart !== search.selectionEnd) return;
       if (window.getSelection && window.getSelection().toString()) return;
       e.preventDefault();
       if (tab === "history") historyActions.actCopy(sel);
@@ -1060,7 +1201,9 @@
       e.preventDefault();
       historyActions.actOcr(sel);
     } else if (e.key === "Backspace" || e.key === "Delete") {
+      if (document.activeElement === search && search.value) return;
       e.preventDefault();
+      if (e.repeat) return;
       if (tab === "history") historyActions.actDel(sel);
       else if (tab === "snippets") sendIpc({ action: "delete_snippet", id: sel.id });
       else sendIpc({ action: "delete_quicklink", id: sel.id });
@@ -1068,6 +1211,7 @@
   });
 
   function refreshHistory() {
+    clearButton.disabled = !state.entries.some(entry => !entry.pinned);
     sortedHistory = null;
     filteredList = null;
     const ids = new Set();
@@ -1123,6 +1267,7 @@
   };
 
   window.__inkcapClipboardFocusSearch = () => {
+    if (confirmation.open) confirmation.close("cancel");
     closeMore();
     if (editingForm || savingSnippet || editingEntryId || document.getElementById("inlineEditArea")) {
       clearEditing();
@@ -1140,7 +1285,7 @@
       state = window.__INKCAP_CLIPBOARD_INIT__;
       delete window.__INKCAP_CLIPBOARD_INIT__;
     }
-    renderAll();
+    refreshHistory();
     document.getElementById("searchInput").focus();
   };
   if (document.readyState === "loading") {

@@ -35,14 +35,14 @@ impl EditorTheme {
             subbar_bg: [248, 248, 250, 255],
             checker_a: [250, 250, 251, 255],
             checker_b: [240, 240, 242, 255],
-            active_pill: [230, 230, 235, 255],
+            active_pill: [224, 237, 255, 255],
             hover_bg: [242, 242, 246, 255],
             card_bg: [255, 255, 255, 255],
             hairline: [0, 0, 0, 26],
             text: [29, 29, 31, 255],
             icon_fg: [58, 58, 64, 255],
-            muted: [118, 118, 124, 255],
-            accent: [0, 122, 255, 255],
+            muted: [96, 101, 114, 255],
+            accent: [9, 101, 207, 255],
             ai_fg: [124, 58, 237, 255],
             menu_bg: [252, 252, 253, 252],
             shadow_alpha: 24,
@@ -55,14 +55,14 @@ impl EditorTheme {
             subbar_bg: [30, 31, 35, 255],
             checker_a: [26, 27, 31, 255],
             checker_b: [34, 35, 40, 255],
-            active_pill: [62, 64, 72, 255],
+            active_pill: [45, 65, 91, 255],
             hover_bg: [48, 50, 56, 255],
             card_bg: [46, 47, 54, 255],
             hairline: [255, 255, 255, 28],
             text: [245, 245, 247, 255],
             icon_fg: [232, 234, 240, 255],
-            muted: [152, 152, 157, 255],
-            accent: [10, 132, 255, 255],
+            muted: [175, 178, 189, 255],
+            accent: [130, 188, 255, 255],
             ai_fg: [196, 181, 253, 255],
             menu_bg: [38, 39, 44, 252],
             shadow_alpha: 86,
@@ -105,11 +105,11 @@ pub enum EditorHitTarget {
 impl EditorHitTarget {
     fn hint(&self) -> &'static str {
         match self {
-            Self::SelectMode => "选择与移动",
-            Self::Tool(ToolKind::Arrow) => "箭头",
+            Self::SelectMode => "Alt 拖动复制",
+            Self::Tool(ToolKind::Arrow) => "Shift 水平或垂直",
             Self::Tool(ToolKind::Text) => "添加文字",
             Self::Tool(ToolKind::Step) => "步骤编号",
-            Self::Tool(ToolKind::Shape) => "矩形与椭圆",
+            Self::Tool(ToolKind::Shape) => "Shift 等宽高",
             Self::Tool(ToolKind::Privacy) => "隐私打码",
             Self::Tool(ToolKind::Pen) => "画笔与荧光笔",
             Self::Undo => "撤销",
@@ -774,10 +774,24 @@ impl EditorRenderCache {
         }
         // Inline text preview while typing
         if let Some((pos, t)) = state.text_input {
-            let tx = ix as f32 + (pos.x * view.scale) as f32;
-            let ty = iy as f32 + (pos.y * view.scale) as f32;
             let shown = if t.is_empty() { "输入文字…" } else { t };
-            let w = (text.measure_width(shown, 15.0 * s) + 16.0 * s).max(86.0 * s);
+            let available = (pw as f32 - 8.0 * s).max(0.0);
+            let (shown, width) = text.fitting_suffix(shown, 15.0 * s, available - 20.0 * s);
+            let w = (width + 20.0 * s).max(86.0 * s).min(available);
+            let tx = (ix as f32 + (pos.x * view.scale) as f32)
+                .clamp(6.0 * s, (pw as f32 - w).max(6.0 * s));
+            let mut ty = iy as f32 + (pos.y * view.scale) as f32;
+            let top = view.toolbar as f32 + 4.0 * s;
+            if let Some(Annotation::Text { size, .. }) = state.scene.selected_index
+                .and_then(|index| state.scene.items().get(index))
+            {
+                ty += if ty >= top + 32.0 * s {
+                    -32.0 * s
+                } else {
+                    size.font_size() * view.scale as f32 * 1.4 + 4.0 * s
+                };
+            }
+            let ty = ty.clamp(top, (ph as f32 - 28.0 * s).max(top));
             fill_rounded(
                 buf,
                 pw,
@@ -809,7 +823,7 @@ impl EditorRenderCache {
                 ty + 11.0 * s,
                 shown,
                 15.0 * s,
-                state.styles.text.color,
+                if t.is_empty() { theme.muted } else { theme.text },
             );
         }
     }
@@ -914,7 +928,17 @@ fn draw_toolbar(
     }
 
     let size_str = format!("{}×{} px", state.img_w, state.img_h);
-    let hint = hover.as_ref().map_or("图片尺寸", EditorHitTarget::hint);
+    let default_hint = if state.text_input.is_some() {
+        "Enter 确认"
+    } else if state.active_tool.is_none() && matches!(
+        state.scene.selected_index.and_then(|i| state.scene.items().get(i)),
+        Some(Annotation::Text { .. })
+    ) {
+        "双击改字"
+    } else {
+        "图片尺寸"
+    };
+    let hint = hover.as_ref().map_or(default_hint, EditorHitTarget::hint);
     let sx = (layout.size_readout_x * state.scale_factor) as f32;
     text.draw_text_vcentered_rgba(buf, pw, ph, sx, 18.0 * s, &size_str, 11.2 * s, theme.text);
     text.draw_text_vcentered_rgba(buf, pw, ph, sx, 32.5 * s, hint, 9.8 * s, if hint == "图片尺寸" { theme.muted } else { theme.accent });
@@ -969,7 +993,7 @@ fn draw_toolbar(
                 } else if hovered {
                     fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
-                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::SelectPointer, theme.icon_fg);
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::SelectPointer, if active { theme.accent } else { theme.icon_fg });
             }
             EditorHitTarget::Tool(tool) => {
                 let active = state.active_tool == Some(*tool);
@@ -982,7 +1006,7 @@ fn draw_toolbar(
                     ToolKind::Pen => IconKind::PencilEdit,
                     other => IconKind::from(*other),
                 };
-                draw_icon(buf, pw, ph, cx, cy, icon_sz, icon, theme.icon_fg);
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, icon, if active { theme.accent } else { theme.icon_fg });
             }
             EditorHitTarget::Undo => {
                 let can_undo = state.scene.can_undo() || state.text_input.is_some_and(|(_, t)| !t.trim().is_empty());
@@ -1093,13 +1117,14 @@ fn draw_toolbar(
             }
             EditorHitTarget::ClearAnnotations => {
                 if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.hover_bg); }
-                let col = if hovered { [255, 59, 48, 255] } else { theme.muted };
+                let danger = if state.dark_mode { [255, 144, 138, 255] } else { [191, 50, 43, 255] };
+                let col = if hovered { danger } else { theme.muted };
                 draw_icon_text(buf, pw, ph, ix, cy, 7.0 * s, 11.5 * s, 4.0 * s, IconKind::Trash, "清空", 11.0 * s, col, text);
             }
             EditorHitTarget::AiPreset(id) => {
                 if let Some(preset) = state.presets.iter().find(|p| &p.id == id) {
                     if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.accent); }
-                    let fg = if hovered { [255, 255, 255, 255] } else { theme.text };
+                    let fg = if hovered { theme.toolbar_bg } else { theme.text };
                     draw_icon_text(buf, pw, ph, ix, cy, 9.0 * s, 11.0 * s, 7.0 * s, IconKind::SparkleAi, &preset.title, 11.5 * s, fg, text);
                 }
             }

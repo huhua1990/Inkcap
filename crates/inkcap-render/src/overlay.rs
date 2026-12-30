@@ -291,6 +291,8 @@ pub fn render_overlay_into(
     }
 
     // 2. Soft Shottr 28% dim outside the active selection or hovered window.
+    let layout = HudLayout::compute_for(sm, purpose, text_renderer);
+    let mut size_badge = None;
     let active_rect = sm.selection.or(sm.hover_window);
     if let Some(sel) = active_rect {
         let (sx, sy, sw, sh) = sel.to_physical(scale);
@@ -328,9 +330,11 @@ pub fn render_overlay_into(
             if sm.selection.is_some() {
                 for handle in ResizeHandle::ALL {
                     let hp = sel.handle_position(handle);
+                    let hovered = hp.distance_to(sm.cursor) <= 9.0;
+                    let radius = if hovered { 5.5 } else { 4.0 };
                     let hx = (hp.x * scale) as f32;
                     let hy = (hp.y * scale) as f32;
-                    if let Some(circle) = ellipse_path(hx, hy, 4.0 * s, 4.0 * s) {
+                    if let Some(circle) = ellipse_path(hx, hy, radius * s, radius * s) {
                         let mut fill = Paint::default();
                         fill.set_color(Color::WHITE);
                         fill.anti_alias = true;
@@ -354,8 +358,12 @@ pub fn render_overlay_into(
         // Physical resolution pill (or even-aligned encoded output size for Recording)
         let label = match purpose {
             OverlayPurpose::Screenshot => {
-                let (_, _, phys_w, phys_h) = sel.to_physical(scale);
-                format!("{phys_w} × {phys_h} px")
+                let (x, y, phys_w, phys_h) = sel.to_physical(scale);
+                if sm.selection.is_some() && sm.mode == CaptureMode::Selecting {
+                    format!("{phys_w} × {phys_h} px  ·  X {x}  Y {y}")
+                } else {
+                    format!("{phys_w} × {phys_h} px")
+                }
             }
             OverlayPurpose::Record(opts) => {
                 let out_scale = if opts.retina_2x { scale } else { 1.0 };
@@ -371,19 +379,15 @@ pub fn render_overlay_into(
         };
         let pill_h = 24.0;
         let pill_w = text_renderer.measure_width(&label, 11.0) as f64 + 18.0;
-        let pill_y = if sel.y >= pill_h + 10.0 {
-            sel.y - pill_h - 6.0
-        } else {
-            sel.y + 8.0
-        };
-        let pill_x = if sel.y >= pill_h + 10.0 { sel.x } else { sel.x + 8.0 };
-        draw_hud_card(buf, pw, ph, scale, Rect::new(pill_x, pill_y, pill_w, pill_h), 7.0);
+        let badge = badge_position(sel, pill_w, pill_h, sm.bounds, layout.capsule_rect);
+        size_badge = Some(badge);
+        draw_hud_card(buf, pw, ph, scale, badge, 7.0);
         text_renderer.draw_text_centered_rgba(
             buf,
             pw,
             ph,
-            ((pill_x + pill_w * 0.5) * scale) as f32,
-            ((pill_y + pill_h * 0.5) * scale) as f32,
+            ((badge.x + pill_w * 0.5) * scale) as f32,
+            ((badge.y + pill_h * 0.5) * scale) as f32,
             &label,
             11.0 * s,
             [245, 245, 247, 255],
@@ -391,7 +395,6 @@ pub fn render_overlay_into(
     }
 
     // 5. Minimalist frosted quick-action capsule with crisp vector icons on every button.
-    let layout = HudLayout::compute_for(sm, purpose, text_renderer);
     if let Some(cap) = layout.capsule_rect {
         // Subtle floating drop shadow under capsule
         fill_rounded(
@@ -550,9 +553,30 @@ pub fn render_overlay_into(
         }
     }
 
+    if let Some(cap) = layout.capsule_rect {
+        let hint = match layout.hit_test(sm.cursor) {
+            Some(HudHitTarget::Save) if cfg!(target_os = "macos") => "保存  ⌘S",
+            Some(HudHitTarget::Save) => "保存  Ctrl+S",
+            Some(HudHitTarget::CopyDone) => "复制  Enter",
+            Some(HudHitTarget::EnterEditor) => "编辑  E",
+            Some(HudHitTarget::RecordStart) => "开始录制  Enter",
+            _ => "",
+        };
+        if !hint.is_empty() {
+            let width = text_renderer.measure_width(hint, 11.0) as f64 + 18.0;
+            let anchor = Rect::new(sm.cursor.x - width * 0.5, cap.y, width, cap.h);
+            let tip = badge_position(anchor, width, 24.0, sm.bounds, size_badge);
+            draw_hud_card(buf, pw, ph, scale, tip, 7.0);
+            text_renderer.draw_text_centered_rgba(
+                buf, pw, ph, ((tip.x + width * 0.5) * scale) as f32,
+                ((tip.y + 12.0) * scale) as f32, hint, 11.0 * s, [245, 245, 247, 255],
+            );
+        }
+    }
+
     // 6. Real-time 11x11 pixel loupe while selecting or when cursor is off capsule.
     if show_magnifier && !is_record && (sm.mode == CaptureMode::Selecting || !layout.contains_hud(sm.cursor)) {
-        draw_pixel_loupe(buf, pw, ph, display, sm, color_fmt, text_renderer);
+        draw_pixel_loupe(buf, display, sm, color_fmt, text_renderer, [size_badge, layout.capsule_rect]);
     }
 
     layout
@@ -614,29 +638,46 @@ fn draw_crosshair_lines(buf: &mut [u8], pw: u32, ph: u32, cursor: Point, scale: 
     }
 }
 
+fn badge_position(sel: Rect, w: f64, h: f64, bounds: Rect, avoid: Option<Rect>) -> Rect {
+    let x = sel.x.clamp(4.0, (bounds.w - w - 4.0).max(4.0));
+    let above = avoid.map_or(sel.y, |r| r.y.min(sel.y));
+    let below = avoid.map_or(sel.bottom(), |r| r.bottom().max(sel.bottom()));
+    for y in [sel.y - h - 7.0, sel.bottom() + 7.0, above - h - 7.0, below + 7.0, sel.y + 8.0] {
+        let rect = Rect::new(x, y, w, h);
+        if y >= 4.0 && rect.bottom() <= bounds.h - 4.0
+            && avoid.and_then(|other| rect.intersect(other)).is_none()
+        {
+            return rect;
+        }
+    }
+    Rect::new(x, sel.bottom() - h - 8.0, w, h).clamp_within(bounds)
+}
+
 fn draw_pixel_loupe(
     buf: &mut [u8],
-    pw: u32,
-    ph: u32,
     display: &DisplayFrame,
     sm: &CaptureStateMachine,
     color_fmt: ColorCopyFormat,
     text: &TextRenderer,
+    avoid: [Option<Rect>; 2],
 ) {
+    let (pw, ph) = (display.physical_width, display.physical_height);
     let scale = display.scale_factor;
     let s = scale as f32;
     let loupe_w = 132.0;
     let loupe_h = 128.0;
-    let lx = if sm.cursor.x + 22.0 + loupe_w <= sm.bounds.w {
-        sm.cursor.x + 22.0
-    } else {
-        (sm.cursor.x - loupe_w - 22.0).max(8.0)
+    let right = sm.cursor.x + 22.0;
+    let left = sm.cursor.x - loupe_w - 22.0;
+    let below = sm.cursor.y + 22.0;
+    let above = sm.cursor.y - loupe_h - 22.0;
+    let candidates = [(right, below), (left, below), (right, above), (left, above)];
+    let fits = |&(x, y): &(f64, f64)| {
+        x >= 0.0 && y >= 0.0 && x + loupe_w <= sm.bounds.w && y + loupe_h <= sm.bounds.h
     };
-    let ly = if sm.cursor.y + 22.0 + loupe_h <= sm.bounds.h {
-        sm.cursor.y + 22.0
-    } else {
-        (sm.cursor.y - loupe_h - 22.0).max(8.0)
-    };
+    let (lx, ly) = candidates.into_iter().filter(fits).find(|&(x, y)| {
+        let rect = Rect::new(x, y, loupe_w, loupe_h);
+        avoid.iter().flatten().all(|r| rect.intersect(*r).is_none())
+    }).or_else(|| candidates.into_iter().find(fits)).unwrap_or((0.0, 0.0));
 
     fill_rounded(
         buf,
@@ -801,6 +842,17 @@ fn fill_rounded(buf: &mut [u8], pw: u32, ph: u32, x: f32, y: f32, w: f32, h: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_badge_avoids_toolbar_at_bottom_right() {
+        let bounds = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        let selection = Rect::new(1180.0, 765.0, 20.0, 35.0);
+        let toolbar = Rect::new(890.0, 717.0, 300.0, 38.0);
+        let badge = badge_position(selection, 156.0, 24.0, bounds, Some(toolbar));
+        assert!(badge.right() <= bounds.right() && badge.bottom() <= bounds.bottom());
+        assert!(badge.intersect(toolbar).is_none());
+        assert!(badge.intersect(selection).is_none());
+    }
 
     #[test]
     fn dimming_preserves_selection_and_alpha() {

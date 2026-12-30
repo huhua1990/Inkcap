@@ -545,7 +545,17 @@ impl ClipboardController {
         }
     }
 
-    pub fn clear_history(&mut self, keep_pinned: bool) {
+    pub fn history_ids(&self, keep_pinned: bool) -> impl Iterator<Item = &str> {
+        self.store.iter().flat_map(ClipboardStore::history)
+            .filter(move |entry| !keep_pinned || !entry.pinned)
+            .map(|entry| entry.id.as_str())
+    }
+
+    pub fn clear_history(&mut self, keep_pinned: bool, ids: &[String]) -> Result<(), &'static str> {
+        // A new entry can evict an old one while the confirmation is open.
+        if !self.history_ids(keep_pinned).eq(ids.iter().map(String::as_str)) {
+            return Err("剪贴板记录已变化，请重新确认");
+        }
         self.generation.fetch_add(1, Ordering::Relaxed);
         if let Some(store) = self.store.as_mut() {
             store.clear_history(keep_pinned);
@@ -553,6 +563,10 @@ impl ClipboardController {
             self.flush_indexes(true);
         }
         self.push_history_change(None);
+        if self.dirty_since.is_some() {
+            return Err("历史已移除，写入磁盘失败，将自动重试");
+        }
+        Ok(())
     }
 
     pub fn image_loader(&self, id: &str) -> Option<ClipboardImageLoader> {
@@ -723,8 +737,10 @@ impl ClipboardController {
                 }
                 self.push_history_change(Some(&id));
             }
-            ClipboardPanelIpc::ClearHistory { keep_pinned } => {
-                self.clear_history(keep_pinned);
+            ClipboardPanelIpc::ClearHistory { keep_pinned, ids } => {
+                if let Err(message) = self.clear_history(keep_pinned, &ids) {
+                    inkcap_platform::show_error(message);
+                }
             }
             ClipboardPanelIpc::TogglePause => {
                 self.toggle_paused();
@@ -1007,7 +1023,7 @@ mod tests {
             CapturedContent::Image(Box::new(image))
         };
         let pending = prepare();
-        controller.clear_history(false);
+        controller.clear_history(false, &[]).unwrap();
         controller.on_captured(pending, 0, None, &cfg);
         assert!(controller.store.as_ref().unwrap().history().is_empty());
         for folder in ["blobs", "thumbs"] {
@@ -1017,6 +1033,8 @@ mod tests {
         controller.on_captured(prepare(), 1, None, &cfg);
         controller.on_captured(prepare(), 1, None, &cfg);
         controller.on_captured(CapturedContent::Text("new".into()), 1, None, &cfg);
+        let stale_ids = vec!["old".to_string(), "older".to_string()];
+        assert!(controller.clear_history(false, &stale_ids).is_err());
         let store = controller.store.as_ref().unwrap();
         assert_eq!(store.history().len(), 2);
         assert_eq!(store.history()[0].text.as_deref(), Some("new"));

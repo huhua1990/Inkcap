@@ -37,7 +37,7 @@ pub enum AiPopoverIpc {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SettingsIpc {
-    SaveConfig { config: AppConfig },
+    SaveConfig { config: AppConfig, revision: u64 },
     SaveAiConfig {
         config: AppConfig,
         provider_id: String,
@@ -51,7 +51,9 @@ pub enum SettingsIpc {
     #[cfg(feature = "clipboard")]
     RefreshAccessibilityStatus,
     #[cfg(feature = "clipboard")]
-    ClearClipboardHistory { keep_pinned: bool },
+    PrepareClearHistory { keep_pinned: bool },
+    #[cfg(feature = "clipboard")]
+    ClearClipboardHistory { keep_pinned: bool, ids: Vec<String> },
 }
 
 #[cfg(feature = "clipboard")]
@@ -72,7 +74,7 @@ pub enum ClipboardPanelIpc {
     TogglePin { id: String },
     UpdateEntryText { id: String, text: String },
     DeleteEntry { id: String },
-    ClearHistory { keep_pinned: bool },
+    ClearHistory { keep_pinned: bool, ids: Vec<String> },
     TogglePause,
     SaveAsSnippet { name: String, keyword: String, content: String },
     UpsertSnippet { id: Option<String>, name: String, keyword: String, content: String },
@@ -295,16 +297,13 @@ impl SettingsWindowHandle {
             .set_inner_size(LogicalSize::new(Self::base_width(), height.clamp(230.0, 580.0)));
     }
 
-    pub fn load_settings(&self, config: &AppConfig, hotkey_conflicts: &HashMap<String, String>) {
-        if let (Ok(cfg_json), Ok(c_json)) = (
-            serde_json::to_string(config),
-            serde_json::to_string(hotkey_conflicts),
-        ) {
-            let script = format!(
-                "if (window.__inkcapLoadSettings) window.__inkcapLoadSettings({cfg_json}, {c_json});"
-            );
-            let _ = self.webview.evaluate_script(&script);
-        }
+    pub fn settings_result(&self, action: &str, value: impl Serialize, error: Option<&str>) {
+        send_json(
+            &self.webview,
+            "window.__inkcapSettingsResult?.(",
+            &(action, value, error),
+            128,
+        );
     }
 
     #[cfg(feature = "clipboard")]

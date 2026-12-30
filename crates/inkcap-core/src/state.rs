@@ -29,7 +29,7 @@ pub enum CaptureAction {
 
 #[derive(Debug, Clone)]
 enum DragKind {
-    CreatingSelection { start: Point },
+    CreatingSelection { start: Point, moving: bool },
     MovingSelection { start: Point, orig: Rect },
     ResizingSelection { handle: ResizeHandle, orig: Rect },
     DrawingAnnotation { start: Point },
@@ -114,7 +114,7 @@ impl CaptureStateMachine {
         match self.mode {
             CaptureMode::Idle => CaptureAction::None,
             CaptureMode::Selecting => {
-                self.drag = Some(DragKind::CreatingSelection { start: p });
+                self.drag = Some(DragKind::CreatingSelection { start: p, moving: false });
                 self.selection = Some(Rect::new(p.x, p.y, 1.0, 1.0));
                 CaptureAction::Redraw
             }
@@ -177,15 +177,54 @@ impl CaptureStateMachine {
     }
 
     pub fn on_pointer_move(&mut self, p: Point) -> CaptureAction {
+        self.drag_to(p, false)
+    }
+
+    pub fn update_square_constraint(&mut self, square: bool) -> bool {
+        if matches!(self.drag, Some(DragKind::CreatingSelection { moving: false, .. })) {
+            self.drag_to(self.cursor, square);
+            return true;
+        }
+        false
+    }
+
+    pub fn set_selection_move(&mut self, pressed: bool) -> bool {
+        if let Some(DragKind::CreatingSelection { moving, .. }) = &mut self.drag {
+            *moving = pressed;
+            return true;
+        }
+        false
+    }
+
+    pub fn drag_to(&mut self, p: Point, square: bool) -> CaptureAction {
+        let previous = self.cursor;
         self.cursor = p;
         let Some(drag) = self.drag.clone() else {
             return CaptureAction::Redraw;
         };
 
         match drag {
-            DragKind::CreatingSelection { start } => {
+            DragKind::CreatingSelection { start, moving } => {
                 self.selected_window_id = None;
-                self.selection = Some(Rect::from_points(start, p).clamp_within(self.bounds));
+                if moving {
+                    if let Some(orig) = self.selection {
+                        let moved = orig.translate(p.x - previous.x, p.y - previous.y).clamp_within(self.bounds);
+                        self.drag = Some(DragKind::CreatingSelection {
+                            start: Point::new(start.x + moved.x - orig.x, start.y + moved.y - orig.y),
+                            moving,
+                        });
+                        self.selection = Some(moved);
+                    }
+                    return CaptureAction::Redraw;
+                }
+                let mut end = Point::new(
+                    p.x.clamp(self.bounds.x, self.bounds.right()),
+                    p.y.clamp(self.bounds.y, self.bounds.bottom()),
+                );
+                if square {
+                    end = self.bounds.square_endpoint(start, end);
+                }
+                self.selection = Some(Rect::from_points(start, end).clamp_within(self.bounds));
                 CaptureAction::Redraw
             }
             DragKind::MovingSelection { start, orig } => {
@@ -293,6 +332,7 @@ impl CaptureStateMachine {
             return CaptureAction::Redraw;
         }
         if self.selection.is_some() {
+            self.drag = None;
             self.selection = None;
             self.selected_window_id = None;
             self.scene.clear();
@@ -304,6 +344,7 @@ impl CaptureStateMachine {
 
     pub fn nudge_selection(&mut self, dx: f64, dy: f64) -> CaptureAction {
         if let Some(sel) = self.selection {
+            self.selected_window_id = None;
             self.selection = Some(sel.translate(dx, dy).clamp_within(self.bounds));
             return CaptureAction::Redraw;
         }
@@ -362,5 +403,26 @@ impl CaptureStateMachine {
                 size: style.size,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_while_selecting_then_resume_from_translated_anchor() {
+        let mut sm = CaptureStateMachine::new(Rect::new(0.0, 0.0, 200.0, 150.0), None);
+        sm.on_pointer_down(Point::new(20.0, 30.0));
+        sm.drag_to(Point::new(60.0, 50.0), true);
+        assert_eq!(sm.selection, Some(Rect::new(20.0, 30.0, 40.0, 40.0)));
+        assert!(sm.set_selection_move(true));
+        sm.drag_to(Point::new(70.0, 70.0), true);
+        assert_eq!(sm.selection, Some(Rect::new(30.0, 50.0, 40.0, 40.0)));
+        sm.set_selection_move(false);
+        sm.drag_to(Point::new(180.0, 20.0), true);
+        assert_eq!(sm.selection, Some(Rect::new(30.0, 0.0, 50.0, 50.0)));
+        sm.on_pointer_up();
+        assert!(!sm.set_selection_move(true));
     }
 }

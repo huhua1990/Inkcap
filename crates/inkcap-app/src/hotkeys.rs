@@ -54,11 +54,6 @@ impl HotkeyController {
         cfg: &HotkeyConfig,
         #[cfg(feature = "clipboard")] clipboard_cfg: &ClipboardConfig,
     ) {
-        if !self.registered.is_empty() {
-            let _ = self.manager.unregister_all(&self.registered);
-            self.registered.clear();
-            self.id_map.clear();
-        }
         self.conflicts.clear();
 
         #[cfg_attr(not(feature = "clipboard"), allow(unused_mut))]
@@ -82,25 +77,45 @@ impl HotkeyController {
             ));
         }
 
-        for (key_name, spec, action) in entries {
-            let spec_trim = spec.trim();
-            if spec_trim.is_empty() {
+        let mut desired = Vec::with_capacity(entries.len());
+        for (name, spec, action) in entries {
+            let spec = spec.trim();
+            if spec.is_empty() {
                 continue;
             }
-            match HotKey::from_str(spec_trim) {
-                Ok(hk) => match self.manager.register(hk) {
-                    Ok(()) => {
-                        self.id_map.insert(hk.id(), action);
-                        self.registered.push(hk);
-                    }
-                    Err(e) => {
-                        self.conflicts.insert(key_name.to_string(), format!("已被占用 ({e})"));
-                    }
-                },
+            match HotKey::from_str(spec) {
+                Ok(key) => desired.push((name, key, action)),
                 Err(e) => {
-                    self.conflicts.insert(key_name.to_string(), format!("格式无效 ({e})"));
+                    self.conflicts.insert(name.to_string(), format!("格式无效 ({e})"));
                 }
             }
+        }
+
+        // Keep OS registrations intact even when two actions trade shortcuts.
+        self.registered.retain(|key| {
+            if desired.iter().any(|(_, next, _)| next.id() == key.id()) {
+                return true;
+            }
+            if let Err(e) = self.manager.unregister(*key) {
+                tracing::warn!("Could not unregister shortcut: {e}");
+                return true;
+            }
+            false
+        });
+        self.id_map.clear();
+        for (name, key, action) in desired {
+            if self.id_map.contains_key(&key.id()) {
+                self.conflicts.insert(name.to_string(), "已分配给其他 Inkcap 操作".into());
+                continue;
+            }
+            if !self.registered.iter().any(|old| old.id() == key.id()) {
+                if let Err(e) = self.manager.register(key) {
+                    self.conflicts.insert(name.to_string(), format!("已被占用 ({e})"));
+                    continue;
+                }
+                self.registered.push(key);
+            }
+            self.id_map.insert(key.id(), action);
         }
     }
 

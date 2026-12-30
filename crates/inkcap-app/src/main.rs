@@ -3,6 +3,7 @@
 #[cfg(feature = "clipboard")]
 mod clipboard_ctrl;
 mod editor_window;
+mod feedback;
 mod hotkeys;
 mod image_jobs;
 mod overlay_session;
@@ -53,6 +54,7 @@ use tracing::{error, info, warn};
 #[cfg(feature = "clipboard")]
 use crate::clipboard_ctrl::{ClipboardController, ClipboardIpcFollowup};
 use crate::editor_window::{EditorAction, ShottrEditorSession};
+use crate::feedback::Feedback;
 use crate::hotkeys::{HotkeyAction, HotkeyController};
 use crate::image_jobs::{ImageAction, ImageJobs, ImageResult, ImageSource, SaveTarget, Screenshot};
 use crate::overlay_session::OverlaySession;
@@ -210,9 +212,9 @@ fn main() {
     let mut last_selection: Option<(u32, Rect)> = None;
     let mut rec_child: Option<Child> = None;
     let mut modifiers = ModifiersState::default();
-    let mut last_click_at = Instant::now() - Duration::from_secs(1);
     let mut jobs = ImageJobs::new(rt.handle().clone(), proxy.clone());
     let mut quitting = false;
+    let mut feedback: Option<Feedback> = None;
 
     let menu_rx = MenuEvent::receiver();
     let hotkey_rx = GlobalHotKeyEvent::receiver();
@@ -235,7 +237,15 @@ fn main() {
         #[cfg(feature = "clipboard")]
         clipboard_ctrl.tick_housekeeping(&config.clipboard);
 
-        let mut next_wait = thumbnail.as_ref().and_then(|t| t.expires_at);
+        let now = Instant::now();
+        if feedback.as_ref().is_some_and(|f| f.expires <= now) {
+            feedback = None;
+        }
+        if thumbnail.as_ref().and_then(|t| t.expires_at).is_some_and(|t| t <= now) {
+            thumbnail = None;
+        }
+        let mut next_wait = thumbnail.as_ref().and_then(|t| t.expires_at)
+            .into_iter().chain(feedback.as_ref().map(|f| f.expires)).min();
         #[cfg(feature = "clipboard")]
         if let Some(cb_wake) = clipboard_ctrl.next_wake_deadline(&config.clipboard) {
             next_wait = Some(next_wait.map_or(cb_wake, |w| w.min(cb_wake)));
@@ -244,18 +254,7 @@ fn main() {
             let poll_at = Instant::now() + Duration::from_secs(1);
             next_wait = Some(next_wait.map_or(poll_at, |w| w.min(poll_at)));
         }
-        *control_flow = if let Some(exp) = next_wait {
-            if Instant::now() >= exp {
-                if thumbnail.as_ref().and_then(|t| t.expires_at).is_some_and(|t| Instant::now() >= t) {
-                    thumbnail = None;
-                }
-                ControlFlow::Wait
-            } else {
-                ControlFlow::WaitUntil(exp)
-            }
-        } else {
-            ControlFlow::Wait
-        };
+        *control_flow = next_wait.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
 
         // 1. Drain global hotkey events
         while let Ok(hk_event) = hotkey_rx.try_recv() {
@@ -316,14 +315,15 @@ fn main() {
                     let _ = proxy.send_event(AppEvent::CaptureActiveWindow);
                 }
                 MENU_LAUNCH_AT_LOGIN => {
-                    config.general.launch_at_login = !config.general.launch_at_login;
-                    let _ = config.save();
-                    if let Err(e) = sync_launch_at_login(config.general.launch_at_login) {
-                        warn!("sync launch_at_login failed: {e}");
+                    let mut next = config.clone();
+                    next.general.launch_at_login = !config.general.launch_at_login;
+                    match save_preferences(&config, &next) {
+                        Ok(()) => config = next,
+                        Err(message) => inkcap_platform::show_error(message),
                     }
                     tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
                     if let Some(sw) = &settings_win {
-                        sw.load_settings(&config, &hotkeys.conflicts);
+                        sw.settings_result("login", config.general.launch_at_login, None);
                     }
                 }
                 MENU_INSTANT_OCR => {
@@ -411,14 +411,16 @@ fn main() {
                             jobs.load(&config, action, ImageSource::History(entry));
                         }
                     } else if let Some(pin_id) = pins.active_menu_pin {
-                        handle_pin_context_action(
+                        if let Some(message) = handle_pin_context_action(
                             other,
                             pin_id,
                             &mut pins,
                             &platform,
                             &config,
                             &mut jobs,
-                        );
+                        ) {
+                            feedback = Feedback::show(elwt, &text_renderer, message);
+                        }
                     }
                 }
             }
@@ -430,6 +432,10 @@ fn main() {
                 ensure_edit_menu(false);
             }
             Event::RedrawRequested(window_id) => {
+                if let Some(f) = feedback.as_mut().filter(|f| f.window_id() == window_id) {
+                    f.redraw();
+                    return;
+                }
                 if let Some(ed) = editor.as_mut().filter(|ed| ed.window_id() == window_id) {
                     ed.redraw(&config.ai.presets, &text_renderer);
                 } else if let Some(th) = thumbnail.as_mut().filter(|th| th.window_id() == window_id) {
@@ -457,6 +463,7 @@ fn main() {
                     rec_child = None;
                     tray.set_recording(&history, &config.hotkeys, false);
                 }
+                feedback = None;
                 if !ensure_capture_permission() {
                     return;
                 }
@@ -490,6 +497,7 @@ fn main() {
                 }
             }
             Event::UserEvent(AppEvent::StartCapture { ocr_only }) => {
+                feedback = None;
                 if !ensure_capture_permission() {
                     return;
                 }
@@ -521,6 +529,7 @@ fn main() {
                 }
             }
             Event::UserEvent(action @ (AppEvent::CaptureFullscreen | AppEvent::RepeatArea | AppEvent::CaptureActiveWindow)) => {
+                feedback = None;
                 if !ensure_capture_permission() {
                     return;
                 }
@@ -546,13 +555,16 @@ fn main() {
                 match captured {
                     Ok((rgba, w, h, sf)) => present_captured(
                         rgba, w, h, sf, &config, &platform, &mut history, &tray, &mut jobs,
-                        elwt, &text_renderer, &mut thumbnail, &mut editor, None,
+                        elwt, &text_renderer, &mut thumbnail, &mut editor, &mut feedback, None,
                     ),
                     Err(e) => error!("Screen capture failed: {e}"),
                 }
             }
             Event::UserEvent(AppEvent::Saved(result)) => {
                 let (save, success) = jobs.saves.complete(result);
+                if success && overlay.is_none() {
+                    feedback = Feedback::show(elwt, &text_renderer, "截图已保存");
+                }
                 let Screenshot { rgba, width, height, scale } = save.image;
                 let history_title = match save.target {
                     SaveTarget::Editor(id, title) => {
@@ -570,6 +582,7 @@ fn main() {
                                 return;
                             }
                             overlay = None;
+                            feedback = Feedback::show(elwt, &text_renderer, "截图已保存");
                         }
                         Some("已保存截图")
                     }
@@ -620,11 +633,17 @@ fn main() {
                 }
                 match result {
                     Ok(ImageResult::Copy(image)) => {
-                        let _ = platform.write_image(&image.rgba, image.width, image.height);
+                        if copied(platform.write_image(&image.rgba, image.width, image.height)) {
+                            feedback = Feedback::show(elwt, &text_renderer, "图片已复制");
+                        }
                     }
                     Ok(ImageResult::Ocr(text)) => {
-                        let _ = platform.write_text(&text);
-                        info!("OCR copied {} chars", text.chars().count());
+                        if text.trim().is_empty() {
+                            feedback = Feedback::show(elwt, &text_renderer, "未识别到文字");
+                        } else if copied(platform.write_text(&text)) {
+                            let message = format!("已复制 {} 个字符", text.chars().count());
+                            feedback = Feedback::show(elwt, &text_renderer, &message);
+                        }
                     }
                     Ok(ImageResult::Vision(prepared, preset)) => {
                         open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
@@ -700,42 +719,57 @@ fn main() {
                 }
             },
             Event::UserEvent(AppEvent::SettingsIpc(msg)) => match *msg {
-                SettingsIpc::SaveConfig { config: new_cfg } => {
-                    let login_changed = new_cfg.general.launch_at_login != config.general.launch_at_login;
-                    history.set_limit(new_cfg.general.memory_history_limit);
-                    hotkeys.apply_config(
-                        &new_cfg.hotkeys,
-                        #[cfg(feature = "clipboard")]
-                        &new_cfg.clipboard,
-                    );
-                    if config.active_provider().map(|p| (&p.id, &p.base_url))
-                        != new_cfg.active_provider().map(|p| (&p.id, &p.base_url))
-                    {
-                        jobs.cancel_vision();
+                SettingsIpc::SaveConfig { config: mut next, revision } => {
+                    // AI and folder changes have their own save actions.
+                    next.ai = config.ai.clone();
+                    next.general.save_dir.clone_from(&config.general.save_dir);
+                    if let Err(message) = save_preferences(&config, &next) {
+                        if let Some(sw) = &settings_win {
+                            sw.settings_result("rollback", (revision, &config, &hotkeys.conflicts), Some(message));
+                        }
+                        return;
                     }
-                    config = new_cfg;
-                    let _ = config.save();
+                    let login_changed = next.general.launch_at_login != config.general.launch_at_login;
+                    let limit_changed = next.general.memory_history_limit != config.general.memory_history_limit;
+                    let shortcuts_changed = next.hotkeys != config.hotkeys;
                     #[cfg(feature = "clipboard")]
-                    {
-                        clipboard_ctrl.apply_config(&config.clipboard, &proxy);
-                        tray.set_clipboard_state(
-                            &history,
-                            &config.hotkeys,
-                            config.clipboard.enabled,
-                            clipboard_ctrl.is_paused(),
-                            &config.clipboard.hotkey,
-                        );
+                    let shortcuts_changed = shortcuts_changed
+                        || next.clipboard.enabled != config.clipboard.enabled
+                        || next.clipboard.hotkey != config.clipboard.hotkey;
+                    if limit_changed {
+                        history.set_limit(next.general.memory_history_limit);
                     }
-                    if login_changed {
-                        if let Err(e) = sync_launch_at_login(config.general.launch_at_login) {
-                            warn!("sync launch_at_login failed: {e}");
+                    if shortcuts_changed {
+                        hotkeys.apply_config(
+                            &next.hotkeys,
+                            #[cfg(feature = "clipboard")]
+                            &next.clipboard,
+                        );
+                        if let Some(sw) = &settings_win {
+                            sw.settings_result("conflicts", &hotkeys.conflicts, None);
                         }
                     }
-                    tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
+                    #[cfg(feature = "clipboard")]
+                    if next.clipboard != config.clipboard {
+                        clipboard_ctrl.apply_config(&next.clipboard, &proxy);
+                        tray.set_clipboard_state(
+                            &history, &next.hotkeys, next.clipboard.enabled,
+                            clipboard_ctrl.is_paused(), &next.clipboard.hotkey,
+                        );
+                        if let Some(sw) = &settings_win {
+                            sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
+                        }
+                    }
+                    if login_changed {
+                        tray.set_launch_at_login(&history, &next.hotkeys, next.general.launch_at_login);
+                    } else if limit_changed || next.hotkeys != config.hotkeys {
+                        tray.refresh_menu(&history, &next.hotkeys);
+                    }
+                    config = next;
                     if let Some(sw) = &settings_win {
-                        sw.load_settings(&config, &hotkeys.conflicts);
-                        #[cfg(feature = "clipboard")]
-                        sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
+                        let conflict = shortcuts_changed && !hotkeys.conflicts.is_empty();
+                        let warning = conflict.then_some("设置已保存，部分快捷键存在冲突");
+                        sw.settings_result("saved", revision, warning);
                     }
                 }
                 #[cfg(feature = "clipboard")]
@@ -751,35 +785,51 @@ fn main() {
                     clipboard_ctrl.push_panel_state();
                 }
                 #[cfg(feature = "clipboard")]
-                SettingsIpc::ClearClipboardHistory { keep_pinned } => {
-                    clipboard_ctrl.clear_history(keep_pinned);
+                SettingsIpc::PrepareClearHistory { keep_pinned } => {
                     if let Some(sw) = &settings_win {
+                        let ids: Vec<_> = clipboard_ctrl.history_ids(keep_pinned).collect();
+                        let pinned = clipboard_ctrl.history_ids(false).count() - clipboard_ctrl.history_ids(true).count();
+                        sw.settings_result("confirmClear", (keep_pinned, ids, pinned), None);
+                    }
+                }
+                #[cfg(feature = "clipboard")]
+                SettingsIpc::ClearClipboardHistory { keep_pinned, ids } => {
+                    let result = clipboard_ctrl.clear_history(keep_pinned, &ids);
+                    if let Some(sw) = &settings_win {
+                        sw.settings_result("cleared", ids.len(), result.err());
                         sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
                     }
                 }
                 SettingsIpc::SaveAiConfig { config: new_cfg, provider_id, api_key } => {
-                    if !api_key.trim().is_empty() {
-                        if let Err(e) = platform.set_api_key(&provider_id, api_key.trim()) {
-                            error!("keychain save failed: {e}");
+                    let mut next = config.clone();
+                    next.ai = new_cfg.ai;
+                    let key = api_key.trim();
+                    let result = save_ai_preferences(&next, &platform, &provider_id, key);
+                    if result.is_ok() {
+                        if !key.is_empty() || config.active_provider().map(|p| (&p.id, &p.base_url))
+                            != next.active_provider().map(|p| (&p.id, &p.base_url))
+                        {
+                            jobs.cancel_vision();
                         }
+                        config = next;
                     }
-                    if config.active_provider().map(|p| (&p.id, &p.base_url))
-                        != new_cfg.active_provider().map(|p| (&p.id, &p.base_url))
-                    {
-                        jobs.cancel_vision();
+                    if let Some(sw) = &settings_win {
+                        sw.settings_result("ai", (), result.err());
                     }
-                    config = new_cfg;
-                    let _ = config.save();
                 }
                 SettingsIpc::OpenSystemShortcuts => {
                     open_keyboard_shortcuts_settings();
                 }
                 SettingsIpc::PickSaveFolder => {
                     if let Some(folder) = pick_folder_dialog() {
-                        config.general.save_dir = folder;
-                        let _ = config.save();
+                        let mut next = config.clone();
+                        next.general.save_dir = folder;
+                        let result = save_preferences(&config, &next);
+                        if result.is_ok() {
+                            config = next;
+                        }
                         if let Some(sw) = &settings_win {
-                            sw.load_settings(&config, &hotkeys.conflicts);
+                            sw.settings_result("folder", &config.general.save_dir, result.err());
                         }
                     }
                 }
@@ -852,7 +902,21 @@ fn main() {
             }
             Event::WindowEvent { window_id, event, .. } => {
                 if let WindowEvent::ModifiersChanged(m) = event {
+                    let shift_changed = modifiers.shift_key() != m.shift_key();
                     modifiers = m;
+                    if shift_changed {
+                        if let Some(ed) = editor.as_mut().filter(|ed| ed.window_id() == window_id) {
+                            ed.update_constraint(m.shift_key());
+                            ed.window.request_redraw();
+                        }
+                        if let Some(display) = overlay.as_mut().and_then(|ov| {
+                            ov.displays.iter_mut().find(|d| d.window.id() == window_id)
+                        }) {
+                            if display.state.update_square_constraint(m.shift_key()) {
+                                display.window.request_redraw();
+                            }
+                        }
+                    }
                     return;
                 }
                 if jobs.saves.saving_window(window_id)
@@ -899,7 +963,10 @@ fn main() {
                                 let pt = Point::new(position.x / scale, position.y / scale);
                                 ov.update_hover_snap(idx, pt);
                                 let display = &mut ov.displays[idx];
-                                match display.state.on_pointer_move(pt) {
+                                if display.last_click.is_some_and(|(_, start)| start.distance_to(pt) > 4.0) {
+                                    display.last_click = None;
+                                }
+                                match display.state.drag_to(pt, modifiers.shift_key()) {
                                     CaptureAction::Redraw => {
                                         display.window.request_redraw();
                                         CaptureAction::None
@@ -909,22 +976,22 @@ fn main() {
                             }
                             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                                 (MouseButton::Left, ElementState::Pressed) => {
-                                    let now = Instant::now();
-                                    let pt = ov.displays[idx].state.cursor;
-                                    let act = ov.displays[idx].handle_left_down(pt);
-                                    if matches!(act, CaptureAction::Redraw)
-                                        && ov.displays[idx].state.active_tool.is_none()
-                                        && !ov.displays[idx].hud_layout.contains_hud(pt)
-                                        && now.duration_since(last_click_at) < Duration::from_millis(320)
-                                    {
+                                    let display = &mut ov.displays[idx];
+                                    let pt = display.state.cursor;
+                                    let can_finish = matches!(ov.purpose, OverlayPurpose::Screenshot)
+                                        && display.state.active_tool.is_none()
+                                        && !display.hud_layout.contains_hud(pt)
+                                        && display.state.selection.is_some_and(|sel| {
+                                            sel.contains(pt) && sel.hit_test_handle(pt, 9.0).is_none()
+                                        });
+                                    if display.double_click(pt, can_finish) {
                                         if overlay_ocr_only {
                                             CaptureAction::RunOcr
                                         } else {
                                             CaptureAction::CopyAndExit
                                         }
                                     } else {
-                                        last_click_at = now;
-                                        act
+                                        display.handle_left_down(pt)
                                     }
                                 }
                                 (MouseButton::Left, ElementState::Released) => {
@@ -959,6 +1026,7 @@ fn main() {
                                                     &text_renderer,
                                                     &mut thumbnail,
                                                     &mut editor,
+                                                    &mut feedback,
                                                     None,
                                                 );
                                                 return;
@@ -976,6 +1044,12 @@ fn main() {
                                 }
                                 _ => CaptureAction::None,
                             },
+                            WindowEvent::KeyboardInput { event: key_ev, .. }
+                                if key_ev.logical_key == Key::Space && ov.displays[idx].state
+                                    .set_selection_move(key_ev.state == ElementState::Pressed) =>
+                            {
+                                CaptureAction::None
+                            }
                             WindowEvent::KeyboardInput { event: key_ev, .. }
                                 if key_ev.state == ElementState::Pressed =>
                             {
@@ -1057,8 +1131,9 @@ fn main() {
                             }
                             CaptureAction::CopyColor => {
                                 if let Some(col) = ov.current_color_string(config.general.color_copy_format) {
-                                    let _ = platform.write_text(&col);
-                                    info!("Copied color: {col}");
+                                    if copied(platform.write_text(&col)) {
+                                        feedback = Feedback::show(elwt, &text_renderer, &format!("已复制 {col}"));
+                                    }
                                 }
                             }
                             CaptureAction::EnterEditor => {
@@ -1080,6 +1155,7 @@ fn main() {
                                         &text_renderer,
                                         &mut thumbnail,
                                         &mut editor,
+                                        &mut feedback,
                                         Some(AfterCropMode::Editor),
                                     );
                                 } else {
@@ -1089,7 +1165,10 @@ fn main() {
                             CaptureAction::CopyAndExit => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
                                     last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
-                                    let _ = platform.write_image(&rgba, w, h);
+                                    if !copied(platform.write_image(&rgba, w, h)) {
+                                        return;
+                                    }
+                                    feedback = Feedback::show(elwt, &text_renderer, "截图已复制");
                                     history.push_with_scale("截图", w, h, rgba, ov.displays[idx].frame.scale_factor);
                                     tray.refresh_menu(&history, &config.hotkeys);
                                 }
@@ -1175,7 +1254,10 @@ fn main() {
                                             }
                                         }
                                         ThumbnailHit::Copy => {
-                                            let _ = platform.write_image(&rgba, w, h);
+                                            if !copied(platform.write_image(&rgba, w, h)) {
+                                                return;
+                                            }
+                                            feedback = Feedback::show(elwt, &text_renderer, "截图已复制");
                                             thumbnail = None;
                                         }
                                         ThumbnailHit::Save => {
@@ -1217,7 +1299,7 @@ fn main() {
                         let sf = ed.window.scale_factor();
                         let action = match event {
                             WindowEvent::CursorMoved { position, .. } => {
-                                ed.on_pointer_move(Point::new(position.x / sf, position.y / sf))
+                                ed.on_pointer_move(Point::new(position.x / sf, position.y / sf), modifiers.shift_key())
                             }
                             WindowEvent::MouseWheel { delta, .. } => {
                                 let dy = match delta {
@@ -1235,7 +1317,7 @@ fn main() {
                             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                                 (MouseButton::Left, ElementState::Pressed) => {
                                     let pt = ed.cursor;
-                                    ed.on_left_down(pt)
+                                    ed.on_left_down(pt, modifiers.alt_key(), &text_renderer)
                                 }
                                 (MouseButton::Left, ElementState::Released) => ed.on_left_up(),
                                 _ => EditorAction::None,
@@ -1255,12 +1337,16 @@ fn main() {
                             EditorAction::None => {}
                             EditorAction::Redraw => ed.window.request_redraw(),
                             EditorAction::CopyColor(hex) => {
-                                let _ = platform.write_text(&hex);
-                                info!("Copied color from editor: {hex}");
+                                if copied(platform.write_text(&hex)) {
+                                    feedback = Feedback::show(elwt, &text_renderer, &format!("已复制 {hex}"));
+                                }
                             }
                             EditorAction::CopyAndClose => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                let _ = platform.write_image(&rgba, w, h);
+                                if !copied(platform.write_image(&rgba, w, h)) {
+                                    return;
+                                }
+                                feedback = Feedback::show(elwt, &text_renderer, "截图已复制");
                                 history.push_with_scale("编辑截图", w, h, rgba, ed.image_scale);
                                 tray.refresh_menu(&history, &config.hotkeys);
                                 editor = None;
@@ -1296,7 +1382,10 @@ fn main() {
                                 if config.general.esc_copy_image || config.general.esc_save_image {
                                     let (rgba, w, h) = ed.export_rgba(&text_renderer);
                                     if config.general.esc_copy_image {
-                                        let _ = platform.write_image(&rgba, w, h);
+                                        if !copied(platform.write_image(&rgba, w, h)) {
+                                            return;
+                                        }
+                                        feedback = Feedback::show(elwt, &text_renderer, "截图已复制");
                                     }
                                     if config.general.esc_save_image {
                                         jobs.saves.enqueue(&config, Screenshot::new(rgba, w, h, ed.image_scale),
@@ -1317,7 +1406,10 @@ fn main() {
                 if let Some(pidx) = pins.index_for_window(window_id) {
                     match event {
                         WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                            let _ = pins.items[pidx].window.drag_window();
+                            pins.items[pidx].on_left_down();
+                        }
+                        WindowEvent::CursorMoved { position, .. } => {
+                            pins.items[pidx].cursor = position;
                         }
                         WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
                             pins.active_menu_pin = Some(pins.items[pidx].id);
@@ -1330,7 +1422,7 @@ fn main() {
                                 _ => 0.0,
                             };
                             if dy.abs() > 0.01 {
-                                if modifiers.alt_key() {
+                                if modifiers.alt_key() || modifiers.super_key() || modifiers.control_key() {
                                     pins.items[pidx].adjust_alpha(dy * 0.08);
                                 } else {
                                     let ns = pins.items[pidx].scale + dy * 0.08;
@@ -1339,6 +1431,26 @@ fn main() {
                             }
                         }
                         WindowEvent::Resized(_) => pins.items[pidx].window.request_redraw(),
+                        WindowEvent::CloseRequested => {
+                            pins.remove_by_id(pins.items[pidx].id);
+                        }
+                        WindowEvent::KeyboardInput { event: key_ev, .. }
+                            if key_ev.state == ElementState::Pressed && !key_ev.repeat
+                                && (modifiers.super_key() || modifiers.control_key()) =>
+                        {
+                            let Key::Character(ch) = key_ev.logical_key else { return };
+                            let action = match ch.to_ascii_lowercase().as_str() {
+                                "c" => PIN_CTX_COPY,
+                                "s" => PIN_CTX_SAVE,
+                                "0" => PIN_CTX_RESET,
+                                _ => return,
+                            };
+                            if let Some(message) = handle_pin_context_action(
+                                action, pins.items[pidx].id, &mut pins, &platform, &config, &mut jobs,
+                            ) {
+                                feedback = Feedback::show(elwt, &text_renderer, message);
+                            }
+                        }
                         WindowEvent::KeyboardInput { event: key_ev, .. }
                             if key_ev.state == ElementState::Pressed && key_ev.logical_key == Key::Escape =>
                         {
@@ -1380,6 +1492,14 @@ fn ensure_capture_permission() -> bool {
     true
 }
 
+fn copied(result: Result<(), inkcap_platform::PlatformError>) -> bool {
+    if let Err(error) = result {
+        inkcap_platform::show_error(&format!("复制失败，请重试。\n{error}"));
+        return false;
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn present_captured<T: 'static>(
     rgba: Vec<u8>,
@@ -1395,18 +1515,20 @@ fn present_captured<T: 'static>(
     text_renderer: &TextRenderer,
     thumbnail: &mut Option<ThumbnailSession>,
     editor: &mut Option<ShottrEditorSession>,
+    feedback: &mut Option<Feedback>,
     override_crop_mode: Option<AfterCropMode>,
 ) {
-    if config.general.after_copy {
-        let _ = platform.write_image(&rgba, w, h);
-    }
+    let copy_failed = config.general.after_copy && !copied(platform.write_image(&rgba, w, h));
     let rgba = Arc::new(rgba);
     let save_failed = config.general.after_save
         && !jobs.saves.enqueue(config, Screenshot::new(rgba.clone(), w, h, sf), SaveTarget::Automatic);
     history.push_with_scale("截图", w, h, rgba.clone(), sf);
     tray.refresh_menu(history, &config.hotkeys);
 
-    if !config.general.after_show && !save_failed {
+    if config.general.after_copy && !copy_failed && !config.general.after_save {
+        *feedback = Feedback::show(elwt, text_renderer, "截图已复制");
+    }
+    if !config.general.after_show && !save_failed && !copy_failed {
         return;
     }
 
@@ -1418,7 +1540,7 @@ fn present_captured<T: 'static>(
     match mode {
         AfterCropMode::Thumbnail => {
             *editor = None;
-            let timeout = if save_failed { 0 } else { config.general.hide_thumbnail_secs };
+            let timeout = if save_failed || copy_failed { 0 } else { config.general.hide_thumbnail_secs };
             match ThumbnailSession::open(elwt, rgba, w, h, sf, timeout) {
                 Ok(th) => *thumbnail = Some(th),
                 Err(e) => error!("thumbnail open failed: {e}"),
@@ -1443,6 +1565,58 @@ fn present_captured<T: 'static>(
             }
         }
     }
+}
+
+fn save_ai_preferences(
+    next: &AppConfig,
+    platform: &impl SecretStore,
+    provider: &str,
+    key: &str,
+) -> Result<(), &'static str> {
+    if next.active_provider().map(|p| p.id.as_str()) != Some(provider) {
+        return Err("请选择有效的 AI 服务");
+    }
+    let previous = if key.is_empty() {
+        None
+    } else {
+        let previous = platform.get_api_key(provider)
+            .map_err(|_| "读取现有 API Key 失败，请检查系统凭据权限")?;
+        platform.set_api_key(provider, key)
+            .map_err(|_| "API Key 写入失败，请检查系统凭据权限后重试")?;
+        previous
+    };
+    if let Err(e) = next.save() {
+        error!("AI settings save failed: {e}");
+        if !key.is_empty() {
+            let restored = match previous {
+                Some(old) => platform.set_api_key(provider, &old),
+                None => platform.delete_api_key(provider),
+            };
+            if restored.is_err() {
+                return Err("AI 配置写入失败，原 API Key 恢复失败，请重新设置");
+            }
+        }
+        return Err("AI 配置写入失败，请检查配置目录权限");
+    }
+    Ok(())
+}
+
+fn save_preferences(current: &AppConfig, next: &AppConfig) -> Result<(), &'static str> {
+    let login_changed = current.general.launch_at_login != next.general.launch_at_login;
+    if login_changed {
+        sync_launch_at_login(next.general.launch_at_login).map_err(|e| {
+            warn!("sync launch_at_login failed: {e}");
+            "开机启动设置失败，请检查系统权限"
+        })?;
+    }
+    if let Err(e) = next.save() {
+        error!("settings save failed: {e}");
+        if login_changed && sync_launch_at_login(current.general.launch_at_login).is_err() {
+            return Err("配置写入失败，请检查系统开机启动项");
+        }
+        return Err("设置保存失败，请检查配置目录权限和磁盘空间");
+    }
+    Ok(())
 }
 
 fn handle_overlay_key(
@@ -1485,7 +1659,7 @@ fn handle_overlay_key(
                 CaptureAction::CopyAndExit
             }
         }
-        Key::Space => CaptureAction::EnterEditor,
+        Key::Space if !is_record && sm.selection.is_some() => CaptureAction::EnterEditor,
         Key::ArrowLeft => sm.nudge_selection(-step, 0.0),
         Key::ArrowRight => sm.nudge_selection(step, 0.0),
         Key::ArrowUp => sm.nudge_selection(0.0, -step),
@@ -1548,15 +1722,16 @@ fn handle_pin_context_action(
     platform: &DefaultPlatform,
     config: &AppConfig,
     jobs: &mut ImageJobs,
-) {
+) -> Option<&'static str> {
     match menu_id {
         PIN_CTX_COPY => {
             if let Some(pin) = pins.find_by_id(pin_id) {
-                if let Some(t) = &pin.text_content {
-                    let _ = platform.write_text(t);
+                let result = if let Some(t) = &pin.text_content {
+                    platform.write_text(t)
                 } else {
-                    let _ = platform.write_image(&pin.rgba, pin.width, pin.height);
-                }
+                    platform.write_image(&pin.rgba, pin.width, pin.height)
+                };
+                return copied(result).then_some("贴图内容已复制");
             }
         }
         PIN_CTX_SAVE | PIN_CTX_OCR | PIN_CTX_AI => {
@@ -1584,6 +1759,7 @@ fn handle_pin_context_action(
         PIN_CTX_CLOSE => pins.remove_by_id(pin_id),
         _ => {}
     }
+    None
 }
 
 fn cancel_ai(ai_state: &mut Option<AiContextState>) {

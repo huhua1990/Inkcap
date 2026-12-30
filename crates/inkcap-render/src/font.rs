@@ -93,6 +93,25 @@ impl TextRenderer {
         })
     }
 
+    /// Measure from the typing end so long annotations only scan the visible tail.
+    pub(crate) fn fitting_suffix<'a>(&self, text: &'a str, px: f32, limit: f32) -> (&'a str, f32) {
+        SYSTEM_FONT.with(|font| {
+            let mut cache = self.cache.lock().unwrap();
+            let mut width = 0.0;
+            for (index, ch) in text.char_indices().rev() {
+                if ch == '\n' {
+                    continue;
+                }
+                let advance = font.as_ref().map_or(px * 0.56, |f| cache.advance(f, ch, px));
+                if width + advance > limit {
+                    return (&text[index + ch.len_utf8()..], width);
+                }
+                width += advance;
+            }
+            (text, width)
+        })
+    }
+
     /// Compute exact baseline Y given a desired visual vertical center `cy`.
     fn baseline_for_center(&self, cy: f32, px: f32) -> f32 {
         // Cap/CJK visual center sits slightly above the line's metric center.
@@ -236,6 +255,16 @@ pub fn blend_pixel(dst: &mut [u8], src: [u8; 4], alpha: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_preview_keeps_the_last_complete_characters() {
+        let renderer = TextRenderer::load_system();
+        let width = renderer.measure_width("测试", 15.0);
+        let (tail, measured) = renderer.fitting_suffix("abc测试", 15.0, width);
+        assert_eq!(tail, "测试");
+        assert_eq!(measured, width);
+        assert_eq!(renderer.fitting_suffix("abc", 15.0, 0.0), ("", 0.0));
+    }
 
     #[test]
     fn cache_bounds_both_empty_and_large_masks() {
