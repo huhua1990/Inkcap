@@ -134,12 +134,9 @@ impl Rect {
     }
 
     pub fn hit_test_handle(self, p: Point, radius: f64) -> Option<ResizeHandle> {
-        for h in ResizeHandle::ALL {
-            if self.handle_position(h).distance_to(p) <= radius {
-                return Some(h);
-            }
-        }
-        None
+        ResizeHandle::ALL
+            .into_iter()
+            .find(|&handle| self.handle_position(handle).distance_to(p) <= radius)
     }
 
     pub fn resize_with_handle(self, handle: ResizeHandle, to: Point, min_size: f64) -> Rect {

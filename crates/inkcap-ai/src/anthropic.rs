@@ -69,7 +69,7 @@ pub fn build_anthropic_payload(model: &str, req: &AiRequest) -> Value {
             { "type": "text", "text": req.user_prompt }
         ])
     } else {
-        let b64 = STANDARD.encode(&req.image_bytes);
+        let b64 = STANDARD.encode(req.image_bytes.as_slice());
         json!([
             {
                 "type": "image",

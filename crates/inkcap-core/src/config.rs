@@ -205,10 +205,8 @@ pub fn format_hotkey_display(spec: &str) -> String {
                 "shift" => "⇧",
                 "super" | "command" | "cmd" | "meta" => "⌘",
                 other => {
-                    if other.len() == 1 {
-                        out.push_str(&other.to_ascii_uppercase());
-                    } else if other.starts_with('f')
-                        && other[1..].chars().all(|c| c.is_ascii_digit())
+                    if other.len() == 1
+                        || (other.starts_with('f') && other[1..].chars().all(|c| c.is_ascii_digit()))
                     {
                         out.push_str(&other.to_ascii_uppercase());
                     } else {
@@ -467,7 +465,10 @@ impl AppConfig {
     }
 
     pub fn save(&self) -> Result<PathBuf, String> {
-        let path = Self::config_path();
+        self.save_to(Self::config_path())
+    }
+
+    fn save_to(&self, path: PathBuf) -> Result<PathBuf, String> {
         use std::io::Write;
         let parent = path.parent().ok_or("missing config directory")?;
         fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
@@ -565,5 +566,22 @@ impl AppConfig {
             .iter()
             .find(|p| p.id == self.ai.active_provider)
             .or_else(|| self.ai.providers.first())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_replacement_leaves_the_previous_target_and_no_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.toml");
+        fs::create_dir(&target).unwrap();
+        let marker = target.join("existing");
+        fs::write(&marker, "keep").unwrap();
+        assert!(AppConfig::default().save_to(target).is_err());
+        assert_eq!(fs::read_to_string(marker).unwrap(), "keep");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

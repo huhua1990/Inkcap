@@ -249,7 +249,7 @@ fn build_tray_menu(
         let _ = hist_sub.append(&MenuItem::new("暂无内存历史", false, None));
     } else {
         for entry in history.iter() {
-            let item_sub = Submenu::new(&format!("{}  {}", entry.title, entry.summary()), true);
+            let item_sub = Submenu::new(format!("{}  {}", entry.title, entry.summary()), true);
             let _ = item_sub.append(&MenuItem::with_id(format!("{MENU_HIST_COPY_PREFIX}{}", entry.id), "复制图片", true, None));
             let _ = item_sub.append(&MenuItem::with_id(format!("{MENU_HIST_PIN_PREFIX}{}", entry.id), "贴图 (Pin)", true, None));
             let _ = hist_sub.append(&item_sub);

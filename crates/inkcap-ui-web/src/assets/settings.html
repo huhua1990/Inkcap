@@ -713,10 +713,10 @@
     clearTimeout(tt);
     tt = setTimeout(() => t.classList.remove("show"), error ? 4500 : 1200);
   }
-  function commitCfg(msg) {
+  function commitCfg(msg, loginChanged = false) {
     if (!cfg) return;
     savedMessage = msg;
-    sendIpc({ action: "save_config", config: cfg, revision: ++revision });
+    sendIpc({ action: "save_config", config: cfg, revision: ++revision, login_changed: loginChanged });
   }
 
   window.__inkcapSettingsResult = ([action, value, error]) => {
@@ -733,7 +733,10 @@
       }
       pendingAi = null;
     } else if (action === "saved") {
-      if (value !== revision) return;
+      const [savedRevision, login] = value;
+      if (savedRevision !== revision) return;
+      cfg.general.launch_at_login = login;
+      document.getElementById("launchLogin").checked = login;
       if (!error && savedMessage) toast(savedMessage);
     } else if (action === "conflicts") {
       conflicts = value;
@@ -787,6 +790,7 @@
       if (recKey) { recKey = null; renderHotkeys(); }
       if (tab.classList.contains("active")) return;
       tabs.forEach(item => setTabState(item, item === tab));
+      if (tab.dataset.pane === "clipboard") sendIpc({ action: "request_clipboard_stats" });
       document.querySelector("main").scrollTop = 0;
       requestAnimationFrame(syncWindowHeight);
     };
@@ -1057,8 +1061,8 @@
       badge.style.background = "var(--warn-bg)";
       badge.style.color = "var(--warn-fg)";
     }
-    const bytes = meta.disk_bytes || 0;
-    const sizeText = bytes < 1024 ? bytes + " B" : (bytes < 1048576 ? (bytes / 1024).toFixed(1) + " KB" : (bytes / 1048576).toFixed(2) + " MB");
+    const bytes = meta.disk_bytes;
+    const sizeText = bytes == null ? "统计中…" : bytes < 1024 ? bytes + " B" : (bytes < 1048576 ? (bytes / 1024).toFixed(1) + " KB" : (bytes / 1048576).toFixed(2) + " MB");
     document.getElementById("cbDiskInfo").textContent = `${meta.history_count || 0} 条 · ${sizeText}`;
     if (document.getElementById("pane-clipboard").classList.contains("active")) {
       requestAnimationFrame(syncWindowHeight);
@@ -1066,7 +1070,7 @@
   };
 
   // Auto-save bindings
-  const bindChk = (id, fn) => document.getElementById(id).onchange = (e) => { fn(e.target.checked); commitCfg("已保存"); };
+  const bindChk = (id, fn) => document.getElementById(id).onchange = (e) => { fn(e.target.checked); commitCfg("已保存", id === "launchLogin"); };
   bindChk("showMagnifier", v => cfg.general.show_magnifier = v);
   bindChk("rememberSel", v => cfg.general.remember_last_selection = v);
   bindChk("launchLogin", v => cfg.general.launch_at_login = v);

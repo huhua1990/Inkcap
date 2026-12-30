@@ -23,7 +23,7 @@ pub enum HotkeyAction {
 
 pub struct HotkeyController {
     manager: GlobalHotKeyManager,
-    registered: Vec<HotKey>,
+    registered: Vec<(&'static str, HotKey)>,
     id_map: HashMap<u32, HotkeyAction>,
     pub conflicts: HashMap<String, String>,
 }
@@ -57,13 +57,25 @@ impl HotkeyController {
         self.conflicts.clear();
 
         #[cfg_attr(not(feature = "clipboard"), allow(unused_mut))]
-        let mut entries: Vec<(&str, &str, HotkeyAction)> = vec![
+        let mut entries: Vec<(&'static str, &str, HotkeyAction)> = vec![
             ("fullscreen", &cfg.fullscreen, HotkeyAction::Fullscreen),
             ("capture", &cfg.capture, HotkeyAction::Capture),
             ("repeat_area", &cfg.repeat_area, HotkeyAction::RepeatArea),
-            ("active_window", &cfg.active_window, HotkeyAction::ActiveWindow),
-            ("pin_clipboard", &cfg.pin_clipboard, HotkeyAction::PinClipboard),
-            ("delay_capture", &cfg.delay_capture, HotkeyAction::DelayCapture),
+            (
+                "active_window",
+                &cfg.active_window,
+                HotkeyAction::ActiveWindow,
+            ),
+            (
+                "pin_clipboard",
+                &cfg.pin_clipboard,
+                HotkeyAction::PinClipboard,
+            ),
+            (
+                "delay_capture",
+                &cfg.delay_capture,
+                HotkeyAction::DelayCapture,
+            ),
             ("instant_ocr", &cfg.instant_ocr, HotkeyAction::InstantOcr),
             ("record", &cfg.record, HotkeyAction::Record),
         ];
@@ -86,34 +98,29 @@ impl HotkeyController {
             match HotKey::from_str(spec) {
                 Ok(key) => desired.push((name, key, action)),
                 Err(e) => {
-                    self.conflicts.insert(name.to_string(), format!("格式无效 ({e})"));
+                    self.conflicts
+                        .insert(name.to_string(), format!("格式无效 ({e})"));
                 }
             }
         }
 
-        // Keep OS registrations intact even when two actions trade shortcuts.
-        self.registered.retain(|key| {
-            if desired.iter().any(|(_, next, _)| next.id() == key.id()) {
-                return true;
-            }
-            if let Err(e) = self.manager.unregister(*key) {
-                tracing::warn!("Could not unregister shortcut: {e}");
-                return true;
-            }
-            false
+        release_obsolete(&mut self.registered, &desired, &mut self.conflicts, |key| {
+            self.manager.unregister(key)
         });
         self.id_map.clear();
         for (name, key, action) in desired {
             if self.id_map.contains_key(&key.id()) {
-                self.conflicts.insert(name.to_string(), "已分配给其他 Inkcap 操作".into());
+                self.conflicts
+                    .insert(name.to_string(), "已分配给其他 Inkcap 操作".into());
                 continue;
             }
-            if !self.registered.iter().any(|old| old.id() == key.id()) {
+            if !self.registered.iter().any(|(_, old)| old.id() == key.id()) {
                 if let Err(e) = self.manager.register(key) {
-                    self.conflicts.insert(name.to_string(), format!("已被占用 ({e})"));
+                    self.conflicts
+                        .insert(name.to_string(), format!("已被占用 ({e})"));
                     continue;
                 }
-                self.registered.push(key);
+                self.registered.push((name, key));
             }
             self.id_map.insert(key.id(), action);
         }
@@ -121,5 +128,56 @@ impl HotkeyController {
 
     pub fn action_for_id(&self, id: u32) -> Option<HotkeyAction> {
         self.id_map.get(&id).copied()
+    }
+}
+
+fn release_obsolete<E: std::fmt::Display>(
+    registered: &mut Vec<(&'static str, HotKey)>,
+    desired: &[(&'static str, HotKey, HotkeyAction)],
+    conflicts: &mut HashMap<String, String>,
+    unregister: impl Fn(HotKey) -> Result<(), E>,
+) {
+    // Keep OS registrations intact even when two actions trade shortcuts.
+    registered.retain_mut(|(name, key)| {
+        if let Some((owner, _, _)) = desired.iter().find(|(_, next, _)| next.id() == key.id()) {
+            *name = owner;
+            return true;
+        }
+        if let Err(e) = unregister(*key) {
+            tracing::warn!("Could not unregister shortcut {name}: {e}");
+            conflicts.insert(
+                (*name).to_owned(),
+                "旧快捷键释放失败，请重启应用后重试".into(),
+            );
+            // The macOS backend consumes its handle even on failure.
+            // Windows keeps the handle, so retry on the next update.
+            return cfg!(windows);
+        }
+        false
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swapped_shortcut_survives_and_failed_release_is_reported() {
+        let old = HotKey::from_str("Control+Shift+A").unwrap();
+        let kept = HotKey::from_str("Control+Shift+B").unwrap();
+        let mut keys = vec![("capture", old), ("record", kept)];
+        let mut conflicts = HashMap::new();
+        release_obsolete(
+            &mut keys,
+            &[("capture", kept, HotkeyAction::Capture)],
+            &mut conflicts,
+            |key| {
+                assert_eq!(key.id(), old.id());
+                Err("busy")
+            },
+        );
+        assert!(conflicts.contains_key("capture"));
+        assert_eq!(keys.last().unwrap().0, "capture");
+        assert_eq!(keys.len(), if cfg!(windows) { 2 } else { 1 });
     }
 }

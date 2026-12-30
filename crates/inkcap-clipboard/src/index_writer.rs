@@ -14,6 +14,8 @@ type WriteResult = Result<(), ClipboardStoreError>;
 
 #[derive(Default)]
 pub(crate) struct Snapshot {
+    pub callbacks: Vec<Box<dyn FnOnce(bool) + Send>>,
+    pub removed_images: Vec<String>,
     pub history: Option<Arc<Vec<ClipboardEntry>>>,
     pub snippets: Option<Arc<Vec<Snippet>>>,
     pub quicklinks: Option<Arc<Vec<Quicklink>>>,
@@ -21,6 +23,8 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     fn merge(&mut self, newer: Self) {
+        self.callbacks.extend(newer.callbacks);
+        self.removed_images.extend(newer.removed_images);
         self.history = newer.history.or(self.history.take());
         self.snippets = newer.snippets.or(self.snippets.take());
         self.quicklinks = newer.quicklinks.or(self.quicklinks.take());
@@ -30,6 +34,22 @@ impl Snapshot {
     // Only failed indexes survive for the retry.
     fn write(&mut self, root: &Path) -> WriteResult {
         let history = write_index(root, "history.json", &mut self.history, true);
+        // Keep files recoverable until both indexes have stopped referencing them.
+        if history.is_ok() {
+            for id in self.removed_images.drain(..) {
+                if id.contains(['/', '\\', ':']) {
+                    continue;
+                }
+                for (dir, ext) in [("blobs", "png"), ("thumbs", "jpg")] {
+                    let path = root.join(dir).join(format!("{id}.{ext}"));
+                    if let Err(e) = fs::remove_file(&path) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            warn!("Clipboard cleanup deferred to next startup: {e}");
+                        }
+                    }
+                }
+            }
+        }
         let snippets = write_index(root, "snippets.json", &mut self.snippets, false);
         let quicklinks = write_index(root, "quicklinks.json", &mut self.quicklinks, false);
         history.and(snippets).and(quicklinks)
@@ -122,6 +142,9 @@ fn run(root: &Path, (lock, wake): &(Mutex<Pending>, Condvar)) {
             }
         }
         retry = result.is_err();
+        for callback in snapshot.callbacks.drain(..) {
+            callback(result.is_ok());
+        }
         if let Some(barrier) = batch.barrier {
             let _ = barrier.send(result);
         }

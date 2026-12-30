@@ -31,6 +31,7 @@ struct Mask {
 struct GlyphCache {
     // Advances in em units are independent of display scale and editor zoom.
     advances: HashMap<char, f32>,
+    advance_order: VecDeque<char>,
     masks: HashMap<(char, u32), Mask>,
     order: VecDeque<(char, u32)>,
     bytes: usize,
@@ -42,9 +43,12 @@ impl GlyphCache {
             return advance * px;
         }
         if self.advances.len() == MAX_GLYPHS {
-            self.advances.clear();
+            if let Some(oldest) = self.advance_order.pop_front() {
+                self.advances.remove(&oldest);
+            }
         }
         let advance = font.advance(ch);
+        self.advance_order.push_back(ch);
         self.advances.insert(ch, advance);
         advance * px
     }

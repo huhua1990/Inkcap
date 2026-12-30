@@ -69,7 +69,7 @@ pub fn build_openai_payload(model: &str, req: &AiRequest) -> Value {
             "content": req.user_prompt,
         }));
     } else {
-        let b64 = STANDARD.encode(&req.image_bytes);
+        let b64 = STANDARD.encode(req.image_bytes.as_slice());
         let data_url = format!("data:{};base64,{b64}", req.mime_type);
         messages.push(json!({
             "role": "user",

@@ -191,11 +191,11 @@ pub unsafe fn set_window_topmost(native_window_ptr: *mut c_void, topmost: bool) 
 pub fn is_system_dark_mode() -> bool {
     #[cfg(target_os = "macos")]
     {
-        return macos::is_system_dark_mode();
+        macos::is_system_dark_mode()
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::is_system_dark_mode();
+        windows::is_system_dark_mode()
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -226,11 +226,11 @@ pub fn show_error(message: &str) {
 pub fn pick_folder_dialog() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        return macos::pick_folder_dialog();
+        macos::pick_folder_dialog()
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::pick_folder_dialog();
+        windows::pick_folder_dialog()
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -241,7 +241,7 @@ pub fn pick_folder_dialog() -> Option<String> {
 pub fn acquire_single_instance() -> bool {
     #[cfg(target_os = "windows")]
     {
-        return windows::acquire_single_instance();
+        windows::acquire_single_instance()
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -265,7 +265,7 @@ pub fn signal_recorder_stop(pid: u32) {
 pub fn has_screen_capture_permission() -> bool {
     #[cfg(target_os = "macos")]
     {
-        return macos::has_screen_capture_permission();
+        macos::has_screen_capture_permission()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -276,7 +276,7 @@ pub fn has_screen_capture_permission() -> bool {
 pub fn request_screen_capture_permission() -> bool {
     #[cfg(target_os = "macos")]
     {
-        return macos::request_screen_capture_permission();
+        macos::request_screen_capture_permission()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -321,11 +321,11 @@ pub fn render_launch_agent_plist(label: &str, exe_path: &str) -> String {
 pub fn sync_launch_at_login(enabled: bool) -> Result<(), PlatformError> {
     #[cfg(target_os = "macos")]
     {
-        return macos::sync_launch_at_login(enabled);
+        macos::sync_launch_at_login(enabled)
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::sync_launch_at_login(enabled);
+        windows::sync_launch_at_login(enabled)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -370,12 +370,12 @@ pub enum KeyMonitorEvent {
 pub fn pasteboard_change_count() -> i64 {
     #[cfg(target_os = "macos")]
     {
-        return macos::pasteboard_change_count();
+        macos::pasteboard_change_count()
     }
     #[cfg(target_os = "windows")]
     {
         use ::windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
-        return unsafe { GetClipboardSequenceNumber() as i64 };
+        unsafe { GetClipboardSequenceNumber() as i64 }
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     0
@@ -385,11 +385,11 @@ pub fn pasteboard_change_count() -> i64 {
 pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::read_pasteboard_snapshot(max_image_bytes);
+        macos::clipboard_ext::read_pasteboard_snapshot(max_image_bytes)
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::read_pasteboard_snapshot(max_image_bytes);
+        windows::clipboard_ext::read_pasteboard_snapshot(max_image_bytes)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -402,11 +402,11 @@ pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
 pub fn read_pasteboard_text_only() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::read_pasteboard_text_only();
+        macos::clipboard_ext::read_pasteboard_text_only()
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::read_pasteboard_text_only();
+        windows::clipboard_ext::read_pasteboard_text_only()
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     None
@@ -416,11 +416,11 @@ pub fn read_pasteboard_text_only() -> Option<String> {
 pub fn write_pasteboard_text(text: &str) -> i64 {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::write_pasteboard_text(text);
+        macos::clipboard_ext::write_pasteboard_text(text)
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::write_pasteboard_text(text);
+        windows::clipboard_ext::write_pasteboard_text(text)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -433,11 +433,11 @@ pub fn write_pasteboard_text(text: &str) -> i64 {
 pub fn write_pasteboard_png(png_bytes: &[u8]) -> i64 {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::write_pasteboard_png(png_bytes);
+        macos::clipboard_ext::write_pasteboard_png(png_bytes)
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::write_pasteboard_png(png_bytes);
+        windows::clipboard_ext::write_pasteboard_png(png_bytes)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -450,11 +450,11 @@ pub fn write_pasteboard_png(png_bytes: &[u8]) -> i64 {
 pub fn write_pasteboard_files(paths: &[String]) -> i64 {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::write_pasteboard_files(paths);
+        macos::clipboard_ext::write_pasteboard_files(paths)
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::write_pasteboard_files(paths);
+        windows::clipboard_ext::write_pasteboard_files(paths)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -467,11 +467,11 @@ pub fn write_pasteboard_files(paths: &[String]) -> i64 {
 pub fn frontmost_app() -> Option<FrontmostApp> {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::frontmost_app();
+        macos::clipboard_ext::frontmost_app()
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::frontmost_app();
+        windows::clipboard_ext::frontmost_app()
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     None
@@ -481,11 +481,11 @@ pub fn frontmost_app() -> Option<FrontmostApp> {
 pub fn activate_app_by_pid(pid: i32) -> bool {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::activate_app_by_pid(pid);
+        macos::clipboard_ext::activate_app_by_pid(pid)
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::activate_app_by_pid(pid);
+        windows::clipboard_ext::activate_app_by_pid(pid)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -510,7 +510,7 @@ pub unsafe fn configure_clipboard_panel_window(native_window_ptr: *mut c_void) {
 pub fn is_accessibility_trusted(prompt: bool) -> bool {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::is_accessibility_trusted(prompt);
+        macos::clipboard_ext::is_accessibility_trusted(prompt)
     }
     #[cfg(target_os = "windows")]
     {
@@ -588,11 +588,11 @@ pub fn start_global_key_monitor(
 ) -> bool {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::start_global_key_monitor(handler);
+        macos::clipboard_ext::start_global_key_monitor(handler)
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::start_global_key_monitor(handler);
+        windows::clipboard_ext::start_global_key_monitor(handler)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {

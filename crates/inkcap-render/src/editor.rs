@@ -407,7 +407,7 @@ impl EditorLayout {
     }
 
     pub fn hit_test(&self, p: Point) -> Option<EditorHitTarget> {
-        if self.ai_menu_rect.map_or(false, |r| r.contains(p)) {
+        if self.ai_menu_rect.is_some_and(|r| r.contains(p)) {
             for item in self.items.iter().rev() {
                 if matches!(item.target, EditorHitTarget::AiPreset(_)) && item.rect.contains(p) {
                     return Some(item.target.clone());
@@ -567,7 +567,7 @@ impl Region {
     }
 
     fn extract(self, src: &[u8], source: Self, dst: &mut Vec<u8>) {
-        dst.resize(self.width() as usize * self.height() as usize * 4, 0);
+        resize_pixels(dst, self.width() as usize * self.height() as usize * 4);
         self.copy(
             src,
             source,
@@ -576,6 +576,16 @@ impl Region {
             -(self.left as i32),
             -(self.top as i32),
         );
+    }
+}
+
+// Release large allocations after a major size reduction. Keep spare
+// capacity during small resize steps and incremental draft updates.
+fn resize_pixels(buffer: &mut Vec<u8>, len: usize) {
+    if buffer.capacity() >= 8 * 1024 * 1024 && len < buffer.capacity() / 4 {
+        *buffer = vec![0; len];
+    } else {
+        buffer.resize(len, 0);
     }
 }
 
@@ -656,7 +666,7 @@ impl EditorRenderCache {
         let (ix, iy) = (view.image_x, view.image_y);
         let (iw, ih) = (view.image_w, view.image_h);
         let s = state.scale_factor as f32;
-        self.frame.resize(pw as usize * ph as usize * 4, 0);
+        resize_pixels(&mut self.frame, pw as usize * ph as usize * 4);
         let buf = &mut self.frame;
         let image = Region {
             left: 0,
@@ -682,6 +692,9 @@ impl EditorRenderCache {
         }
         let Some(visible) = visible.intersect(image) else {
             self.viewport = None;
+            self.scaled = Vec::new();
+            self.committed = Vec::new();
+            self.draft = Vec::new();
             self.previous_draft = None;
             return;
         };
@@ -693,8 +706,7 @@ impl EditorRenderCache {
             if native {
                 self.scaled = Vec::new();
             } else {
-                self.scaled
-                    .resize(work.width() as usize * work.height() as usize * 4, 0);
+                resize_pixels(&mut self.scaled, work.width() as usize * work.height() as usize * 4);
                 scale_visible(
                     &mut self.scaled,
                     state,
@@ -841,7 +853,7 @@ fn paint_backdrop(buf: &mut [u8], view: Viewport, s: f32, theme: EditorTheme) {
         .enumerate()
     {
         for (x, run) in row.chunks_mut(tile * 4).enumerate() {
-            let color = if (x + y / tile) % 2 == 0 {
+            let color = if (x + y / tile) & 1 == 0 {
                 theme.checker_a
             } else {
                 theme.checker_b
@@ -1066,7 +1078,7 @@ fn draw_toolbar(
             }
             EditorHitTarget::Color(idx) => {
                 let color = PRESET_COLORS[*idx];
-                let selected = state.active_tool.map_or(false, |t| state.styles.style_for(t).color == color);
+                let selected = state.active_tool.is_some_and(|t| state.styles.style_for(t).color == color);
                 if let Some(mut pixmap) = PixmapMut::from_bytes(buf, pw, ph) {
                     if let Some(c) = ellipse_path(cx, cy, 6.2 * s, 6.2 * s) {
                         let mut paint = Paint::default();
@@ -1089,7 +1101,7 @@ fn draw_toolbar(
                 }
             }
             EditorHitTarget::Size(sz) => {
-                let selected = state.active_tool.map_or(false, |t| state.styles.style_for(t).size == *sz);
+                let selected = state.active_tool.is_some_and(|t| state.styles.style_for(t).size == *sz);
                 if selected { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.active_pill); }
                 if state.active_tool == Some(ToolKind::Privacy) {
                     let label = match sz {
@@ -1296,6 +1308,16 @@ mod tests {
             cursor: Point::new(-1.0, -1.0),
             dark_mode: false,
         }
+    }
+
+    #[test]
+    fn large_resize_releases_cached_storage_but_small_steps_reuse_it() {
+        let mut pixels = vec![255; 8 * 1024 * 1024];
+        let capacity = pixels.capacity();
+        resize_pixels(&mut pixels, 7 * 1024 * 1024);
+        assert_eq!(pixels.capacity(), capacity);
+        resize_pixels(&mut pixels, 1024 * 1024);
+        assert!(pixels.capacity() < capacity / 4);
     }
 
     #[test]

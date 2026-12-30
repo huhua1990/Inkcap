@@ -28,7 +28,7 @@ pub fn expand_snippet_content(
         let cursor_back_steps = after.chars().count();
         let mut text = String::with_capacity(before.len() + after.len());
         text.push_str(before);
-        text.push_str(&after);
+        text.push_str(after);
         ExpandedSnippet {
             text,
             cursor_back_steps,

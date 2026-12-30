@@ -41,7 +41,7 @@ enum EditorDrag {
     Drawing { start: Point },
     Moving { last: Point },
     Duplicating { index: usize, start: Point, last: Point },
-    Panning { last: Point },
+    Panning { last: Point, origin: Point },
 }
 
 /// 1:1 Shottr Stage ② unified top-toolbar editor window.
@@ -371,22 +371,17 @@ impl ShottrEditorSession {
 
         let img_pt = self.clamp_to_image(self.layout.window_to_image(pt));
         match drag {
-            EditorDrag::Panning { last } => {
+            EditorDrag::Panning { last, origin } => {
                 self.pan.x += pt.x - last.x;
                 self.pan.y += pt.y - last.y;
                 self.update_image_rect(self.viewport());
-                self.drag = Some(EditorDrag::Panning { last: pt });
+                self.drag = Some(EditorDrag::Panning { last: pt, origin });
                 EditorAction::Redraw
             }
             EditorDrag::Drawing { start } => {
                 if let Some(tool) = self.active_tool {
                     if let Some(Annotation::Freehand { points, .. }) = self.draft.as_mut() {
-                        if points
-                            .last()
-                            .map_or(true, |last| last.distance_to(img_pt) >= 2.0)
-                        {
-                            points.push(img_pt);
-                        }
+                        Annotation::append_freehand_point(points, img_pt);
                     } else if matches!(tool, ToolKind::Shape | ToolKind::Arrow) {
                         self.update_constraint(shift);
                     } else {
@@ -437,7 +432,7 @@ impl ShottrEditorSession {
         }
 
         if self.space_down {
-            self.drag = Some(EditorDrag::Panning { last: pt });
+            self.drag = Some(EditorDrag::Panning { last: pt, origin: self.pan });
             self.window.set_cursor_icon(CursorIcon::Grabbing);
             return EditorAction::None;
         }
@@ -617,6 +612,12 @@ impl ShottrEditorSession {
                 if self.ai_menu_open {
                     self.ai_menu_open = false;
                 } else if self.drag.is_some() {
+                    if let Some(EditorDrag::Panning { origin, .. }) = self.drag {
+                        self.pan = origin;
+                        self.update_image_rect(self.viewport());
+                    } else if matches!(self.drag, Some(EditorDrag::Moving { .. })) {
+                        self.scene.cancel_move();
+                    }
                     self.draft = None;
                     self.on_left_up();
                 } else if self.active_tool.is_some() {

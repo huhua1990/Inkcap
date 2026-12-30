@@ -56,7 +56,7 @@ pub fn build_gemini_payload(req: &AiRequest) -> Value {
             { "text": req.user_prompt }
         ])
     } else {
-        let b64 = STANDARD.encode(&req.image_bytes);
+        let b64 = STANDARD.encode(req.image_bytes.as_slice());
         json!([
             { "text": req.user_prompt },
             { "inline_data": { "mime_type": req.mime_type, "data": b64 } }

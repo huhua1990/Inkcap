@@ -62,7 +62,7 @@ impl HudLayout {
     }
 
     pub fn contains_hud(&self, p: Point) -> bool {
-        self.capsule_rect.map_or(false, |r| r.contains(p))
+        self.capsule_rect.is_some_and(|r| r.contains(p))
     }
 
     /// Compute the refined Shottr Stage ① quick-action capsule:

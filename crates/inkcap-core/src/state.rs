@@ -242,9 +242,7 @@ impl CaptureStateMachine {
             DragKind::DrawingAnnotation { start } => {
                 if let Some(tool) = self.active_tool {
                     if let Some(Annotation::Freehand { points, .. }) = self.draft.as_mut() {
-                        if points.last().map_or(true, |last| last.distance_to(p) >= 2.0) {
-                            points.push(p);
-                        }
+                        Annotation::append_freehand_point(points, p);
                     } else {
                         self.draft = Some(self.make_draft(tool, start, p));
                     }

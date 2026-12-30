@@ -32,11 +32,23 @@ impl Pixels {
         // Stream off-lock and stop if evicted or if compression cannot save space.
         let mut encoder = CompressorOxide::default();
         encoder.set_format_and_level(DataFormat::Zlib, 1);
+        // Avoid decoding a large screenshot later for a marginal saving.
+        // Limit the final Vec growth so doubling cannot exceed this budget.
+        let minimum_saving = if raw.len() >= LARGE_CAPTURE_BYTES {
+            raw.len() / 20
+        } else {
+            1
+        };
+        let limit = raw.len().saturating_sub(minimum_saving);
         let mut data = Vec::new();
         let (status, consumed) =
             compress_to_output(&mut encoder, &raw, TDEFLFlush::Finish, |chunk| {
-                if Arc::strong_count(slot) == 1 || data.len() + chunk.len() >= raw.len() {
+                let needed = data.len() + chunk.len();
+                if Arc::strong_count(slot) == 1 || needed > limit {
                     return false;
+                }
+                if needed > data.capacity() && data.capacity() > limit / 2 {
+                    data.reserve_exact(limit - data.len());
                 }
                 data.extend_from_slice(chunk);
                 true

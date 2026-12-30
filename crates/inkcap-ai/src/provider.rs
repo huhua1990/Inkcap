@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use futures_util::Stream;
 use inkcap_core::{AiProviderConfig, ProviderKind};
@@ -41,7 +42,7 @@ pub enum AiStreamEvent {
 
 #[derive(Debug, Clone)]
 pub struct AiRequest {
-    pub image_bytes: Vec<u8>,
+    pub image_bytes: Arc<Vec<u8>>,
     pub mime_type: &'static str,
     pub system_prompt: String,
     pub user_prompt: String,
@@ -61,7 +62,7 @@ pub fn build_provider(
     cfg: &AiProviderConfig,
     api_key: Option<String>,
 ) -> Result<Box<dyn AiProvider>, AiError> {
-    if !cfg.is_local && api_key.as_deref().map_or(true, |k| k.trim().is_empty()) {
+    if !cfg.is_local && api_key.as_deref().unwrap_or_default().trim().is_empty() {
         return Err(AiError::MissingApiKey(cfg.label.clone()));
     }
 

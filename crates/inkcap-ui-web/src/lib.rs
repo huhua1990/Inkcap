@@ -37,7 +37,12 @@ pub enum AiPopoverIpc {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SettingsIpc {
-    SaveConfig { config: AppConfig, revision: u64 },
+    SaveConfig {
+        config: AppConfig,
+        revision: u64,
+        #[serde(default)]
+        login_changed: Option<bool>,
+    },
     SaveAiConfig {
         config: AppConfig,
         provider_id: String,
@@ -51,6 +56,8 @@ pub enum SettingsIpc {
     #[cfg(feature = "clipboard")]
     RefreshAccessibilityStatus,
     #[cfg(feature = "clipboard")]
+    RequestClipboardStats,
+    #[cfg(feature = "clipboard")]
     PrepareClearHistory { keep_pinned: bool },
     #[cfg(feature = "clipboard")]
     ClearClipboardHistory { keep_pinned: bool, ids: Vec<String> },
@@ -60,7 +67,7 @@ pub enum SettingsIpc {
 #[derive(Debug, Clone, Serialize)]
 pub struct ClipboardSettingsMeta {
     pub accessibility_trusted: bool,
-    pub disk_bytes: u64,
+    pub disk_bytes: Option<u64>,
     pub history_count: usize,
 }
 
@@ -462,12 +469,12 @@ pub fn window_native_ptr(window: &Window) -> *mut std::ffi::c_void {
     #[cfg(target_os = "macos")]
     {
         use tao::platform::macos::WindowExtMacOS;
-        return window.ns_window();
+        window.ns_window()
     }
     #[cfg(target_os = "windows")]
     {
         use tao::platform::windows::WindowExtWindows;
-        return window.hwnd() as *mut std::ffi::c_void;
+        window.hwnd() as *mut std::ffi::c_void
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {

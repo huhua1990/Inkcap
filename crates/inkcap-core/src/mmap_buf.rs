@@ -174,7 +174,6 @@ impl Drop for MmapFrameBuffer {
             unsafe {
                 let _ = libc::munmap(self.ptr.as_ptr() as *mut libc::c_void, self.len);
             }
-            return;
         }
 
         #[cfg(windows)]
@@ -183,7 +182,6 @@ impl Drop for MmapFrameBuffer {
                 use windows::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
                 let _ = VirtualFree(self.ptr.as_ptr() as *mut std::ffi::c_void, 0, MEM_RELEASE);
             }
-            return;
         }
 
         #[cfg(all(not(unix), not(windows)))]

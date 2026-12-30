@@ -196,6 +196,7 @@ pub struct ClipboardStore {
     history: Arc<Vec<ClipboardEntry>>,
     snippets: Arc<Vec<Snippet>>,
     quicklinks: Arc<Vec<Quicklink>>,
+    removed_images: Vec<String>,
     dirty_history: bool,
     dirty_snippets: bool,
     dirty_quicklinks: bool,
@@ -232,6 +233,7 @@ impl ClipboardStore {
             history: Arc::new(history),
             snippets: Arc::new(snippets),
             quicklinks: Arc::new(quicklinks),
+            removed_images: Vec::new(),
             dirty_history: recovered,
             dirty_snippets: false,
             dirty_quicklinks: false,
@@ -298,18 +300,18 @@ impl ClipboardStore {
                 if e.preview.to_lowercase().contains(&q) {
                     return true;
                 }
-                if e.text.as_deref().map_or(false, |t| t.to_lowercase().contains(&q)) {
+                if e.text.as_deref().is_some_and(|t| t.to_lowercase().contains(&q)) {
                     return true;
                 }
-                if e.color_hex.as_deref().map_or(false, |c| c.to_lowercase().contains(&q)) {
+                if e.color_hex.as_deref().is_some_and(|c| c.to_lowercase().contains(&q)) {
                     return true;
                 }
-                if e.source_app.as_deref().map_or(false, |a| a.to_lowercase().contains(&q)) {
+                if e.source_app.as_deref().is_some_and(|a| a.to_lowercase().contains(&q)) {
                     return true;
                 }
                 if e.files
                     .as_ref()
-                    .map_or(false, |fs| fs.iter().any(|p| p.to_lowercase().contains(&q)))
+                    .is_some_and(|fs| fs.iter().any(|p| p.to_lowercase().contains(&q)))
                 {
                     return true;
                 }
@@ -528,7 +530,7 @@ impl ClipboardStore {
     pub fn delete_entry(&mut self, id: &str) -> bool {
         if let Some(pos) = self.history.iter().position(|e| e.id == id) {
             let removed = Arc::make_mut(&mut self.history).remove(pos);
-            self.remove_entry_files(&removed);
+            self.defer_removal(removed);
             self.dirty_history = true;
             true
         } else {
@@ -538,15 +540,17 @@ impl ClipboardStore {
 
     pub fn clear_history(&mut self, keep_pinned: bool) {
         self.image_generation = Arc::new(());
-        let mut kept = Vec::new();
-        for entry in self.history.iter() {
+        // A pending write can share the old snapshot. Clone only kept entries
+        // and image identifiers, even when history contains long text.
+        let entries = std::mem::take(&mut self.history);
+        let kept = Arc::make_mut(&mut self.history);
+        for entry in entries.iter() {
             if keep_pinned && entry.pinned {
                 kept.push(entry.clone());
-            } else {
-                self.remove_entry_files(entry);
+            } else if entry.kind == ClipboardKind::Image {
+                self.removed_images.push(entry.id.clone());
             }
         }
-        self.history = Arc::new(kept);
         self.dirty_history = true;
     }
 
@@ -657,18 +661,28 @@ impl ClipboardStore {
 
     /// Queue dirty indexes without serializing them on the caller's thread.
     pub fn flush_async(&mut self) -> Result<(), ClipboardStoreError> {
-        self.submit_indexes(false)
+        self.submit_indexes(false, None)
     }
 
     /// Wait for all earlier work and the latest dirty indexes, including the
     /// history backup. A failed index remains queued for retry.
     pub fn flush(&mut self) -> Result<(), ClipboardStoreError> {
-        self.submit_indexes(true)
+        self.submit_indexes(true, None)
     }
 
-    fn submit_indexes(&mut self, wait: bool) -> Result<(), ClipboardStoreError> {
+    /// Report the first write attempt on the index thread. Failed snapshots
+    /// remain queued for retry, but a user action gets a single acknowledgement.
+    pub fn flush_then(&mut self, done: impl FnOnce(bool) + Send + 'static) -> Result<(), ClipboardStoreError> {
+        self.submit_indexes(false, Some(Box::new(done)))
+    }
+
+    fn submit_indexes(
+        &mut self,
+        wait: bool,
+        callback: Option<Box<dyn FnOnce(bool) + Send>>,
+    ) -> Result<(), ClipboardStoreError> {
         let dirty = self.dirty_history || self.dirty_snippets || self.dirty_quicklinks;
-        if !dirty && (!wait || self.writer.is_none()) {
+        if callback.is_none() && !dirty && (!wait || self.writer.is_none()) {
             return Ok(());
         }
         let writer = match &mut self.writer {
@@ -678,6 +692,8 @@ impl ClipboardStore {
         // Share the existing allocations. Only a mutation that overlaps a
         // pending write needs a private copy of that index.
         let snapshot = Snapshot {
+            callbacks: callback.into_iter().collect(),
+            removed_images: std::mem::take(&mut self.removed_images),
             history: self.dirty_history.then(|| self.history.clone()),
             snippets: self.dirty_snippets.then(|| self.snippets.clone()),
             quicklinks: self.dirty_quicklinks.then(|| self.quicklinks.clone()),
@@ -686,6 +702,11 @@ impl ClipboardStore {
         self.dirty_snippets = false;
         self.dirty_quicklinks = false;
         writer.submit(snapshot, wait)
+    }
+
+    pub fn measure_disk_usage(&mut self, done: impl FnOnce(u64) + Send + 'static) -> Result<(), ClipboardStoreError> {
+        let root = self.root.clone();
+        self.flush_then(move |_| done(dir_size(&root)))
     }
 
     pub fn disk_usage_bytes(&self) -> u64 {
@@ -700,10 +721,9 @@ impl ClipboardStore {
         self.thumbs_dir.join(format!("{id}.jpg"))
     }
 
-    fn remove_entry_files(&self, entry: &ClipboardEntry) {
+    fn defer_removal(&mut self, entry: ClipboardEntry) {
         if entry.kind == ClipboardKind::Image {
-            let _ = fs::remove_file(self.blob_path(&entry.id));
-            let _ = fs::remove_file(self.thumb_path(&entry.id));
+            self.removed_images.push(entry.id);
         }
     }
 
@@ -721,7 +741,7 @@ impl ClipboardStore {
                 idx -= 1;
                 if !self.history[idx].pinned && self.history[idx].kind == ClipboardKind::Image {
                     let removed = Arc::make_mut(&mut self.history).remove(idx);
-                    self.remove_entry_files(&removed);
+                    self.defer_removal(removed);
                     unpinned_images -= 1;
                 }
             }
@@ -734,7 +754,7 @@ impl ClipboardStore {
                 idx -= 1;
                 if !self.history[idx].pinned {
                     let removed = Arc::make_mut(&mut self.history).remove(idx);
-                    self.remove_entry_files(&removed);
+                    self.defer_removal(removed);
                     unpinned_total -= 1;
                 }
             }
@@ -823,7 +843,11 @@ fn dir_size(path: &Path) -> u64 {
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
                 total = total.saturating_add(dir_size(&p));
             } else if let Ok(meta) = entry.metadata() {
                 total = total.saturating_add(meta.len());

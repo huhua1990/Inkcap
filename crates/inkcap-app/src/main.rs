@@ -2,6 +2,9 @@
 
 #[cfg(feature = "clipboard")]
 mod clipboard_ctrl;
+mod ai_session;
+mod recording;
+mod settings;
 mod editor_window;
 mod feedback;
 mod hotkeys;
@@ -13,22 +16,25 @@ mod tray;
 
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
+use ai_session::{cancel_ai, open_ai, spawn_ai_request, AiContextState, AiInput};
+#[cfg(feature = "clipboard")]
+use ai_session::clipboard_text_preset_prompt;
+use recording::spawn_recorder_subprocess;
+use settings::{Change, Saved, SettingsWriter};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
-use inkcap_ai::{build_provider, AiRequest, AiStreamEvent, PreparedImage};
+use inkcap_ai::AiStreamEvent;
 use inkcap_core::{
-    AfterCropMode, AppConfig, CaptureAction, MemoryHistory, Point, RecordingCodec,
-    RecordingQuality, Rect, WindowRect,
+    AfterCropMode, AppConfig, CaptureAction, MemoryHistory, Point, Rect, WindowRect,
 };
 use inkcap_platform::{
     acquire_single_instance, configure_standard_dark_titlebar, ensure_edit_menu,
     has_screen_capture_permission, open_keyboard_shortcuts_settings, pick_folder_dialog,
     request_screen_capture_permission, signal_recorder_stop, sync_launch_at_login,
-    ClipboardContent, ClipboardService, DefaultPlatform, ScreenCapturer, SecretStore,
+    ClipboardContent, ClipboardService, DefaultPlatform, ScreenCapturer,
     WindowEnumerator,
 };
 use inkcap_render::{
@@ -40,7 +46,7 @@ use inkcap_platform::FrontmostApp;
 #[cfg(feature = "clipboard")]
 use inkcap_ui_web::ClipboardPanelIpc;
 use inkcap_ui_web::{
-    AiPopoverHandle, AiPopoverInit, AiPopoverIpc, AiPresetLite, SettingsIpc, SettingsWindowHandle,
+    AiPopoverHandle, AiPopoverIpc, SettingsIpc, SettingsWindowHandle,
 };
 use muda::MenuEvent;
 use tao::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent};
@@ -91,6 +97,8 @@ enum AppEvent {
     },
     AiIpc(CancellationToken, AiPopoverIpc),
     SettingsIpc(Box<SettingsIpc>),
+    OpenSettings,
+    SettingsSaved(Saved, Result<Box<AppConfig>, &'static str>),
     #[cfg(feature = "clipboard")]
     ToggleClipboardPanel,
     #[cfg(feature = "clipboard")]
@@ -104,38 +112,14 @@ enum AppEvent {
     #[cfg(feature = "clipboard")]
     ClipboardPreviewReady(clipboard_ctrl::ClipboardPreview),
     #[cfg(feature = "clipboard")]
+    ClipboardUsage(u64, Instant, u64),
+    #[cfg(feature = "clipboard")]
+    ClipboardCleared(Option<(WindowId, usize)>, bool),
+    #[cfg(feature = "clipboard")]
     ExpandSnippet {
         snippet_id: String,
         keyword_char_len: usize,
     },
-}
-
-struct AiContextState {
-    session: CancellationToken,
-    image_bytes: Arc<Vec<u8>>,
-    mime_type: &'static str,
-    cancel: Option<CancellationToken>,
-    #[cfg(feature = "clipboard")]
-    text_context: Option<String>,
-}
-
-impl AiContextState {
-    fn start_request(&mut self) -> CancellationToken {
-        let request = CancellationToken::new();
-        if let Some(previous) = self.cancel.replace(request.clone()) {
-            previous.cancel();
-        }
-        request
-    }
-}
-
-impl Drop for AiContextState {
-    fn drop(&mut self) {
-        self.session.cancel();
-        if let Some(request) = self.cancel.take() {
-            request.cancel();
-        }
-    }
 }
 
 fn main() {
@@ -208,6 +192,7 @@ fn main() {
     let mut pins = PinManager::default();
     let mut ai_popover: Option<AiPopoverHandle> = None;
     let mut ai_state: Option<AiContextState> = None;
+    let mut settings_writer = SettingsWriter::new(config.clone(), proxy.clone());
     let mut settings_win: Option<SettingsWindowHandle> = None;
     let mut last_selection: Option<(u32, Rect)> = None;
     let mut rec_child: Option<Child> = None;
@@ -314,18 +299,7 @@ fn main() {
                 MENU_ACTIVE_WINDOW => {
                     let _ = proxy.send_event(AppEvent::CaptureActiveWindow);
                 }
-                MENU_LAUNCH_AT_LOGIN => {
-                    let mut next = config.clone();
-                    next.general.launch_at_login = !config.general.launch_at_login;
-                    match save_preferences(&config, &next) {
-                        Ok(()) => config = next,
-                        Err(message) => inkcap_platform::show_error(message),
-                    }
-                    tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
-                    if let Some(sw) = &settings_win {
-                        sw.settings_result("login", config.general.launch_at_login, None);
-                    }
-                }
+                MENU_LAUNCH_AT_LOGIN => settings_writer.submit(Change::ToggleLogin),
                 MENU_INSTANT_OCR => {
                     let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: true });
                 }
@@ -363,33 +337,9 @@ fn main() {
                     history.clear();
                     tray.refresh_menu(&history, &config.hotkeys);
                 }
-                MENU_SETTINGS => {
-                    ensure_edit_menu(true);
-                    if let Some(sw) = &settings_win {
-                        sw.focus();
-                    } else {
-                        let p = proxy.clone();
-                        #[cfg(feature = "clipboard")]
-                        let cb_meta = clipboard_ctrl.settings_meta();
-                        match SettingsWindowHandle::open(
-                            elwt,
-                            &config,
-                            &hotkeys.conflicts,
-                            #[cfg(feature = "clipboard")]
-                            Some(&cb_meta),
-                            move |ipc| {
-                                let _ = p.send_event(AppEvent::SettingsIpc(Box::new(ipc)));
-                            },
-                        ) {
-                            Ok(h) => {
-                                configure_standard_dark_titlebar(h.native_window_ptr());
-                                settings_win = Some(h);
-                            }
-                            Err(e) => error!("open settings failed: {e}"),
-                        }
-                    }
-                }
+                MENU_SETTINGS => settings_writer.submit(Change::Open),
                 MENU_QUIT => {
+                    settings_writer.shutdown();
                     #[cfg(feature = "clipboard")]
                     clipboard_ctrl.shutdown();
                     overlay = None;
@@ -690,11 +640,11 @@ fn main() {
                     #[cfg(feature = "clipboard")]
                     if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.as_deref()) {
                         let (sys, usr) = clipboard_text_preset_prompt(&preset_id, ctx_text);
-                        spawn_ai_request(&config, &platform, &rt, &proxy, &ai_popover, &mut ai_state, sys, usr);
+                        spawn_ai_request(&config, &rt, &proxy, &ai_popover, &mut ai_state, sys, usr);
                         return;
                     }
                     if let Some(preset) = config.ai.presets.iter().find(|p| p.id == preset_id).cloned() {
-                        spawn_ai_request(&config, &platform, &rt, &proxy, &ai_popover, &mut ai_state, preset.system_prompt, preset.user_prompt);
+                        spawn_ai_request(&config, &rt, &proxy, &ai_popover, &mut ai_state, preset.system_prompt, preset.user_prompt);
                     }
                 }
                 AiPopoverIpc::AskFollowup { prompt } => {
@@ -708,7 +658,6 @@ fn main() {
                     let final_prompt = prompt;
                     spawn_ai_request(
                         &config,
-                        &platform,
                         &rt,
                         &proxy,
                         &ai_popover,
@@ -718,16 +667,42 @@ fn main() {
                     );
                 }
             },
-            Event::UserEvent(AppEvent::SettingsIpc(msg)) => match *msg {
-                SettingsIpc::SaveConfig { config: mut next, revision } => {
-                    // AI and folder changes have their own save actions.
-                    next.ai = config.ai.clone();
-                    next.general.save_dir.clone_from(&config.general.save_dir);
-                    if let Err(message) = save_preferences(&config, &next) {
-                        if let Some(sw) = &settings_win {
-                            sw.settings_result("rollback", (revision, &config, &hotkeys.conflicts), Some(message));
+            Event::UserEvent(AppEvent::OpenSettings) => {
+                ensure_edit_menu(true);
+                if let Some(sw) = &settings_win {
+                    sw.focus();
+                } else {
+                    let p = proxy.clone();
+                    #[cfg(feature = "clipboard")]
+                    let cb_meta = clipboard_ctrl.settings_meta();
+                    match SettingsWindowHandle::open(
+                        elwt,
+                        &config,
+                        &hotkeys.conflicts,
+                        #[cfg(feature = "clipboard")]
+                        Some(&cb_meta),
+                        move |ipc| {
+                            let _ = p.send_event(AppEvent::SettingsIpc(Box::new(ipc)));
+                        },
+                    ) {
+                        Ok(h) => {
+                            configure_standard_dark_titlebar(h.native_window_ptr());
+                            settings_win = Some(h);
                         }
-                        return;
+                        Err(e) => error!("open settings failed: {e}"),
+                    }
+                }
+            }
+            Event::UserEvent(AppEvent::SettingsSaved(kind, result)) => {
+                let mut warning = None;
+                let failure = result.as_ref().err().copied();
+                if let Ok(next) = result {
+                    let next = *next;
+                    if matches!(kind, Saved::Ai { key_changed: true })
+                        || config.active_provider().map(|p| (&p.id, &p.base_url))
+                            != next.active_provider().map(|p| (&p.id, &p.base_url))
+                    {
+                        jobs.cancel_vision();
                     }
                     let login_changed = next.general.launch_at_login != config.general.launch_at_login;
                     let limit_changed = next.general.memory_history_limit != config.general.memory_history_limit;
@@ -757,6 +732,7 @@ fn main() {
                             clipboard_ctrl.is_paused(), &next.clipboard.hotkey,
                         );
                         if let Some(sw) = &settings_win {
+                            clipboard_ctrl.request_disk_usage(&proxy);
                             sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
                         }
                     }
@@ -765,20 +741,48 @@ fn main() {
                     } else if limit_changed || next.hotkeys != config.hotkeys {
                         tray.refresh_menu(&history, &next.hotkeys);
                     }
-                    config = next;
-                    if let Some(sw) = &settings_win {
-                        let conflict = shortcuts_changed && !hotkeys.conflicts.is_empty();
-                        let warning = conflict.then_some("设置已保存，部分快捷键存在冲突");
-                        sw.settings_result("saved", revision, warning);
+                    if shortcuts_changed && !hotkeys.conflicts.is_empty() {
+                        warning = Some("设置已保存，部分快捷键存在冲突");
                     }
+                    config = next;
+                }
+                if matches!(kind, Saved::Login) && failure.is_some() {
+                    tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
+                }
+                if let Some(sw) = &settings_win {
+                    match kind {
+                        Saved::General(revision) if failure.is_some() => {
+                            sw.settings_result("rollback", (revision, &config, &hotkeys.conflicts), failure);
+                        }
+                        Saved::General(revision) => sw.settings_result("saved", (revision, config.general.launch_at_login), warning),
+                        Saved::Ai { .. } => sw.settings_result("ai", (), failure),
+                        Saved::Folder => sw.settings_result("folder", &config.general.save_dir, failure),
+                        Saved::Login => sw.settings_result("login", config.general.launch_at_login, failure),
+                    }
+                } else if let Some(message) = failure {
+                    inkcap_platform::show_error(message);
+                }
+            }
+            Event::UserEvent(AppEvent::SettingsIpc(msg)) => match *msg {
+                SettingsIpc::SaveConfig { config: next, revision, login_changed } => {
+                    let login_changed = login_changed.unwrap_or(next.general.launch_at_login != config.general.launch_at_login);
+                    settings_writer.submit(Change::General { config: Box::new(next), revision, login_changed });
                 }
                 #[cfg(feature = "clipboard")]
                 SettingsIpc::OpenAccessibilitySettings => {
                     inkcap_platform::open_accessibility_settings();
                 }
                 #[cfg(feature = "clipboard")]
+                SettingsIpc::RequestClipboardStats => {
+                    clipboard_ctrl.request_disk_usage(&proxy);
+                    if let Some(sw) = &settings_win {
+                        sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
+                    }
+                }
+                #[cfg(feature = "clipboard")]
                 SettingsIpc::RefreshAccessibilityStatus => {
                     clipboard_ctrl.apply_config(&config.clipboard, &proxy);
+                    clipboard_ctrl.request_disk_usage(&proxy);
                     if let Some(sw) = &settings_win {
                         sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
                     }
@@ -794,43 +798,25 @@ fn main() {
                 }
                 #[cfg(feature = "clipboard")]
                 SettingsIpc::ClearClipboardHistory { keep_pinned, ids } => {
-                    let result = clipboard_ctrl.clear_history(keep_pinned, &ids);
-                    if let Some(sw) = &settings_win {
-                        sw.settings_result("cleared", ids.len(), result.err());
-                        sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
+                    let source = settings_win.as_ref().map(|sw| (sw.window_id(), ids.len()));
+                    let sender = proxy.clone();
+                    if let Err(message) = clipboard_ctrl.clear_history(keep_pinned, &ids, move |ok| {
+                        let _ = sender.send_event(AppEvent::ClipboardCleared(source, ok));
+                    }) {
+                        if let Some(sw) = &settings_win {
+                            sw.settings_result("cleared", 0, Some(message));
+                        }
                     }
                 }
-                SettingsIpc::SaveAiConfig { config: new_cfg, provider_id, api_key } => {
-                    let mut next = config.clone();
-                    next.ai = new_cfg.ai;
-                    let key = api_key.trim();
-                    let result = save_ai_preferences(&next, &platform, &provider_id, key);
-                    if result.is_ok() {
-                        if !key.is_empty() || config.active_provider().map(|p| (&p.id, &p.base_url))
-                            != next.active_provider().map(|p| (&p.id, &p.base_url))
-                        {
-                            jobs.cancel_vision();
-                        }
-                        config = next;
-                    }
-                    if let Some(sw) = &settings_win {
-                        sw.settings_result("ai", (), result.err());
-                    }
+                SettingsIpc::SaveAiConfig { config: next, provider_id, api_key } => {
+                    settings_writer.submit(Change::Ai { ai: next.ai, provider: provider_id, key: api_key });
                 }
                 SettingsIpc::OpenSystemShortcuts => {
                     open_keyboard_shortcuts_settings();
                 }
                 SettingsIpc::PickSaveFolder => {
                     if let Some(folder) = pick_folder_dialog() {
-                        let mut next = config.clone();
-                        next.general.save_dir = folder;
-                        let result = save_preferences(&config, &next);
-                        if result.is_ok() {
-                            config = next;
-                        }
-                        if let Some(sw) = &settings_win {
-                            sw.settings_result("folder", &config.general.save_dir, result.err());
-                        }
+                        settings_writer.submit(Change::Folder(folder));
                     }
                 }
                 SettingsIpc::ResizeHeight { height } => {
@@ -859,8 +845,30 @@ fn main() {
                 clipboard_ctrl.on_preview_ready(preview);
             }
             #[cfg(feature = "clipboard")]
+            Event::UserEvent(AppEvent::ClipboardUsage(request, started, bytes))
+                if clipboard_ctrl.accept_disk_usage(request, started, bytes, &proxy) => {
+                if let Some(sw) = &settings_win {
+                    sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
+                }
+            }
+            #[cfg(feature = "clipboard")]
+            Event::UserEvent(AppEvent::ClipboardCleared(source, ok)) => {
+                let failure = (!ok).then_some("历史已移除，写入磁盘失败，将自动重试");
+                if let Some(sw) = &settings_win {
+                    clipboard_ctrl.request_disk_usage(&proxy);
+                    sw.update_clipboard_meta(&clipboard_ctrl.settings_meta());
+                    if let Some((_, count)) = source.filter(|(id, _)| *id == sw.window_id()) {
+                        sw.settings_result("cleared", count, failure);
+                        return;
+                    }
+                }
+                if let Some(message) = failure {
+                    inkcap_platform::show_error(message);
+                }
+            }
+            #[cfg(feature = "clipboard")]
             Event::UserEvent(AppEvent::ClipboardIpc(ipc)) => {
-                match clipboard_ctrl.handle_ipc(ipc, &config.clipboard) {
+                match clipboard_ctrl.handle_ipc(ipc, &proxy, &config.clipboard) {
                     ClipboardIpcFollowup::None => {}
                     ClipboardIpcFollowup::RefreshTray => {
                         tray.set_clipboard_state(
@@ -1567,58 +1575,6 @@ fn present_captured<T: 'static>(
     }
 }
 
-fn save_ai_preferences(
-    next: &AppConfig,
-    platform: &impl SecretStore,
-    provider: &str,
-    key: &str,
-) -> Result<(), &'static str> {
-    if next.active_provider().map(|p| p.id.as_str()) != Some(provider) {
-        return Err("请选择有效的 AI 服务");
-    }
-    let previous = if key.is_empty() {
-        None
-    } else {
-        let previous = platform.get_api_key(provider)
-            .map_err(|_| "读取现有 API Key 失败，请检查系统凭据权限")?;
-        platform.set_api_key(provider, key)
-            .map_err(|_| "API Key 写入失败，请检查系统凭据权限后重试")?;
-        previous
-    };
-    if let Err(e) = next.save() {
-        error!("AI settings save failed: {e}");
-        if !key.is_empty() {
-            let restored = match previous {
-                Some(old) => platform.set_api_key(provider, &old),
-                None => platform.delete_api_key(provider),
-            };
-            if restored.is_err() {
-                return Err("AI 配置写入失败，原 API Key 恢复失败，请重新设置");
-            }
-        }
-        return Err("AI 配置写入失败，请检查配置目录权限");
-    }
-    Ok(())
-}
-
-fn save_preferences(current: &AppConfig, next: &AppConfig) -> Result<(), &'static str> {
-    let login_changed = current.general.launch_at_login != next.general.launch_at_login;
-    if login_changed {
-        sync_launch_at_login(next.general.launch_at_login).map_err(|e| {
-            warn!("sync launch_at_login failed: {e}");
-            "开机启动设置失败，请检查系统权限"
-        })?;
-    }
-    if let Err(e) = next.save() {
-        error!("settings save failed: {e}");
-        if login_changed && sync_launch_at_login(current.general.launch_at_login).is_err() {
-            return Err("配置写入失败，请检查系统开机启动项");
-        }
-        return Err("设置保存失败，请检查配置目录权限和磁盘空间");
-    }
-    Ok(())
-}
-
 fn handle_overlay_key(
     ov: &mut OverlaySession,
     idx: usize,
@@ -1762,210 +1718,6 @@ fn handle_pin_context_action(
     None
 }
 
-fn cancel_ai(ai_state: &mut Option<AiContextState>) {
-    if let Some(st) = ai_state {
-        if let Some(tok) = st.cancel.take() {
-            tok.cancel();
-        }
-    }
-}
-
-enum AiInput {
-    Image(PreparedImage),
-    #[cfg(feature = "clipboard")]
-    Text(String),
-}
-
-fn open_ai<T: 'static>(
-    config: &AppConfig,
-    proxy: &EventLoopProxy<AppEvent>,
-    elwt: &tao::event_loop::EventLoopWindowTarget<T>,
-    ai_popover: &mut Option<AiPopoverHandle>,
-    ai_state: &mut Option<AiContextState>,
-    input: AiInput,
-    preset_id: String,
-) {
-    let Some(provider) = config.active_provider() else { return };
-    let session = CancellationToken::new();
-    let mut state = AiContextState {
-        session: session.clone(),
-        image_bytes: Arc::default(),
-        mime_type: "text/plain",
-        cancel: None,
-        #[cfg(feature = "clipboard")]
-        text_context: None,
-    };
-    let presets = match input {
-        AiInput::Image(image) => {
-            state.image_bytes = Arc::new(image.bytes);
-            state.mime_type = image.mime_type;
-            config.ai.presets.iter().map(|preset| AiPresetLite {
-                id: preset.id.clone(),
-                title: preset.title.clone(),
-            }).collect()
-        }
-        #[cfg(feature = "clipboard")]
-        AiInput::Text(text) => {
-            state.text_context = Some(text);
-            vec![
-                AiPresetLite { id: "polish".into(), title: "润色精简".into() },
-                AiPresetLite { id: "translate".into(), title: "中英互译".into() },
-                AiPresetLite { id: "summarize".into(), title: "总结要点".into() },
-                AiPresetLite { id: "structure".into(), title: "结构化整理".into() },
-                AiPresetLite { id: "explain".into(), title: "解释代码/报错".into() },
-            ]
-        }
-    };
-    let init = AiPopoverInit {
-        is_local: provider.is_local,
-        provider_label: provider.label.clone(),
-        model: provider.model.clone(),
-        active_preset: preset_id,
-        is_text: state.mime_type == "text/plain",
-        presets,
-    };
-    ensure_edit_menu(true);
-    let proxy = proxy.clone();
-    match AiPopoverHandle::open(elwt, &init, move |ipc| {
-        let _ = proxy.send_event(AppEvent::AiIpc(session.clone(), ipc));
-    }) {
-        Ok(handle) => {
-            configure_standard_dark_titlebar(handle.native_window_ptr());
-            *ai_popover = Some(handle);
-            *ai_state = Some(state);
-        }
-        Err(e) => error!("AI popover failed: {e}"),
-    }
-}
-
-#[cfg(feature = "clipboard")]
-fn clipboard_text_preset_prompt(preset_id: &str, text: &str) -> (String, String) {
-    let (sys, instruction) = match preset_id {
-        "translate" => (
-            "你是一个准确克制的翻译助手。保留技术术语和原有排版。",
-            "请将以下文本翻译成自然流畅的中文；若已是中文则翻译成简洁地道的英文：",
-        ),
-        "summarize" => (
-            "你是精炼的信息总结助手，使用简洁的项目符号输出核心要点。",
-            "请总结以下内容的核心要点：",
-        ),
-        "structure" => (
-            "你是结构化整理助手，仅输出清晰的 Markdown 列表、表格或代码块。",
-            "请把以下内容整理为结构化 Markdown：",
-        ),
-        "explain" => (
-            "你是资深研发工程师，先指出核心逻辑或根因，再给出简洁建议。",
-            "请解释以下代码、命令或报错信息：",
-        ),
-        _ => (
-            "你是克制高效的文字润色助手，直接输出润色后的结果。",
-            "请润色以下文本，使其更清晰自然、无冗余：",
-        ),
-    };
-    (sys.to_string(), format!("{instruction}\n\n```\n{text}\n```"))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_ai_request(
-    config: &AppConfig,
-    platform: &DefaultPlatform,
-    rt: &Runtime,
-    proxy: &EventLoopProxy<AppEvent>,
-    ai_popover: &Option<AiPopoverHandle>,
-    ai_state: &mut Option<AiContextState>,
-    system_prompt: String,
-    user_prompt: String,
-) {
-    let Some(provider_cfg) = config.active_provider().cloned() else { return; };
-    let Some(state) = ai_state.as_mut() else { return; };
-    let request = state.start_request();
-    let api_key = if provider_cfg.is_local {
-        None
-    } else {
-        platform.get_api_key(&provider_cfg.id).ok().flatten()
-    };
-    if let Some(pop) = ai_popover {
-        pop.start_prompt(&user_prompt);
-    }
-    let provider = match build_provider(&provider_cfg, api_key) {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = proxy.send_event(AppEvent::AiStream {
-                request,
-                event: AiStreamEvent::Error { message: e.to_string() },
-            });
-            return;
-        }
-    };
-    let image = state.image_bytes.clone();
-    let mime_type = state.mime_type;
-    let p = proxy.clone();
-    rt.spawn(async move {
-        if request.is_cancelled() {
-            return;
-        }
-        let req = AiRequest {
-            image_bytes: image.as_ref().clone(),
-            mime_type,
-            system_prompt,
-            user_prompt,
-        };
-        let response = tokio::select! {
-            biased;
-            _ = request.cancelled() => return,
-            response = provider.stream_vision(req, request.clone()) => response,
-        };
-        match response {
-            Ok(stream) => {
-                forward_ai_stream(stream, &request, |event| {
-                    let _ = p.send_event(AppEvent::AiStream { request: request.clone(), event });
-                }).await;
-            }
-            Err(e) => {
-                let _ = p.send_event(AppEvent::AiStream {
-                    request,
-                    event: AiStreamEvent::Error { message: e.to_string() },
-                });
-            }
-        }
-    });
-}
-
-async fn forward_ai_stream(
-    mut stream: inkcap_ai::AiEventStream,
-    request: &CancellationToken,
-    mut emit: impl FnMut(AiStreamEvent),
-) {
-    let mut pending = String::new();
-    let mut deadline = tokio::time::Instant::now();
-    loop {
-        let event = tokio::select! {
-            biased;
-            _ = request.cancelled() => return,
-            _ = tokio::time::sleep_until(deadline), if !pending.is_empty() => {
-                emit(AiStreamEvent::DeltaText { text: std::mem::take(&mut pending) });
-                continue;
-            }
-            event = stream.next() => event,
-        };
-        match event {
-            Some(AiStreamEvent::DeltaText { text }) => {
-                if pending.is_empty() {
-                    deadline = tokio::time::Instant::now() + Duration::from_millis(20);
-                }
-                pending.push_str(&text);
-            }
-            terminal => {
-                if !pending.is_empty() {
-                    emit(AiStreamEvent::DeltaText { text: pending });
-                }
-                emit(terminal.unwrap_or(AiStreamEvent::Done { usage: None }));
-                return;
-            }
-        }
-    }
-}
-
 fn save_rgba_file(
     config: &AppConfig,
     rgba: &[u8],
@@ -2010,127 +1762,9 @@ fn save_rgba_file(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_recorder_subprocess(
-    display_id: u32,
-    local: Rect,
-    global: Rect,
-    window_id: u32,
-    scale: f64,
-    rec_opts: RecordOverlayOptions,
-    config: &AppConfig,
-) -> Result<Child, String> {
-    let exe_dir = std::env::current_exe()
-        .map_err(|e| format!("current_exe failed: {e}"))?
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .ok_or_else(|| "missing exe parent directory".to_string())?;
-    let bin_path = exe_dir.join(format!("inkcap-rec{}", std::env::consts::EXE_SUFFIX));
-    if !bin_path.exists() {
-        return Err(format!("inkcap-rec not found at {}", bin_path.display()));
-    }
-
-    let codec = match config.recording.codec {
-        RecordingCodec::Hevc => "hevc",
-        RecordingCodec::H264 => "h264",
-    };
-    let quality = match config.recording.quality {
-        RecordingQuality::Compact => "compact",
-        RecordingQuality::Balanced => "balanced",
-        RecordingQuality::Crisp => "crisp",
-    };
-    let fmt = if rec_opts.format_gif { "gif" } else { "mp4" };
-
-    let mut cmd = Command::new(&bin_path);
-    cmd.arg("--display-id")
-        .arg(display_id.to_string())
-        .arg("--region")
-        .arg(format!("{:.1},{:.1},{:.1},{:.1}", local.x, local.y, local.w, local.h))
-        .arg("--global-rect")
-        .arg(format!("{:.1},{:.1},{:.1},{:.1}", global.x, global.y, global.w, global.h))
-        .arg("--window-id")
-        .arg(window_id.to_string())
-        .arg("--scale")
-        .arg(format!("{scale:.3}"))
-        .arg("--fps")
-        .arg(config.recording.fps.to_string())
-        .arg("--codec")
-        .arg(codec)
-        .arg("--quality")
-        .arg(quality)
-        .arg("--format")
-        .arg(fmt)
-        .arg("--save-dir")
-        .arg(config.expanded_save_dir());
-
-    if rec_opts.retina_2x {
-        cmd.arg("--retina-2x");
-    }
-    if rec_opts.sys_audio {
-        cmd.arg("--sys-audio");
-    }
-    if rec_opts.mic {
-        cmd.arg("--mic");
-    }
-    if config.recording.countdown {
-        cmd.arg("--countdown");
-    }
-    if !config.recording.show_cursor {
-        cmd.arg("--no-cursor");
-    }
-    if config.recording.copy_after_save {
-        cmd.arg("--copy-after-save");
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    cmd.spawn()
-        .map_err(|e| format!("spawn {} failed: {e}", bin_path.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn ai_stream_flushes_before_terminal_events_and_drops_cancelled_output() {
-        for terminal in [AiStreamEvent::Done { usage: None }, AiStreamEvent::Error { message: "failed".into() }] {
-            let deltas = ["片", "段"].map(|text| AiStreamEvent::DeltaText { text: text.into() });
-            let stream = futures_util::stream::iter(deltas.into_iter().chain([terminal.clone()]));
-            let mut output = Vec::new();
-            forward_ai_stream(Box::pin(stream), &CancellationToken::new(), |e| output.push(e)).await;
-            assert!(matches!(&output[..], [AiStreamEvent::DeltaText { text }, end]
-                if text == "片段" && std::mem::discriminant(end) == std::mem::discriminant(&terminal)));
-        }
-        let token = CancellationToken::new();
-        token.cancel();
-        let stream = futures_util::stream::iter([AiStreamEvent::Done { usage: None }]);
-        forward_ai_stream(Box::pin(stream), &token, |_| panic!("cancelled event delivered")).await;
-    }
-
-    #[test]
-    fn switching_and_closing_invalidates_queued_ai_events() {
-        let mut state = AiContextState {
-            session: CancellationToken::new(),
-            image_bytes: Arc::default(),
-            mime_type: "text/plain",
-            cancel: None,
-            #[cfg(feature = "clipboard")]
-            text_context: None,
-        };
-        let queued = state.start_request().clone();
-        let current = state.start_request();
-        assert!(queued.is_cancelled());
-        assert!(!current.is_cancelled());
-        let popup = state.session.clone();
-        drop(state);
-        assert!(current.is_cancelled());
-        assert!(popup.is_cancelled());
-    }
 
     #[test]
     fn saving_twice_preserves_both_images_and_propagates_io_errors() {

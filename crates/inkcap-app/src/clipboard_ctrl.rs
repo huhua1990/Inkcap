@@ -161,6 +161,8 @@ pub struct ClipboardController {
     key_monitor_active: bool,
     matcher_state: Arc<Mutex<(KeywordMatcher, Vec<Snippet>)>>,
     previous_app_pid: Option<i32>,
+    disk_usage: Option<u64>,
+    disk_request: u64,
     last_flush: Instant,
     dirty_since: Option<Instant>,
 }
@@ -181,6 +183,8 @@ impl Default for ClipboardController {
             key_monitor_active: false,
             matcher_state: Arc::new(Mutex::new((KeywordMatcher::new(64), Vec::new()))),
             previous_app_pid: None,
+            disk_usage: None,
+            disk_request: 0,
             last_flush: Instant::now(),
             dirty_since: None,
         }
@@ -277,6 +281,8 @@ impl ClipboardController {
         self.panel = None;
         self.previews = None;
         self.panel_hidden_at = None;
+        self.disk_usage = None;
+        self.disk_request += 1;
         self.previous_app_pid = None;
         if let Some(mut store) = self.store.take() {
             if let Err(e) = store.flush() {
@@ -391,7 +397,7 @@ impl ClipboardController {
             if now.duration_since(dirty_at) >= Duration::from_millis(350)
                 || now.duration_since(self.last_flush) >= Duration::from_secs(2)
             {
-                self.flush_indexes(false);
+                self.flush_indexes();
             }
         }
         if let Some(hidden_at) = self.panel_hidden_at {
@@ -404,14 +410,10 @@ impl ClipboardController {
         }
     }
 
-    fn flush_indexes(&mut self, wait: bool) {
+    fn flush_indexes(&mut self) {
+        self.disk_usage = None;
         if let Some(store) = self.store.as_mut() {
-            let result = if wait {
-                store.flush()
-            } else {
-                store.flush_async()
-            };
-            if let Err(e) = result {
+            if let Err(e) = store.flush_async() {
                 warn!("ClipboardStore flush failed: {e}");
                 self.last_flush = Instant::now();
                 self.dirty_since = Some(self.last_flush);
@@ -533,10 +535,47 @@ impl ClipboardController {
         }
     }
 
+    pub fn request_disk_usage(&mut self, proxy: &EventLoopProxy<AppEvent>) {
+        if self.disk_usage.is_some() && self.dirty_since.is_none() {
+            return;
+        }
+        let Some(store) = self.store.as_mut() else { return };
+        self.disk_request += 1;
+        let request = self.disk_request;
+        let proxy = proxy.clone();
+        let started = Instant::now();
+        if let Err(e) = store.measure_disk_usage(move |bytes| {
+            let _ = proxy.send_event(AppEvent::ClipboardUsage(request, started, bytes));
+        }) {
+            warn!("Clipboard disk usage unavailable: {e}");
+        } else {
+            self.dirty_since = None;
+            self.last_flush = started;
+        }
+    }
+
+    pub fn accept_disk_usage(
+        &mut self,
+        request: u64,
+        started: Instant,
+        bytes: u64,
+        proxy: &EventLoopProxy<AppEvent>,
+    ) -> bool {
+        if request != self.disk_request {
+            return false;
+        }
+        if self.last_flush > started {
+            self.request_disk_usage(proxy);
+            return false;
+        }
+        self.disk_usage = Some(bytes);
+        true
+    }
+
     pub fn settings_meta(&self) -> ClipboardSettingsMeta {
         let (disk_bytes, history_count) = match &self.store {
-            Some(s) => (s.disk_usage_bytes(), s.history().len()),
-            None => (0, 0),
+            Some(s) => (self.disk_usage, s.history().len()),
+            None => (Some(0), 0),
         };
         ClipboardSettingsMeta {
             accessibility_trusted: is_accessibility_trusted(false),
@@ -551,22 +590,26 @@ impl ClipboardController {
             .map(|entry| entry.id.as_str())
     }
 
-    pub fn clear_history(&mut self, keep_pinned: bool, ids: &[String]) -> Result<(), &'static str> {
+    pub fn clear_history(
+        &mut self,
+        keep_pinned: bool,
+        ids: &[String],
+        done: impl FnOnce(bool) + Send + 'static,
+    ) -> Result<(), &'static str> {
         // A new entry can evict an old one while the confirmation is open.
         if !self.history_ids(keep_pinned).eq(ids.iter().map(String::as_str)) {
             return Err("剪贴板记录已变化，请重新确认");
         }
         self.generation.fetch_add(1, Ordering::Relaxed);
-        if let Some(store) = self.store.as_mut() {
-            store.clear_history(keep_pinned);
-            self.dirty_since = Some(Instant::now());
-            self.flush_indexes(true);
-        }
+        let Some(store) = self.store.as_mut() else { return Err("剪贴板历史未启用") };
+        store.clear_history(keep_pinned);
+        self.disk_usage = None;
+        self.disk_request += 1;
+        let result = store.flush_then(done);
+        self.last_flush = Instant::now();
+        self.dirty_since = result.is_err().then_some(self.last_flush);
         self.push_history_change(None);
-        if self.dirty_since.is_some() {
-            return Err("历史已移除，写入磁盘失败，将自动重试");
-        }
-        Ok(())
+        result.map_err(|_| "历史已移除，写入磁盘失败，将自动重试")
     }
 
     pub fn image_loader(&self, id: &str) -> Option<ClipboardImageLoader> {
@@ -689,6 +732,7 @@ impl ClipboardController {
     pub fn handle_ipc(
         &mut self,
         ipc: ClipboardPanelIpc,
+        proxy: &EventLoopProxy<AppEvent>,
         cfg: &ClipboardConfig,
     ) -> ClipboardIpcFollowup {
         match ipc {
@@ -738,7 +782,10 @@ impl ClipboardController {
                 self.push_history_change(Some(&id));
             }
             ClipboardPanelIpc::ClearHistory { keep_pinned, ids } => {
-                if let Err(message) = self.clear_history(keep_pinned, &ids) {
+                let proxy = proxy.clone();
+                if let Err(message) = self.clear_history(keep_pinned, &ids, move |ok| {
+                    let _ = proxy.send_event(AppEvent::ClipboardCleared(None, ok));
+                }) {
                     inkcap_platform::show_error(message);
                 }
             }
@@ -1023,7 +1070,7 @@ mod tests {
             CapturedContent::Image(Box::new(image))
         };
         let pending = prepare();
-        controller.clear_history(false, &[]).unwrap();
+        controller.clear_history(false, &[], |_| {}).unwrap();
         controller.on_captured(pending, 0, None, &cfg);
         assert!(controller.store.as_ref().unwrap().history().is_empty());
         for folder in ["blobs", "thumbs"] {
@@ -1034,7 +1081,7 @@ mod tests {
         controller.on_captured(prepare(), 1, None, &cfg);
         controller.on_captured(CapturedContent::Text("new".into()), 1, None, &cfg);
         let stale_ids = vec!["old".to_string(), "older".to_string()];
-        assert!(controller.clear_history(false, &stale_ids).is_err());
+        assert!(controller.clear_history(false, &stale_ids, |_| {}).is_err());
         let store = controller.store.as_ref().unwrap();
         assert_eq!(store.history().len(), 2);
         assert_eq!(store.history()[0].text.as_deref(), Some("new"));
@@ -1045,7 +1092,7 @@ mod tests {
         for folder in ["blobs", "thumbs"] {
             assert_eq!(std::fs::read_dir(root.join(folder)).unwrap().count(), 1);
         }
-        controller.flush_indexes(false);
+        controller.flush_indexes();
         controller.on_captured(CapturedContent::Text("last".into()), 1, None, &cfg);
         controller.shutdown();
         assert!(!controller.is_current_image(&loader));

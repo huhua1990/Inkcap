@@ -309,6 +309,31 @@ mod tests {
     }
 
     #[test]
+    fn image_cleanup_waits_for_both_indexes() {
+        let dir = temp_dir("deferred_cleanup");
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        let mut png = Vec::new();
+        RgbaImage::new(8, 8).write_to(&mut Cursor::new(&mut png), ImageFormat::Png).unwrap();
+        store.record_image_png(png, None, None, ClipboardLimits::default()).unwrap();
+        store.flush().unwrap();
+        let id = store.history()[0].id.clone();
+        let backup_tmp = dir.join("history.json.bak.tmp");
+        std::fs::create_dir(&backup_tmp).unwrap();
+        store.clear_history(false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        store.flush_then(move |ok| tx.send(ok).unwrap()).unwrap();
+        assert!(!rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+        assert!(store.read_image_png(&id).is_ok());
+        assert!(store.read_thumb_data_url(&id).is_some());
+        std::fs::remove_dir(backup_tmp).unwrap();
+        store.flush().unwrap();
+        assert!(store.read_image_png(&id).is_err());
+        assert!(store.read_thumb_data_url(&id).is_none());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn store_image_eviction_and_orphan_cleanup() {
         let dir = temp_dir("image_orphan");
         std::fs::create_dir_all(&dir).unwrap();

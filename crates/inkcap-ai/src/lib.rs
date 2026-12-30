@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn text_only_payloads_omit_image_blocks() {
         let req = AiRequest {
-            image_bytes: Vec::new(),
+            image_bytes: Default::default(),
             mime_type: "text/plain",
             system_prompt: "sys".into(),
             user_prompt: "hello".into(),

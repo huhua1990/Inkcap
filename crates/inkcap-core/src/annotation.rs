@@ -237,6 +237,15 @@ pub enum Annotation {
 }
 
 impl Annotation {
+    pub fn append_freehand_point(points: &mut Vec<Point>, point: Point) {
+        if let Some(last) = points.last() {
+            if last.distance_to(point) < 2.0 {
+                return;
+            }
+        }
+        points.push(point);
+    }
+
     pub fn translate(&mut self, dx: f64, dy: f64) {
         match self {
             Annotation::Rect { rect, .. }
@@ -528,6 +537,13 @@ impl SceneGraph {
         }
     }
 
+    pub fn cancel_move(&mut self) {
+        if let Some(delta) = self.pending_move.take() {
+            self.items[delta.index].translate(delta.dx, delta.dy);
+            self.changed();
+        }
+    }
+
     pub fn translate_selected(&mut self, dx: f64, dy: f64) {
         let Some(index) = self.selected_index.filter(|&i| i < self.items.len()) else {
             return;
@@ -637,6 +653,20 @@ mod tests {
         scene.update_text(0, "旧".into());
         assert!(scene.redo());
         assert_eq!(scene.items(), edited);
+    }
+
+    #[test]
+    fn cancelled_move_restores_position_and_redo() {
+        let mut scene = SceneGraph::new();
+        scene.push(step(1));
+        scene.push(step(2));
+        assert!(scene.undo());
+        scene.selected_index = Some(0);
+        scene.translate_selected(12.0, -4.0);
+        scene.cancel_move();
+        assert_eq!(scene.items(), &[step(1)]);
+        assert!(scene.redo());
+        assert_eq!(scene.items(), &[step(1), step(2)]);
     }
 
     #[test]

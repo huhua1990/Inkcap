@@ -42,6 +42,7 @@ pub struct PinItem {
     last_click: Option<(Instant, PhysicalPosition<i32>, PhysicalPosition<f64>)>,
     pub cursor: PhysicalPosition<f64>,
     surface_size: (u32, u32),
+    columns: Vec<usize>,
 }
 
 impl PinItem {
@@ -68,11 +69,14 @@ impl PinItem {
             if w != stride || h != size.height as usize {
                 buf.fill(0x202126);
             }
-            let columns: Vec<_> = (0..w).map(|x| (x * self.width as usize / w) * 4).collect();
+            if self.columns.len() != w {
+                self.columns.clear();
+                self.columns.extend((0..w).map(|x| (x * self.width as usize / w) * 4));
+            }
             for (y, row) in buf.chunks_exact_mut(stride).skip(top).take(h).enumerate() {
                 let sy = y * self.height as usize / h;
                 let source = &self.rgba[sy * self.width as usize * 4..];
-                for (dest, &x) in row[left..].iter_mut().zip(&columns) {
+                for (dest, &x) in row[left..].iter_mut().zip(&self.columns) {
                     *dest = u32::from_be_bytes([0, source[x], source[x + 1], source[x + 2]]);
                 }
             }
@@ -221,6 +225,7 @@ impl PinManager {
             last_click: None,
             cursor: PhysicalPosition::new(0.0, 0.0),
             surface_size: (0, 0),
+            columns: Vec::new(),
         };
         item.render();
         self.items.push(item);
