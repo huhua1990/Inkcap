@@ -13,6 +13,13 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=Vision");
         println!("cargo:rustc-link-lib=framework=Security");
+        if std::env::var_os("CARGO_FEATURE_LAN_SHARE").is_some() {
+            println!("cargo:rerun-if-changed=src/macos/share.m");
+            cc::Build::new()
+                .file("src/macos/share.m")
+                .flag("-fobjc-arc")
+                .compile("inkcap_share_bridge");
+        }
 
         if std::env::var("CARGO_FEATURE_CLIPBOARD").is_ok() {
             println!("cargo:rerun-if-changed=src/macos/clipboard_bridge.m");
@@ -23,6 +30,7 @@ fn main() {
                 .compile("inkcap_macos_clipboard_bridge");
 
             println!("cargo:rustc-link-lib=framework=ApplicationServices");
+            println!("cargo:rustc-link-lib=framework=ImageIO");
         }
     }
 }

@@ -1,3 +1,4 @@
+#import <ImageIO/ImageIO.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -20,10 +21,6 @@ static char *inkcap_cb_strdup_nsstring(NSString *str) {
     if (!copy) return NULL;
     memcpy(copy, utf8, len + 1);
     return copy;
-}
-
-void inkcap_macos_free_bytes(uint8_t *ptr) {
-    if (ptr) free(ptr);
 }
 
 bool inkcap_macos_pasteboard_is_concealed(void) {
@@ -112,30 +109,43 @@ int64_t inkcap_macos_pasteboard_write_files(const char *newline_paths) {
     }
 }
 
-uint8_t *inkcap_macos_pasteboard_read_image_png(size_t *len_out, size_t max_bytes) {
-    if (len_out) *len_out = 0;
+// Mirrors PasteboardLimits in lib.rs.
+typedef struct {
+    size_t pngBytes, rawBytes, pixels;
+    uint32_t edge;
+} PasteboardLimits;
+
+void inkcap_macos_pasteboard_read_image_png(PasteboardLimits limits, void *ctx,
+                                             void (*output)(void *, const uint8_t *, size_t)) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
-        if (!pngData || pngData.length == 0) {
-            NSData *tiffData = [pb dataForType:NSPasteboardTypeTIFF];
-            if (!tiffData || tiffData.length == 0) {
-                return NULL;
-            }
-            // Guard against absurd raw TIFF blobs (> 6x max_bytes) before decoding.
-            if (max_bytes > 0 && tiffData.length > max_bytes * 6) {
-                return NULL;
-            }
-            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiffData];
-            if (!rep) return NULL;
-            pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        NSData *data = [pb dataForType:NSPasteboardTypePNG];
+        BOOL isPNG = data.length > 0;
+        if (!isPNG) data = [pb dataForType:NSPasteboardTypeTIFF];
+        if (!data.length || data.length > (isPNG ? limits.pngBytes : limits.rawBytes)) return;
+
+        NSDictionary *options = @{(id)kCGImageSourceShouldCache: @NO};
+        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data,
+                                                             (__bridge CFDictionaryRef)options);
+        if (!source) return;
+        NSDictionary *info = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+        NSUInteger w = [info[(id)kCGImagePropertyPixelWidth] unsignedIntegerValue];
+        NSUInteger h = [info[(id)kCGImagePropertyPixelHeight] unsignedIntegerValue];
+        BOOL fits = w && h && w <= limits.edge && h <= limits.edge && w <= limits.pixels / h;
+        CGImageRef image = NULL;
+        if (fits && !isPNG) {
+            // Decode only the frame whose dimensions were checked.
+            image = CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)options);
         }
-        if (!pngData || pngData.length == 0) return NULL;
-        uint8_t *copy = (uint8_t *)malloc(pngData.length);
-        if (!copy) return NULL;
-        memcpy(copy, pngData.bytes, pngData.length);
-        if (len_out) *len_out = pngData.length;
-        return copy;
+        CFRelease(source);
+        if (!fits) return;
+        if (!isPNG) {
+            if (!image) return;
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
+            CGImageRelease(image);
+            data = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        }
+        if (data.length && data.length <= limits.pngBytes) output(ctx, data.bytes, data.length);
     }
 }
 

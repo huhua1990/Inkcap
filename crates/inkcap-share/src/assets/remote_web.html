@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Inkcap · 局域网互传</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --bg:#f4f5f8; --card:white; --ink:#1d1d1f; --muted:#606572; --line:#dedfe5;
+  --blue:#0965cf; --soft:#e9f2ff; --green:#187748; --red:#bb3328;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --bg:#1e1f23; --card:#28292f; --ink:#f5f5f7; --muted:#afb2bd; --line:#404249;
+    --blue:#89c1ff; --soft:#203857; --green:#68d8a3; --red:#ff908a;
+  }
+}
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif }
+button,a,input,textarea { font:inherit; color:inherit }
+button,a { cursor:pointer; text-decoration:none; color:var(--blue); border:0; padding:10px; background:none; border-radius:10px; white-space:nowrap; touch-action:manipulation }
+button:active,a:active { opacity:.7 }
+button:disabled { opacity:.5; cursor:default }
+:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+svg { width:22px; height:22px; stroke:currentColor; stroke-width:1.8; fill:none; stroke-linecap:round; stroke-linejoin:round }
+.logo { width:34px; height:34px; color:white; background:#0869d8; padding:6px; border-radius:10px }
+.card,dialog { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:20px; box-shadow:0 4px 14px #10234306 }
+#login { min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:16px }
+#login form { width:min(352px,100%); padding:36px 16px 24px; text-align:center }
+#login .logo { width:52px; height:52px; padding:9px; border-radius:15px }
+h1 { font-size:22px; margin:8px 0 }
+p { color:var(--muted); margin:6px 0 24px }
+.code { position:relative; display:flex; gap:10px; max-width:246px; margin:auto }
+.code span { flex:1; line-height:64px; font-size:32px; font-weight:600; border:1px solid var(--line); border-radius:12px; background:var(--bg); height:66px }
+.code:focus-within .current { border-color:var(--blue); box-shadow:0 0 0 2px var(--soft) }
+#pin { position:absolute; inset:0; width:100%; height:100%; opacity:0; font-size:20px; cursor:text }
+#hint { margin-top:18px; font-size:14px; min-height:22px; color:var(--red) }
+main { width:min(680px,100%); margin:auto; padding:22px 14px 56px }
+header,.row,.pick,article,dialog div { display:flex; align-items:center; gap:10px }
+header { margin:0 4px 20px; font-size:20px }
+#status { margin-left:auto; color:var(--green); font-size:13px }
+#composer { padding:14px }
+textarea { color:inherit; border:0; background:transparent; font-size:16px; width:100%; resize:vertical; min-height:80px; padding:4px; display:block }
+#send { background:#0869d8; color:white; font-weight:600; padding:9px 22px }
+.pick { flex:1; justify-content:center; background:var(--soft); font-weight:500 }
+.row { margin-top:12px }
+#queue .row { font-size:14px; border-top:1px solid var(--line); padding-top:10px }
+.flex { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+progress { display:block; width:100%; height:8px; accent-color:#0869d8 }
+h2 { font-size:15px; margin:24px 4px 12px }
+#list { overflow:hidden }
+#list:empty::before { content:"还没有收发记录"; display:block; text-align:center; padding:32px; color:var(--muted) }
+article { padding:14px; gap:12px }
+article + article { border-top:1px solid var(--line) }
+article .flex { font-weight:500 }
+small { display:block; color:var(--muted); font-size:12px; margin-top:4px; font-weight:400 }
+.inbound { color:var(--green) }
+.outbound { color:var(--blue) }
+.icon { display:grid; place-items:center; background:var(--bg); color:var(--blue); width:42px; height:42px; border-radius:11px }
+article a,article button { font-size:14px; padding:10px 6px }
+dialog { width:min(600px,94%); padding:16px }
+dialog::backdrop { background:#080c18a8 }
+dialog div { justify-content:flex-end }
+#preview { display:block; max-width:100%; max-height:70vh; margin:auto; object-fit:contain }
+#full { background:var(--bg); border-radius:10px; min-height:35vh }
+#notice { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--card); padding:10px 18px; border-radius:12px; width:max-content; max-width:90%; overflow-wrap:anywhere }
+body.drag::after { content:"松开发送文件"; position:fixed; inset:10px; background:var(--soft); color:var(--blue); display:grid; place-items:center; border:2px dashed; border-radius:18px; pointer-events:none }
+@media (max-width:420px) {
+  main { padding:16px 10px }
+  .row,article { gap:6px }
+  article,#composer { padding:10px }
+  #send,.pick { padding:10px 6px; font-size:14px }
+}
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 24 24"><path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m6 0h4a2 2 0 0 0 2-2v-4M7 10h10l-3-3m3 7H7l3 3"/></symbol>
+  <symbol id="photo" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m5 19 5-5 2 2 4-5 5 6"/></symbol>
+  <symbol id="paper" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></symbol>
+  <symbol id="letter" viewBox="0 0 24 24"><path d="M5 8V5h14v3M12 5v14m-4 0h8"/></symbol>
+</svg>
+<section id="login">
+  <form>
+    <svg class="logo"><use href="#mark"/></svg>
+    <h1>连接 Inkcap</h1>
+    <p>请输入电脑互传面板上的 4 位 PIN</p>
+    <div class="code">
+      <span></span><span></span><span></span><span></span>
+      <input id="pin" aria-label="4 位 PIN" inputmode="numeric" autocomplete="one-time-code" disabled>
+    </div>
+    <div id="hint" role="status">正在连接…</div>
+  </form>
+</section>
+<main hidden id="desk">
+  <header><svg class="logo"><use href="#mark"/></svg><strong>Inkcap</strong><span id="status" role="status"></span></header>
+  <section class="card" id="composer">
+    <textarea id="draft" rows="3" maxlength="1048576" placeholder="输入或粘贴文字，发送给所有已连接设备" aria-label="发送文字"></textarea>
+    <div class="row">
+      <button class="pick" id="photoPick"><svg><use href="#photo"/></svg>拍照 / 选图</button>
+      <button class="pick" id="filePick"><svg><use href="#paper"/></svg>选文件</button>
+      <button id="send" disabled>发送</button>
+    </div>
+    <input type="file" id="photos" accept="image/*" multiple hidden>
+    <input type="file" id="files" multiple hidden>
+    <div id="queue"></div>
+  </section>
+  <h2>会话记录</h2>
+  <div id="list" class="card"></div>
+</main>
+<dialog id="viewer">
+  <img id="preview" hidden alt="图片预览">
+  <textarea id="full" hidden readonly aria-label="完整文本"></textarea>
+  <div><span id="tip" class="flex"></span><a id="save">下载</a><button id="dismiss">关闭</button></div>
+</dialog>
+<div id="notice" role="status" hidden></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const pin = $('pin');
+const draft = $('draft');
+const desk = $('desk');
+const viewer = $('viewer');
+let noticeTimer;
+function notify(message) {
+  clearTimeout(noticeTimer);
+  $('notice').textContent = message;
+  $('notice').hidden = false;
+  noticeTimer = setTimeout(() => $('notice').hidden = true, 4500);
+}
+
+let session;
+let authentication;
+let stream;
+let retry;
+let lockTimer;
+let upload;
+const queue = [];
+const rows = new Map();
+function paintPin() {
+  document.querySelectorAll('.code span').forEach((cell, i) => {
+    cell.textContent = pin.value[i] || '';
+    cell.classList.toggle('current', i === pin.value.length);
+  });
+}
+function login(message = '', seconds = 0) {
+  clearTimeout(retry);
+  clearInterval(lockTimer);
+  lockTimer = null;
+  stream?.close();
+  session?.abort();
+  session = null;
+  queue.length = 0;
+  upload?.abort();
+  viewer.close();
+  $('notice').hidden = true;
+  $('queue').replaceChildren();
+  $('list').replaceChildren();
+  rows.clear();
+  document.body.classList.remove('drag');
+  desk.hidden = true;
+  $('login').hidden = false;
+  pin.value = '';
+  paintPin();
+  pin.disabled = seconds > 0;
+  $('hint').textContent = message;
+  if (seconds) {
+    const until = Date.now() + seconds * 1000;
+    lockTimer = setInterval(() => {
+      const left = Math.ceil((until - Date.now()) / 1000);
+      if (left <= 0) login();
+      else $('hint').textContent = '尝试过多，请在 ' + left + ' 秒后重试';
+    }, 1000);
+  } else pin.focus();
+}
+async function authenticate(kind, value) {
+  authentication?.abort();
+  const request = new AbortController();
+  authentication = request;
+  pin.disabled = true;
+  $('hint').textContent = '正在验证…';
+  try {
+    const response = await fetch('/api/auth/' + kind, {
+      method:'POST', signal:request.signal, headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(kind === 'qr' ? {token:value} : {pin:value})
+    });
+    if (response.status === 429) {
+      return login('尝试过多，请稍后重试', Number(response.headers.get('Retry-After')) || 60);
+    }
+    if (!response.ok) return login(kind === 'pin' ? 'PIN 有误，请重试' : '二维码已失效，请重新扫码或输入 PIN');
+    connect();
+  } catch {
+    if (!request.signal.aborted) login('连接失败，请检查网络和电脑会话');
+  }
+}
+document.querySelector('form').onsubmit = event => event.preventDefault();
+pin.oninput = () => {
+  pin.value = pin.value.replace(/\D/g,'').slice(0,4);
+  paintPin();
+  if (pin.value.length === 4) authenticate('pin', pin.value);
+};
+
+function connect() {
+  const current = new AbortController();
+  session = current;
+  let busy = false;
+  let pending = false;
+  // Collapse bursts of events while retaining changes during an in-flight fetch.
+  async function sync() {
+    if (session !== current) return;
+    if (busy) {
+      pending = true;
+      return;
+    }
+    busy = true;
+    clearTimeout(retry);
+    try {
+      const response = await fetch('/api/items', {cache:'no-store', signal:current.signal});
+      if (response.status === 410) return login('会话已结束');
+      if (response.status === 401) return login(desk.hidden ? '' : '连接已失效，请重新输入 PIN');
+      if (!response.ok) throw Error();
+      const items = await response.json();
+      if (session !== current) return;
+      render(items);
+      $('login').hidden = true;
+      desk.hidden = false;
+      if (!stream || stream.readyState === EventSource.CLOSED) {
+        stream = new EventSource('/api/events');
+        stream.onopen = sync;
+        stream.addEventListener('item_added', sync);
+        stream.addEventListener('session_closed', () => {
+          if (session === current) login('会话已关闭或口令已刷新');
+        });
+        stream.onerror = () => {
+          if (session !== current) return;
+          $('status').textContent = '正在重连…';
+          clearTimeout(retry);
+          retry = setTimeout(sync, 2000);
+        };
+      }
+      $('status').textContent = stream.readyState === EventSource.OPEN ? '● 已连接' : '正在连接…';
+    } catch {
+      if (session !== current) return;
+      if (desk.hidden) return login('无法连接，请检查电脑会话');
+      $('status').textContent = '正在重连…';
+      retry = setTimeout(sync, 3000);
+    } finally {
+      busy = false;
+      if (pending) {
+        pending = false;
+        sync();
+      }
+    }
+  }
+  current.sync = sync;
+  sync();
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) session?.sync();
+});
+
+function bytes(n) {
+  const unit = n >= 1073741824 ? 3 : n >= 1048576 ? 2 : n >= 1024 ? 1 : 0;
+  return (n / 1024 ** unit).toFixed(unit ? 1 : 0) + [' B',' KB',' MB',' GB'][unit];
+}
+function node(tag, className, text) {
+  const el = document.createElement(tag);
+  el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function show(item, url, text) {
+  $('save').href = url;
+  $('save').download = item.name;
+  $('full').hidden = item.kind !== 'text';
+  $('preview').hidden = item.kind !== 'image';
+  $('tip').textContent = text === undefined ? '' : '请手动复制';
+  if (text === undefined) {
+    $('preview').onerror = () => $('tip').textContent = '请下载原图查看';
+    $('preview').src = url;
+  } else $('full').value = text;
+  viewer.showModal();
+  if (text !== undefined) {
+    $('full').focus();
+    $('full').select();
+  }
+}
+$('dismiss').onclick = () => viewer.close();
+viewer.onclose = () => {
+  $('preview').removeAttribute('src');
+  $('full').value = '';
+};
+async function copy(item, url) {
+  const current = session;
+  try {
+    const response = await fetch(url, {signal:current.signal, cache:'no-store'});
+    if (response.status === 401) return login('请重新连接');
+    if (!response.ok) throw Error();
+    const text = await response.text();
+    if (current !== session) return;
+    // Plain HTTP often lacks the asynchronous Clipboard API.
+    if (navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return notify('已复制');
+      } catch {}
+    }
+    if (current !== session) return;
+    show(item, url, text);
+    if (document.execCommand('copy')) {
+      viewer.close();
+      notify('已复制');
+    }
+  } catch { if (session === current && !viewer.open) notify('读取失败，请重试'); }
+}
+function makeRow(item) {
+  const url = '/api/download/' + encodeURIComponent(item.id);
+  const row = document.createElement('article');
+  const icon = node('span','icon');
+  const symbol = {text:'letter', image:'photo', file:'paper'}[item.kind];
+  icon.innerHTML = '<svg><use href="#' + symbol + '"/></svg>';
+  const info = node('div','flex');
+  const title = node('div','flex',item.name);
+  title.title = item.name;
+  const meta = document.createElement('small');
+  const source = item.direction === 'inbound' ? '来自设备' : '来自主机';
+  const time = new Date(item.created_at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+  meta.append(node('span',item.direction,source), ' · ' + bytes(item.byte_size) + ' · ' + time);
+  info.append(title, meta);
+  row.append(icon, info);
+  if (item.kind === 'text') {
+    const button = node('button','','复制');
+    button.onclick = () => copy(item, url);
+    row.append(button);
+  } else {
+    if (item.kind === 'image') {
+      const preview = node('button','','预览');
+      preview.onclick = () => show(item, url);
+      row.append(preview);
+    }
+    const link = node('a','','下载');
+    link.href = url;
+    link.download = item.name;
+    row.append(link);
+  }
+  return row;
+}
+function render(items) {
+  const ids = new Set(items.map(item => item.id));
+  for (const [id, row] of rows) {
+    if (!ids.has(id)) {
+      row.remove();
+      rows.delete(id);
+    }
+  }
+  let next = $('list').firstChild;
+  for (const item of items) {
+    if (!rows.has(item.id)) rows.set(item.id, makeRow(item));
+    const row = rows.get(item.id);
+    if (row !== next) $('list').insertBefore(row, next);
+    next = row.nextSibling;
+  }
+}
+
+draft.oninput = () => $('send').disabled = !draft.value.trim() || draft.readOnly;
+draft.onkeydown = event => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) $('send').click();
+};
+$('send').onclick = async () => {
+  const current = session;
+  if (new Blob([draft.value]).size > 1048576) return notify('文字不能超过 1 MB');
+  draft.readOnly = true;
+  $('send').disabled = true;
+  try {
+    const response = await fetch('/api/upload/text', {
+      method:'POST', headers:{'Content-Type':'text/plain;charset=UTF-8'}, body:draft.value, signal:current.signal
+    });
+    if (response.status === 401) return login('请重新连接');
+    if (!response.ok) throw Error();
+    draft.value = '';
+    current.sync();
+  } catch { if (session === current) notify('文字发送失败，请重试'); }
+  finally {
+    draft.readOnly = false;
+    draft.oninput();
+  }
+};
+
+function enqueue(files, photo = false) {
+  if (desk.hidden) return;
+  for (const file of files) {
+    const row = node('div','row');
+    const info = node('div','flex',file.name);
+    const progress = document.createElement('progress');
+    progress.max = file.size || 1;
+    progress.value = 0;
+    info.append(progress);
+    const status = node('small','','等待发送');
+    const cancel = node('button','','取消');
+    row.append(info,status,cancel);
+    $('queue').append(row);
+    const entry = {file, photo, row, progress, status};
+    queue.push(entry);
+    cancel.onclick = () => {
+      const index = queue.indexOf(entry);
+      if (index === 0) upload.abort();
+      else if (index > 0) {
+        queue.splice(index,1);
+        row.remove();
+      }
+    };
+  }
+  sendNext();
+}
+function sendNext() {
+  if (upload || !queue.length) return;
+  const {file, photo, row, progress, status} = queue[0];
+  const xhr = new XMLHttpRequest();
+  upload = xhr;
+  xhr.open('POST','/api/upload/file');
+  xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+  xhr.setRequestHeader('X-File-Kind', photo || file.type.startsWith('image/') ? 'image' : 'file');
+  xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+  status.textContent = bytes(file.size);
+  xhr.upload.onprogress = event => {
+    progress.value = event.loaded;
+    status.textContent = event.loaded === file.size ? '正在保存' : Math.floor(event.loaded / file.size * 100) + '%';
+  };
+  xhr.onload = () => {
+    if (xhr.status === 401) return login('连接已失效，请重新输入 PIN');
+    if (xhr.status >= 200 && xhr.status < 300) session.sync();
+    else notify(file.name + (xhr.status === 413 ? ' 超过文件大小限制' : ' 发送失败'));
+  };
+  xhr.onerror = () => notify(file.name + ' 传输中断');
+  xhr.onloadend = () => {
+    upload = null;
+    queue.shift();
+    row.remove();
+    sendNext();
+  };
+  xhr.send(file);
+}
+for (const [button, input] of [['photoPick','photos'], ['filePick','files']]) {
+  $(button).onclick = () => $(input).click();
+  $(input).onchange = event => {
+    enqueue(event.target.files, input === 'photos');
+    event.target.value = '';
+  };
+}
+document.ondragover = event => {
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  if (!desk.hidden) document.body.classList.add('drag');
+};
+document.ondragleave = event => {
+  if (!event.relatedTarget) document.body.classList.remove('drag');
+};
+document.ondrop = event => {
+  document.body.classList.remove('drag');
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault();
+  enqueue(event.dataTransfer.files);
+};
+
+function scan() {
+  const token = new URLSearchParams(location.hash.slice(1)).get('t');
+  if (location.hash) history.replaceState(null, '', '/');
+  if (!token) return false;
+  if (session || lockTimer) login();
+  authenticate('qr', token);
+  return true;
+}
+window.addEventListener('hashchange', scan);
+if (!scan()) connect();
+</script>
+</body>
+</html>

@@ -16,6 +16,8 @@ pub use config::{
 };
 #[cfg(feature = "clipboard")]
 pub use config::ClipboardConfig;
+#[cfg(feature = "lan-share")]
+pub use config::LanShareConfig;
 pub use geometry::{find_window_snap, find_window_snap_rect, Point, Rect, ResizeHandle, WindowRect};
 pub use history::{HistoryEntry, MemoryHistory};
 pub use mmap_buf::{DisplayFrame, MmapFrameBuffer};

@@ -6,9 +6,14 @@ license-file.workspace = true
 
 [features]
 default = []
+lan-share = ["inkcap-core/lan-share"]
 clipboard = ["inkcap-core/clipboard"]
 
+[build-dependencies]
+miniz_oxide = "0.8"
+
 [dependencies]
+miniz_oxide = "0.8"
 inkcap-core.workspace = true
 inkcap-ai.workspace = true
 tao.workspace = true

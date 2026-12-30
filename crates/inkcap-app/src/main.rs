@@ -2,6 +2,8 @@
 
 #[cfg(feature = "clipboard")]
 mod clipboard_ctrl;
+#[cfg(feature = "lan-share")]
+mod share_ctrl;
 mod ai_session;
 mod recording;
 mod settings;
@@ -21,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ai_session::{cancel_ai, open_ai, spawn_ai_request, AiContextState, AiInput};
-#[cfg(feature = "clipboard")]
+#[cfg(any(feature = "clipboard", feature = "lan-share"))]
 use ai_session::clipboard_text_preset_prompt;
 use recording::spawn_recorder_subprocess;
 use settings::{Change, Saved, SettingsWriter};
@@ -79,6 +81,8 @@ use crate::tray::{
 
 #[derive(Debug)]
 enum AppEvent {
+    #[cfg(feature = "lan-share")]
+    Share(share_ctrl::Action),
     HotkeyPressed(u32),
     Menu(MenuEvent),
     StartCapture { ocr_only: bool },
@@ -187,18 +191,27 @@ fn main() {
         config.clipboard.enabled,
         #[cfg(feature = "clipboard")]
         &config.clipboard.hotkey,
+        #[cfg(feature = "lan-share")]
+        config.lan_share.enabled,
+        #[cfg(feature = "lan-share")]
+        &config.lan_share.hotkey,
     )
     .expect("tray controller");
     let mut hotkeys = HotkeyController::new(
         &config.hotkeys,
         #[cfg(feature = "clipboard")]
         &config.clipboard,
+        #[cfg(feature = "lan-share")]
+        &config.lan_share,
     )
     .expect("global hotkey manager");
     #[cfg(feature = "clipboard")]
     let mut clipboard_ctrl = ClipboardController::default();
     #[cfg(feature = "clipboard")]
     clipboard_ctrl.apply_config(&config.clipboard, &proxy);
+
+    #[cfg(feature = "lan-share")]
+    let mut share = share_ctrl::ShareController::default();
 
     let mut overlay: Option<OverlaySession> = None;
     let mut overlay_ocr_only = false;
@@ -257,6 +270,10 @@ fn main() {
             Event::UserEvent(AppEvent::HotkeyPressed(id)) => {
                 if let Some(action) = hotkeys.action_for_id(id) {
                     match action {
+                        #[cfg(feature = "lan-share")]
+                        HotkeyAction::LanShare => {
+                            let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::Open));
+                        }
                         HotkeyAction::Fullscreen => {
                             let _ = proxy.send_event(AppEvent::CaptureFullscreen);
                         }
@@ -295,6 +312,10 @@ fn main() {
             Event::UserEvent(AppEvent::Menu(ref menu_evt)) => {
                 let id = menu_evt.id.0.as_str();
                 match id {
+                    #[cfg(feature = "lan-share")]
+                    tray::MENU_LAN_SHARE => {
+                        let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::Open));
+                    }
                     MENU_FULLSCREEN => {
                         let _ = proxy.send_event(AppEvent::CaptureFullscreen);
                     }
@@ -347,6 +368,8 @@ fn main() {
                     }
                     MENU_SETTINGS => settings_writer.submit(Change::Open),
                     MENU_QUIT => {
+                        #[cfg(feature = "lan-share")]
+                        share.stop();
                         settings_writer.shutdown();
                         #[cfg(feature = "clipboard")]
                         clipboard_ctrl.shutdown();
@@ -642,7 +665,7 @@ fn main() {
                     let _ = platform.write_text(&text);
                 }
                 AiPopoverIpc::SelectPreset { preset_id } => {
-                    #[cfg(feature = "clipboard")]
+                    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
                     if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.as_deref()) {
                         let (sys, usr) = clipboard_text_preset_prompt(&preset_id, ctx_text);
                         spawn_ai_request(&config, &rt, &proxy, &ai_popover, &mut ai_state, sys, usr);
@@ -653,13 +676,13 @@ fn main() {
                     }
                 }
                 AiPopoverIpc::AskFollowup { prompt } => {
-                    #[cfg(feature = "clipboard")]
+                    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
                     let final_prompt = if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.as_ref()) {
                         format!("以下是剪贴板原文：\n```\n{ctx_text}\n```\n\n用户要求：{prompt}")
                     } else {
                         prompt
                     };
-                    #[cfg(not(feature = "clipboard"))]
+                    #[cfg(not(any(feature = "clipboard", feature = "lan-share")))]
                     let final_prompt = prompt;
                     spawn_ai_request(
                         &config,
@@ -672,6 +695,22 @@ fn main() {
                     );
                 }
             },
+            #[cfg(feature = "lan-share")]
+            Event::UserEvent(AppEvent::Share(action)) => {
+                let _runtime = rt.enter();
+                match share.handle(action, &config, elwt, &proxy, &mut jobs) {
+                    Ok(share_ctrl::Effect::Ask(text)) => {
+                        jobs.cancel_vision();
+                        open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
+                            AiInput::Text(text), "polish".into());
+                    }
+                    Ok(share_ctrl::Effect::Received) => {
+                        feedback = Feedback::show(elwt, &text_renderer, "已收到文件");
+                    }
+                    Ok(share_ctrl::Effect::None) => {}
+                    Err(message) => share.error(&message),
+                }
+            }
             Event::UserEvent(AppEvent::OpenSettings) => {
                 ensure_edit_menu(true);
                 if let Some(sw) = &settings_win {
@@ -716,6 +755,16 @@ fn main() {
                     let shortcuts_changed = shortcuts_changed
                         || next.clipboard.enabled != config.clipboard.enabled
                         || next.clipboard.hotkey != config.clipboard.hotkey;
+                    #[cfg(feature = "lan-share")]
+                    let shortcuts_changed = shortcuts_changed
+                        || config.lan_share.enabled != next.lan_share.enabled
+                        || config.lan_share.hotkey != next.lan_share.hotkey;
+                    #[cfg(feature = "lan-share")]
+                    if config.lan_share != next.lan_share {
+                        tray.set_lan_share_state(&history, &next.hotkeys,
+                            next.lan_share.enabled, &next.lan_share.hotkey);
+                        share.apply_settings(&next.lan_share);
+                    }
                     if limit_changed {
                         history.set_limit(next.general.memory_history_limit);
                     }
@@ -724,6 +773,8 @@ fn main() {
                             &next.hotkeys,
                             #[cfg(feature = "clipboard")]
                             &next.clipboard,
+                            #[cfg(feature = "lan-share")]
+                            &next.lan_share,
                         );
                         if let Some(sw) = &settings_win {
                             sw.settings_result("conflicts", &hotkeys.conflicts, None);
@@ -929,6 +980,13 @@ fn main() {
                                 display.window.request_redraw();
                             }
                         }
+                    }
+                    return;
+                }
+                #[cfg(feature = "lan-share")]
+                if share.window_id() == Some(window_id) {
+                    if matches!(event, WindowEvent::CloseRequested) {
+                        share.request_close();
                     }
                     return;
                 }
@@ -1138,6 +1196,8 @@ fn main() {
                                     scale,
                                     rec_opts,
                                     &config,
+                                    #[cfg(feature = "lan-share")]
+                                    &proxy,
                                 ) {
                                     Ok(child) => {
                                         rec_child = Some(child);
@@ -1357,6 +1417,12 @@ fn main() {
                                 if copied(platform.write_text(&hex)) {
                                     feedback = Feedback::show(elwt, &text_renderer, &format!("已复制 {hex}"));
                                 }
+                            }
+                            #[cfg(feature = "lan-share")]
+                            EditorAction::Share => {
+                                let (rgba, w, h) = ed.export_rgba(&text_renderer);
+                                let image = Screenshot::new(rgba, w, h, ed.image_scale);
+                                let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::Image(image)));
                             }
                             EditorAction::CopyAndClose => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);

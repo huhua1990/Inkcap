@@ -636,6 +636,25 @@ impl ClipboardController {
             .is_some_and(|e| e.kind == ClipboardKind::Image)
     }
 
+    #[cfg(feature = "lan-share")]
+    fn share_action(&self, id: &str) -> Result<crate::share_ctrl::Action, &'static str> {
+        use crate::share_ctrl::Action;
+
+        let entry = self.store.as_ref().and_then(|store| store.get_entry(id))
+            .ok_or("剪贴板记录已不可用")?;
+        match entry.kind {
+            ClipboardKind::Image => self.image_loader(id)
+                .map(Action::ClipboardImage)
+                .ok_or("图片已不可用"),
+            ClipboardKind::Files => {
+                let paths = entry.files.as_ref().filter(|paths| !paths.is_empty())
+                    .ok_or("文件列表为空")?;
+                Ok(Action::Files(paths.iter().map(std::path::PathBuf::from).collect()))
+            }
+            _ => entry.text.clone().map(Action::Text).ok_or("文本已不可用"),
+        }
+    }
+
     pub fn write_entry_to_clipboard(&self, id: &str, edited_text: Option<&str>) -> bool {
         let Some(store) = self.store.as_ref() else {
             return false;
@@ -848,6 +867,16 @@ impl ClipboardController {
                 }
                 self.hide_panel(cfg);
             }
+            #[cfg(feature = "lan-share")]
+            ClipboardPanelIpc::ShareEntry { id } => {
+                match self.share_action(&id) {
+                    Ok(action) => {
+                        self.hide_panel(cfg);
+                        let _ = proxy.send_event(AppEvent::Share(action));
+                    }
+                    Err(message) => inkcap_platform::show_error(message),
+                }
+            }
             ClipboardPanelIpc::SendToAi { id } => {
                 self.hide_panel(cfg);
                 return ClipboardIpcFollowup::SendToAi(id);
@@ -1011,6 +1040,38 @@ fn limits_from_cfg(cfg: &ClipboardConfig) -> ClipboardLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "lan-share")]
+    #[test]
+    fn share_uses_full_content_and_preserves_stored_png_bytes() {
+        use crate::share_ctrl::Action;
+        use std::path::PathBuf;
+
+        let root = std::env::temp_dir().join(format!("inkcap-clipboard-share-{}", std::process::id()));
+        let mut store = ClipboardStore::open_in_dir(root.clone()).unwrap();
+        let limits = ClipboardLimits::default();
+        let text = "完整文本".repeat(100);
+        let paths = vec!["/tmp/一.png".to_string(), "/tmp/two files.pdf".to_string()];
+        let png = inkcap_render::encode_png(&[42; 16], 2, 2).unwrap();
+        let text_id = store.record_text(text.clone(), None, None, limits).unwrap().unwrap().id;
+        let files_id = store.record_files(paths.clone(), None, None, limits).unwrap().unwrap().id;
+        let image_id = store.record_image_png(png.clone(), None, None, limits).unwrap().unwrap().id;
+        let mut controller = ClipboardController { store: Some(store), ..Default::default() };
+
+        assert!(matches!(controller.share_action(&text_id), Ok(Action::Text(value)) if value == text));
+        let expected: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        assert!(matches!(controller.share_action(&files_id), Ok(Action::Files(files)) if files == expected));
+        let Action::ClipboardImage(loader) = controller.share_action(&image_id).unwrap() else {
+            panic!("expected a clipboard image loader");
+        };
+        let output = root.join("shared.png");
+        loader.copy_image_png_to(&output).unwrap();
+        assert_eq!(std::fs::read(output).unwrap(), png);
+        controller.store.as_mut().unwrap().delete_entry(&image_id);
+        assert!(controller.share_action(&image_id).is_err());
+        controller.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn preview_queue_deduplicates_and_rejects_stale_results() {

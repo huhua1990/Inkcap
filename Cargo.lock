@@ -939,6 +939,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1364,6 +1374,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hostname"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617aaa3557aef3810a6369d0a99fac8a080891b68bd9f9812a1eeda0c0730cbd"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.40.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1414,6 +1435,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1434,6 +1461,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -1611,6 +1639,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf39cc0423ee66021dc5eccface85580e4a001e0c5288bae8bea7ecb69225e90"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1667,14 +1705,17 @@ dependencies = [
 name = "inkcap-app"
 version = "1.4.1"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "futures-util",
  "global-hotkey",
+ "image",
  "inkcap-ai",
  "inkcap-clipboard",
  "inkcap-core",
  "inkcap-platform",
  "inkcap-render",
+ "inkcap-share",
  "inkcap-ui-web",
  "libc",
  "muda",
@@ -1682,6 +1723,7 @@ dependencies = [
  "serde_json",
  "softbuffer",
  "tao",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -1717,6 +1759,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.27",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "windows 0.62.2",
 ]
 
@@ -1763,11 +1806,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "inkcap-share"
+version = "1.4.1"
+dependencies = [
+ "base64 0.22.1",
+ "dirs 6.0.0",
+ "fs2",
+ "futures-util",
+ "getrandom 0.2.17",
+ "hostname",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "if-addrs",
+ "inkcap-core",
+ "percent-encoding",
+ "qrcode",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "inkcap-ui-web"
 version = "1.4.1"
 dependencies = [
  "inkcap-ai",
  "inkcap-core",
+ "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "tao",
@@ -2750,6 +2818,12 @@ name = "pxfm"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "740e594f0899d249fa3a476bb2bdb6e1854ab64aa7729113a19b16db138a0a1c"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

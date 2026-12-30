@@ -88,6 +88,8 @@ pub enum EditorHitTarget {
     Ocr,
     AiToggle,
     Save,
+    #[cfg(feature = "lan-share")]
+    Share,
     CopyDone,
     ColorReadout,
     SubShape(ShapeSubTool),
@@ -117,6 +119,8 @@ impl EditorHitTarget {
             Self::Pin => "贴到桌面",
             Self::Ocr => "识别文字",
             Self::AiToggle => "询问 AI",
+            #[cfg(feature = "lan-share")]
+            Self::Share => "局域网发送",
             Self::Save => "保存图片",
             Self::CopyDone => "复制并关闭",
             Self::ColorReadout => "复制色值",
@@ -220,14 +224,17 @@ impl EditorLayout {
         let by = (Self::TOOLBAR_H - btn) * 0.5;
         let mut x = if cfg!(target_os = "macos") { 80.0 } else { 14.0 }; // right of macOS native traffic lights on macOS
 
-        // Left Shottr export cluster: Copy | Save | Pin | OCR | AI
+        // Left Shottr export cluster
         let exports = [
             EditorHitTarget::CopyDone,
             EditorHitTarget::Save,
+            #[cfg(feature = "lan-share")]
+            EditorHitTarget::Share,
             EditorHitTarget::Pin,
             EditorHitTarget::Ocr,
             EditorHitTarget::AiToggle,
         ];
+        let export_count = exports.len();
         let mut ai_btn_x = x;
         for (i, tgt) in exports.into_iter().enumerate() {
             if tgt == EditorHitTarget::AiToggle {
@@ -238,7 +245,7 @@ impl EditorLayout {
                 target: tgt,
             });
             x += btn;
-            if i < 4 {
+            if i + 1 < export_count {
                 layout.export_dividers.push(x + 3.5);
                 x += 7.0;
             }
@@ -1039,6 +1046,11 @@ fn draw_toolbar(
                 if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
                 draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::Copy, theme.icon_fg);
             }
+            #[cfg(feature = "lan-share")]
+            EditorHitTarget::Share => {
+                if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::Share, theme.icon_fg);
+            }
             EditorHitTarget::Save => {
                 if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
                 draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::FloppySave, theme.icon_fg);
@@ -1308,6 +1320,17 @@ mod tests {
             cursor: Point::new(-1.0, -1.0),
             dark_mode: false,
         }
+    }
+
+    #[cfg(feature = "lan-share")]
+    #[test]
+    fn share_is_clickable_at_minimum_editor_width() {
+        let layout = EditorLayout::compute(860.0, 400.0, 640.0, 320.0, 1.0, None, false, &[]);
+        let button = layout.items.iter().find(|item| item.target == EditorHitTarget::Share).unwrap();
+        let rect = button.rect;
+        let center = Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        assert_eq!(layout.hit_test(center), Some(EditorHitTarget::Share));
+        assert_eq!(layout.export_dividers.len(), 5);
     }
 
     #[test]

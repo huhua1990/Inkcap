@@ -398,6 +398,7 @@
   const isMac = window.__INKCAP_CLIPBOARD_PLATFORM__
     ? window.__INKCAP_CLIPBOARD_PLATFORM__ === "macos"
     : /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const canShare = window.__INKCAP_LAN_SHARE__ === true;
   const modSym = isMac ? "⌘" : "Ctrl+";
   const delSym = isMac ? "⌘⌫" : "Ctrl+Del";
 
@@ -707,9 +708,32 @@
     if (row && row.dataset.id === selectedId) triggerPrimaryAction();
   };
 
+  if (canShare) {
+    rows.addEventListener("contextmenu", event => {
+      const row = event.target.closest(".row");
+      if (!row || tab !== "history" || editingEntryId || savingSnippet) return;
+      event.preventDefault();
+      selectRow(Number(row.dataset.index), false);
+      const menu = document.querySelector("#actsBar .more");
+      if (!menu) return;
+      menu.open = true;
+      const popup = menu.querySelector(".more-actions");
+      popup.style.position = "fixed";
+      popup.style.right = popup.style.bottom = "auto";
+      popup.style.left = Math.max(6, Math.min(event.clientX, innerWidth - popup.offsetWidth - 6)) + "px";
+      popup.style.top = Math.max(6, Math.min(event.clientY, innerHeight - popup.offsetHeight - 6)) + "px";
+      menu.querySelector("#actShare").focus({ preventScroll: true });
+    });
+    listCol.addEventListener("scroll", closeMore, { passive: true });
+    window.addEventListener("blur", closeMore);
+  }
+
   function closeMore() {
     const menu = document.querySelector(".more[open]");
-    if (menu) menu.open = false;
+    if (menu) {
+      menu.open = false;
+      menu.querySelector(".more-actions").removeAttribute("style");
+    }
   }
 
   document.addEventListener("pointerdown", event => {
@@ -732,6 +756,7 @@
             ${sel.kind === "link" ? '<button class="act-btn" id="actOpenUrl">打开链接</button>' : ""}
             ${textLike ? '<button class="act-btn" id="actSnippet">存为片段 <span class="act-kbd">' + modSym + 'S</span></button>' : ""}
             ${sel.kind !== "files" ? '<button class="act-btn" id="actPinScreen">贴图</button>' : ""}
+            ${canShare ? '<button class="act-btn" id="actShare">局域网发送 <span class="act-kbd">' + modSym + 'L</span></button>' : ""}
             <button class="act-btn danger" id="actDel">删除 <span class="act-kbd">${delSym}</span></button>
           </div>
         </details>`;
@@ -744,6 +769,7 @@
 
   const historyActions = {
     actPaste: triggerPrimaryAction,
+    actShare: sel => sendIpc({ action: "share_entry", id: sel.id }),
     actCopy: sel => sendIpc({ action: "copy_entry", id: sel.id, edited_text: null }),
     actPin: sel => sendIpc({ action: "toggle_pin", id: sel.id }),
     actEdit: sel => {
@@ -1097,7 +1123,7 @@
     const menu = document.querySelector(".more[open]");
     if (menu && e.key === "Escape") {
       e.preventDefault();
-      menu.open = false;
+      closeMore();
       menu.querySelector("summary").focus();
       return;
     }
@@ -1168,6 +1194,12 @@
     const sel = ensureSelection();
     if (!sel) return;
     const k = e.key.toLowerCase();
+    if (canShare && tab === "history" && k === "l" && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      closeMore();
+      if (!e.repeat) historyActions.actShare(sel);
+      return;
+    }
     if (tab === "history" && !e.shiftKey && !e.altKey && /^[1-9]$/.test(k)) {
       e.preventDefault();
       const item = filteredList[Number(k) - 1];

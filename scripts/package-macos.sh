@@ -63,7 +63,7 @@ build_variant_bins() {
   local v="$1"
   local feature_flags=()
   if [[ "$v" == "full" ]]; then
-    feature_flags=(--features clipboard)
+    feature_flags=(--features full)
   fi
 
   if [[ "$UNIVERSAL" -eq 1 ]]; then
@@ -72,8 +72,8 @@ build_variant_bins() {
       rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 || true
       cargo build --release -p inkcap-app ${feature_flags[@]+"${feature_flags[@]}"} --target aarch64-apple-darwin
       cargo build --release -p inkcap-app ${feature_flags[@]+"${feature_flags[@]}"} --target x86_64-apple-darwin
-      cargo build --release -p inkcap-rec --target aarch64-apple-darwin
-      cargo build --release -p inkcap-rec --target x86_64-apple-darwin
+      cargo build --release -p inkcap-rec ${feature_flags[@]+"${feature_flags[@]}"} --target aarch64-apple-darwin
+      cargo build --release -p inkcap-rec ${feature_flags[@]+"${feature_flags[@]}"} --target x86_64-apple-darwin
     fi
     BIN_INKCAP="$DIST_DIR/inkcap-${v}-universal"
     BIN_REC="$DIST_DIR/inkcap-rec-universal"
@@ -90,7 +90,7 @@ build_variant_bins() {
       echo "==> Building [${v}] aarch64-apple-darwin release binaries..."
       rustup target add aarch64-apple-darwin >/dev/null 2>&1 || true
       cargo build --release -p inkcap-app ${feature_flags[@]+"${feature_flags[@]}"} --target aarch64-apple-darwin
-      cargo build --release -p inkcap-rec --target aarch64-apple-darwin
+      cargo build --release -p inkcap-rec ${feature_flags[@]+"${feature_flags[@]}"} --target aarch64-apple-darwin
     fi
     BIN_INKCAP="target/aarch64-apple-darwin/release/inkcap"
     BIN_REC="target/aarch64-apple-darwin/release/inkcap-rec"
@@ -123,6 +123,15 @@ package_one_variant() {
   rm -f "$DIST_DIR/inkcap-${v}-universal" "$DIST_DIR/inkcap-rec-universal"
 
   sed "s/__VERSION__/${VERSION}/g" packaging/macos/Info.plist.template > "$APP_DIR/Contents/Info.plist"
+  if [[ "$v" == "full" ]]; then
+    plutil -insert NSLocalNetworkUsageDescription -string \
+      "Inkcap 仅在你主动开启局域网互传会话时使用本地网络，用于在你的手机或电脑间直传截图、文本与文件。" \
+      "$APP_DIR/Contents/Info.plist"
+  elif plutil -extract NSLocalNetworkUsageDescription raw "$APP_DIR/Contents/Info.plist" >/dev/null 2>&1; then
+    echo "Unexpected local network permission in Base" >&2
+    exit 1
+  fi
+  plutil -lint "$APP_DIR/Contents/Info.plist"
   printf "APPL????" > "$APP_DIR/Contents/PkgInfo"
 
   # Generate AppIcon.icns
@@ -164,6 +173,9 @@ Inkcap 安装与首次打开说明
 5. 全量包（*-full-*.dmg）含剪贴板历史 / Snippets / Quicklinks：
    若需「回车直贴原应用」与「全局关键词自动展开」，请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Inkcap。
 EOF
+  if [[ "$v" == "full" ]]; then
+    echo "6. 局域网互传使用明文 HTTP，请仅在可信网络开启会话，并按系统提示允许本地网络访问。" >> "$DMG_STAGING/首次打开说明.txt"
+  fi
 
   hdiutil create -volname "Inkcap" -srcfolder "$DMG_STAGING" -ov -format UDZO -imagekey zlib-level=9 "$DMG_PATH"
   rm -rf "$DMG_STAGING"

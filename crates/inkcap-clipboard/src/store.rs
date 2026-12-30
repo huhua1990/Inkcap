@@ -152,6 +152,11 @@ impl ClipboardImageLoader {
         &self.id
     }
 
+    /// Copy the stored PNG without decoding or buffering it in the UI process.
+    pub fn copy_image_png_to(&self, path: &Path) -> Result<u64, ClipboardStoreError> {
+        Ok(fs::copy(&self.blob, path)?)
+    }
+
     pub fn read_image_rgba(&self) -> Result<(Vec<u8>, u32, u32), ClipboardStoreError> {
         decode_rgba(&self.blob)
     }

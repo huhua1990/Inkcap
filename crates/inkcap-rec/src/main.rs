@@ -38,6 +38,8 @@ struct CliOptions {
     show_cursor: bool,
     save_dir: PathBuf,
     copy_after_save: bool,
+    #[cfg(feature = "lan-share")]
+    lan_share: bool,
     filename_prefix: String,
 }
 
@@ -63,6 +65,8 @@ impl Default for CliOptions {
             show_cursor: true,
             save_dir: default_dir,
             copy_after_save: true,
+            #[cfg(feature = "lan-share")]
+            lan_share: false,
             filename_prefix: "REC".to_string(),
         }
     }
@@ -94,6 +98,8 @@ struct RecLaunchParams {
     countdown: bool,
     show_cursor: bool,
     copy_after_save: bool,
+    #[cfg(feature = "lan-share")]
+    lan_share: bool,
     raw_mp4_path: *const c_char,
     cache_dir: *const c_char,
     save_dir: *const c_char,
@@ -286,6 +292,11 @@ fn parse_args(args: &[String]) -> Result<Option<CliOptions>, String> {
                 opts.save_dir = expand_tilde(need_val(i, arg)?);
                 i += 2;
             }
+            #[cfg(feature = "lan-share")]
+            "--lan-share" => {
+                opts.lan_share = true;
+                i += 1;
+            }
             "--copy-after-save" => {
                 opts.copy_after_save = true;
                 i += 1;
@@ -389,6 +400,8 @@ fn main() {
             countdown: opts.countdown,
             show_cursor: opts.show_cursor,
             copy_after_save: opts.copy_after_save,
+            #[cfg(feature = "lan-share")]
+            lan_share: opts.lan_share,
             raw_mp4_path: raw_c.as_ptr(),
             cache_dir: cache_c.as_ptr(),
             save_dir: save_c.as_ptr(),
@@ -415,6 +428,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_requires_both_build_support_and_explicit_opt_in() {
+        let args = ["--lan-share".to_string()];
+        #[cfg(feature = "lan-share")]
+        {
+            assert!(!CliOptions::default().lan_share);
+            assert!(parse_args(&args).unwrap().unwrap().lan_share);
+        }
+        #[cfg(not(feature = "lan-share"))]
+        assert!(parse_args(&args).is_err());
+    }
 
     #[test]
     fn parse_cli_args_and_defaults() {

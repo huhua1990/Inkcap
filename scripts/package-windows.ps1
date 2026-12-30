@@ -34,6 +34,10 @@ function Invoke-Step {
   }
 }
 
+if ($SkipBuild -and $Variant -eq "all") {
+  throw "-SkipBuild requires a single -Variant (base or full)"
+}
+
 $RootDir = Split-Path -Parent $PSScriptRoot
 $DistDir = Join-Path $RootDir "dist"
 
@@ -57,11 +61,12 @@ foreach ($v in $Variants) {
 
   if (-not $SkipBuild) {
     if ($v -eq "full") {
-      Invoke-Step "cargo build release inkcap ($v)" { cargo build --release -p inkcap-app --features inkcap-app/clipboard }
+      Invoke-Step "cargo build release inkcap ($v)" { cargo build --release -p inkcap-app --features inkcap-app/full }
+      Invoke-Step "cargo build release inkcap-rec ($v)" { cargo build --release -p inkcap-rec --features inkcap-rec/full }
     } else {
       Invoke-Step "cargo build release inkcap ($v)" { cargo build --release -p inkcap-app }
+      Invoke-Step "cargo build release inkcap-rec ($v)" { cargo build --release -p inkcap-rec }
     }
-    Invoke-Step "cargo build release inkcap-rec" { cargo build --release -p inkcap-rec }
   }
 
   $StageDir = Join-Path $DistDir "win-stage-$v"

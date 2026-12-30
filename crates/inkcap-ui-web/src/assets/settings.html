@@ -131,7 +131,9 @@
   .fr { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
   .fr.col { flex-direction: column; align-items: flex-start; gap: 5px; }
   .help-note { font-size: 11.2px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+  /* clipboard */
   #cbClearAllBtn { color: var(--danger); }
+  /* end */
 
   /* Multi-select and single-choice controls */
   .chk, .rad {
@@ -299,10 +301,18 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
       录屏
     </button>
+    <!-- clipboard -->
     <button class="ptab" data-pane="clipboard" id="tabClipboard" style="display:none">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="6" y="4.5" width="12" height="16" rx="2.2"/><rect x="9" y="2.5" width="6" height="4" rx="1.2"/><path d="M9 11h6M9 15h4"/></svg>
       剪贴板
     </button>
+    <!-- end -->
+    <!-- lan-share -->
+    <button class="ptab" data-pane="lan-share" style="flex-basis:82px">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 8h17l-5-5M21 16H4l5 5"/></svg>
+      局域网互传
+    </button>
+    <!-- end -->
   </nav>
 
   <main>
@@ -586,7 +596,8 @@
       </section>
     </div>
 
-    <!-- 7. CLIPBOARD (Only shown in Full build) -->
+
+    <!-- clipboard -->
     <div class="pane" id="pane-clipboard">
       <section class="group">
         <div class="form-row">
@@ -654,6 +665,73 @@
         </div>
       </section>
     </div>
+    <!-- end -->
+    <!-- lan-share -->
+    <div class="pane" id="pane-lan-share">
+      <section class="group">
+        <div class="form-row">
+          <div class="fl">局域网互传</div>
+          <div class="fr">
+            <label class="chk"><input type="checkbox" data-share="enabled" /><span class="box"></span>启用互传，关闭时结束当前会话</label>
+          </div>
+        </div>
+        <div id="shareHotkey" class="form-row"></div>
+        <div class="form-row note">
+          <div></div>
+          <div class="help-note">仅在可信网络中使用。会话期间通过 HTTP 明文传输。</div>
+        </div>
+      </section>
+      <section class="group">
+        <div class="form-row">
+          <div class="fl">优先端口</div>
+          <div class="fr">
+            <input class="mac-in mono" type="number" min="1" max="65535" required data-share="preferred_port" style="width:100px" />
+            <span class="help-note">占用时自动顺延</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="fl">空闲自动关闭</div>
+          <div class="fr">
+            <input class="mac-in mono" type="number" min="1" required data-share="idle_timeout_secs" style="width:100px" />
+            <span class="help-note">分钟</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="fl">单文件上限</div>
+          <div class="fr">
+            <input class="mac-in mono" type="number" min="1" max="2048" required data-share="max_file_size_mb" style="width:100px" />
+            <span class="help-note">MB</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="fl">接收目录</div>
+          <div class="fr">
+            <input class="mac-in" type="text" required data-share="save_dir" style="width:100%" />
+          </div>
+        </div>
+      </section>
+      <section class="group">
+        <div class="form-row">
+          <div class="fl">收到文本</div>
+          <div class="fr">
+            <label class="chk"><input type="checkbox" data-share="auto_copy_received_text" /><span class="box"></span>自动复制文本到剪贴板</label>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="fl">收到图片</div>
+          <div class="fr">
+            <label class="chk"><input type="checkbox" data-share="auto_copy_received_image" /><span class="box"></span>自动复制图片到剪贴板</label>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="fl">保存原图</div>
+          <div class="fr">
+            <label class="chk"><input type="checkbox" data-share="save_received_image_to_disk" /><span class="box"></span>自动保存原图到接收目录</label>
+          </div>
+        </div>
+      </section>
+    </div>
+    <!-- end -->
   </main>
 
   <div class="toast" id="toast" role="status">
@@ -694,7 +772,9 @@
   let isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   let cfg = null;
   let conflicts = {};
+  // clipboard
   let hasClipboardFeature = false;
+  // end
   let recKey = null;
   let tt = null;
 
@@ -748,6 +828,7 @@
       cfg.general.save_dir = value;
       document.getElementById("saveDirText").textContent = value;
       requestAnimationFrame(syncWindowHeight);
+    // clipboard
     } else if (action === "confirmClear") {
       const [keep, ids, pinned] = value;
       if (!ids.length) return toast("没有可清空的记录");
@@ -756,6 +837,7 @@
         () => sendIpc({ action: "clear_clipboard_history", keep_pinned: keep, ids }));
     } else if (action === "cleared" && !error) {
       toast(`已清空 ${value} 条记录`);
+    // end
     }
     if (error) toast(error, true);
   };
@@ -790,7 +872,9 @@
       if (recKey) { recKey = null; renderHotkeys(); }
       if (tab.classList.contains("active")) return;
       tabs.forEach(item => setTabState(item, item === tab));
+      // clipboard
       if (tab.dataset.pane === "clipboard") sendIpc({ action: "request_clipboard_stats" });
+      // end
       document.querySelector("main").scrollTop = 0;
       requestAnimationFrame(syncWindowHeight);
     };
@@ -889,14 +973,24 @@
     return [...mods, main].join("+");
   }
 
+  function hotkeyField(key) {
+    // clipboard
+    if (key === "clipboard_history") return [cfg.clipboard, "hotkey"];
+    // end
+    // lan-share
+    if (key === "lan_share") return [cfg.lan_share, "hotkey"];
+    // end
+    return [cfg.hotkeys, key];
+  }
+
   window.addEventListener("keydown", (e) => {
     if (confirmation.open || !recKey || !cfg) return;
     e.preventDefault(); e.stopPropagation();
     if (e.key === "Escape") { recKey = null; renderHotkeys(); return; }
     const spec = eventToSpec(e);
     if (spec) {
-      if (recKey === "clipboard_history" && cfg.clipboard) cfg.clipboard.hotkey = spec;
-      else cfg.hotkeys[recKey] = spec;
+      const [group, field] = hotkeyField(recKey);
+      group[field] = spec;
       recKey = null;
       renderHotkeys();
       commitCfg("快捷键已更新");
@@ -914,16 +1008,22 @@
       ["instant_ocr", "快捷文字 OCR"],
       ["record", "屏幕录制"],
     ];
+    // clipboard
     if (hasClipboardFeature && cfg.clipboard) {
       defs.push(["clipboard_history", "剪贴板历史"]);
     }
-    document.getElementById("hkCard").innerHTML = defs.map(([k, label]) => {
-      const val = k === "clipboard_history" ? (cfg.clipboard ? (cfg.clipboard.hotkey || "") : "") : (cfg.hotkeys[k] || "");
+    // end
+    // lan-share
+    defs.push(["lan_share", "局域网互传"]);
+    document.getElementById("shareHotkey").innerHTML = hotkeyControls("lan_share", "全局快捷键");
+    // end
+    function hotkeyControls(k, label) {
+      const [group, field] = hotkeyField(k);
+      const val = group[field] || "";
       const shown = escapeHtml(fmtHotkey(val));
       const isRec = recKey === k;
       const cf = conflicts[k] ? `<span class="conflict-tag" title="${escapeHtml(conflicts[k])}">冲突</span>` : "";
       return `
-        <div class="hk-row">
           <div class="fl">${label}${cf}</div>
           <div>
             <button type="button" class="hk-pill ${isRec ? "recording" : ""}" data-rec="${k}">
@@ -932,9 +1032,11 @@
                 <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4"><path d="M18 6 6 18M6 6l12 12"/></svg>
               </span>
             </button>
-          </div>
-        </div>`;
-    }).join("");
+          </div>`;
+    }
+    document.getElementById("hkCard").innerHTML = defs.map(([key, label]) =>
+      `<div class="hk-row">${hotkeyControls(key, label)}</div>`
+    ).join("");
 
     document.querySelectorAll("[data-rec]").forEach(btn => {
       btn.onclick = (e) => {
@@ -946,8 +1048,8 @@
     document.querySelectorAll("[data-clr]").forEach(x => {
       x.onclick = (e) => {
         e.stopPropagation();
-        if (x.dataset.clr === "clipboard_history" && cfg.clipboard) cfg.clipboard.hotkey = "";
-        else cfg.hotkeys[x.dataset.clr] = "";
+        const [group, field] = hotkeyField(x.dataset.clr);
+        group[field] = "";
         if (recKey === x.dataset.clr) recKey = null;
         renderHotkeys();
         commitCfg("已清除快捷键");
@@ -1034,6 +1136,7 @@
     document.getElementById("recMic").checked = !!c.recording.capture_microphone;
     document.getElementById("recCopyAfterSave").checked = c.recording.copy_after_save !== false;
 
+    // clipboard
     if (hasClipboardFeature && c.clipboard) {
       document.getElementById("tabClipboard").style.display = "flex";
       document.getElementById("cbEnabled").checked = c.clipboard.enabled !== false;
@@ -1043,11 +1146,16 @@
       document.getElementById("cbMaxImgMb").value = c.clipboard.max_image_mb || 10;
       document.getElementById("cbIdleTtl").value = String(c.clipboard.panel_idle_ttl_secs ?? 20);
     }
+    // end
 
+    // lan-share
+    for (const field of shareFields) loadShareField(field);
+    // end
     renderHotkeys();
     requestAnimationFrame(syncWindowHeight);
   };
 
+  // clipboard
   window.__inkcapUpdateClipboardMeta = (meta) => {
     if (!meta) return;
     const badge = document.getElementById("cbAxBadge");
@@ -1068,6 +1176,39 @@
       requestAnimationFrame(syncWindowHeight);
     }
   };
+  // end
+
+  // lan-share
+  const shareFields = document.querySelectorAll("[data-share]");
+  function loadShareField(field) {
+    const key = field.dataset.share;
+    const value = cfg.lan_share[key];
+    if (field.type === "checkbox") field.checked = value;
+    else field.value = key === "idle_timeout_secs" ? value / 60 : value;
+  }
+  for (const field of shareFields) {
+    field.onchange = () => {
+      const key = field.dataset.share;
+      let value = field.value.trim();
+      if (field.type === "checkbox") {
+        value = field.checked;
+      } else if (field.type === "number") {
+        value = field.valueAsNumber;
+        if (key === "idle_timeout_secs") value *= 60;
+        if (!field.checkValidity() || !Number.isSafeInteger(value)) {
+          loadShareField(field);
+          return toast(field.max ? `请输入 1 至 ${field.max} 之间的整数` : "请输入有效的正整数", true);
+        }
+      } else if (!value) {
+        loadShareField(field);
+        return toast("请输入接收目录", true);
+      }
+      cfg.lan_share[key] = value;
+      loadShareField(field);
+      commitCfg("已保存");
+    };
+  }
+  // end
 
   // Auto-save bindings
   const bindChk = (id, fn) => document.getElementById(id).onchange = (e) => { fn(e.target.checked); commitCfg("已保存", id === "launchLogin"); };
@@ -1115,6 +1256,7 @@
 
   document.getElementById("openSysBtn").onclick = () => sendIpc({ action: "open_system_shortcuts" });
   document.getElementById("pickDirBtn").onclick = () => sendIpc({ action: "pick_save_folder" });
+  // clipboard
   document.getElementById("cbEnabled").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.enabled = e.target.checked; commitCfg("已保存"); } };
   document.getElementById("cbAutoExpand").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.snippet_auto_expand = e.target.checked; commitCfg("已保存"); } };
   bindLimit("cbMaxHist", "clipboard", "max_history", 200);
@@ -1125,7 +1267,11 @@
   document.getElementById("cbRefreshAxBtn").onclick = () => sendIpc({ action: "refresh_accessibility_status" });
   document.getElementById("cbClearUnpinnedBtn").onclick = () => sendIpc({ action: "prepare_clear_history", keep_pinned: true });
   document.getElementById("cbClearAllBtn").onclick = () => sendIpc({ action: "prepare_clear_history", keep_pinned: false });
+  // end
   document.getElementById("resetHkBtn").onclick = () => {
+    // lan-share
+    cfg.lan_share.hotkey = isMac ? "Shift+Super+L" : "Control+Shift+L";
+    // end
     cfg.hotkeys.fullscreen = isMac ? "Shift+Super+1" : "Control+Shift+1";
     cfg.hotkeys.capture = isMac ? "Alt+Super+A" : "Control+Shift+A";
     cfg.hotkeys.repeat_area = "";
@@ -1134,9 +1280,11 @@
     cfg.hotkeys.delay_capture = "";
     cfg.hotkeys.instant_ocr = isMac ? "Control+Alt+Super+O" : "Control+Alt+O";
     cfg.hotkeys.record = isMac ? "Alt+Super+R" : "Control+Shift+R";
+    // clipboard
     if (hasClipboardFeature && cfg.clipboard) {
       cfg.clipboard.hotkey = isMac ? "Shift+Super+V" : "Control+Shift+V";
     }
+    // end
     renderHotkeys();
     commitCfg("已恢复默认快捷键");
   };
@@ -1168,8 +1316,10 @@
     if (recRetina && recRetina.parentElement) {
       recRetina.parentElement.lastChild.textContent = "保留高 DPI 原生分辨率";
     }
+    // clipboard
     const axRow = document.getElementById("cbAxRow");
     if (axRow) axRow.style.display = "none";
+    // end
   }
 
   const applyInitialSettings = () => {
@@ -1177,12 +1327,16 @@
       const init = window.__INKCAP_SETTINGS_INIT__;
       delete window.__INKCAP_SETTINGS_INIT__;
       if (init.platform) isMac = init.platform === "macos";
+      // clipboard
       hasClipboardFeature = !!init.has_clipboard_feature;
+      // end
       applyPlatformCopy();
       window.__inkcapLoadSettings(init.config, init.conflicts);
+      // clipboard
       if (init.clipboard_meta) {
         window.__inkcapUpdateClipboardMeta(init.clipboard_meta);
       }
+      // end
     } else {
       applyPlatformCopy();
       requestAnimationFrame(syncWindowHeight);

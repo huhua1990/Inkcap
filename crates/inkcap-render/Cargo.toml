@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 
+[features]
+lan-share = []
+
 [dependencies]
 inkcap-core.workspace = true
 tiny-skia.workspace = true

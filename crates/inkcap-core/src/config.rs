@@ -107,6 +107,42 @@ impl Default for ClipboardConfig {
     }
 }
 
+#[cfg(feature = "lan-share")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanShareConfig {
+    pub enabled: bool,
+    pub hotkey: String,
+    pub preferred_port: u16,
+    pub idle_timeout_secs: u64,
+    pub save_dir: String,
+    pub max_file_size_mb: u64,
+    pub auto_copy_received_text: bool,
+    pub auto_copy_received_image: bool,
+    pub save_received_image_to_disk: bool,
+}
+
+#[cfg(feature = "lan-share")]
+impl Default for LanShareConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hotkey: if cfg!(target_os = "macos") {
+                "Shift+Super+L".into()
+            } else {
+                "Control+Shift+L".into()
+            },
+            preferred_port: 7890,
+            idle_timeout_secs: 600,
+            save_dir: "~/Downloads/Inkcap-Share".into(),
+            max_file_size_mb: 2048,
+            auto_copy_received_text: true,
+            auto_copy_received_image: false,
+            save_received_image_to_disk: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub general: GeneralConfig,
@@ -116,6 +152,9 @@ pub struct AppConfig {
     #[cfg(feature = "clipboard")]
     #[serde(default)]
     pub clipboard: ClipboardConfig,
+    #[cfg(feature = "lan-share")]
+    #[serde(default)]
+    pub lan_share: LanShareConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -425,6 +464,8 @@ impl Default for AppConfig {
             },
             #[cfg(feature = "clipboard")]
             clipboard: ClipboardConfig::default(),
+            #[cfg(feature = "lan-share")]
+            lan_share: LanShareConfig::default(),
         }
     }
 }
@@ -472,8 +513,26 @@ impl AppConfig {
         use std::io::Write;
         let parent = path.parent().ok_or("missing config directory")?;
         fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
-        let body =
-            toml::to_string_pretty(self).map_err(|e| format!("serialize config failed: {e}"))?;
+        let body = toml::to_string_pretty(self)
+            .map_err(|e| format!("serialize config failed: {e}"))?;
+        // Keep tables owned by features absent from this build out of the
+        // settings WebView, and preserve their original formatting on disk.
+        let body = match fs::read_to_string(&path) {
+            Ok(source) => {
+                let previous = source.parse::<toml_edit::DocumentMut>()
+                    .map_err(|e| format!("parse existing config failed: {e}"))?;
+                let mut next = body.parse::<toml_edit::DocumentMut>()
+                    .map_err(|e| format!("parse new config failed: {e}"))?;
+                for (key, value) in previous.as_table() {
+                    if !next.contains_key(key) {
+                        next.insert(key, value.clone());
+                    }
+                }
+                next.to_string()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => body,
+            Err(e) => return Err(format!("read existing config failed: {e}")),
+        };
         // Keep the previous configuration readable even if the new write fails.
         let mut file = tempfile::NamedTempFile::new_in(parent)
             .map_err(|e| format!("create temporary config failed: {e}"))?;
@@ -572,6 +631,43 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "lan-share")]
+    #[test]
+    fn share_defaults_apply_to_missing_and_partial_sections() {
+        let mut legacy = toml::Table::try_from(AppConfig::default()).unwrap();
+        legacy.remove("lan_share");
+        let config: AppConfig = legacy.try_into().unwrap();
+        let share = config.lan_share;
+        assert!(share.enabled && share.auto_copy_received_text && share.save_received_image_to_disk);
+        assert!(!share.auto_copy_received_image);
+        assert_eq!(share.preferred_port, 7890);
+        assert_eq!(share.idle_timeout_secs, 600);
+        assert_eq!(share.max_file_size_mb, 2048);
+        assert_eq!(share.save_dir, "~/Downloads/Inkcap-Share");
+        let partial: LanShareConfig = toml::from_str("enabled = false").unwrap();
+        assert_eq!(partial, LanShareConfig { enabled: false, ..share });
+    }
+
+    #[test]
+    fn saving_preferences_preserves_sections_from_other_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut source = toml::Table::try_from(AppConfig::default()).unwrap();
+        for section in ["clipboard", "lan_share"] {
+            source.insert(section.into(), toml::from_str("hotkey = 'Alt+J'").unwrap());
+        }
+        let body = toml::to_string(&source).unwrap();
+        fs::write(&path, &body).unwrap();
+        let mut config: AppConfig = toml::from_str(&body).unwrap();
+        config.general.save_dir = "custom".into();
+        config.save_to(path.clone()).unwrap();
+        let saved: toml::Table = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved["general"]["save_dir"].as_str(), Some("custom"));
+        for section in ["clipboard", "lan_share"] {
+            assert_eq!(saved[section]["hotkey"].as_str(), Some("Alt+J"));
+        }
+    }
 
     #[test]
     fn failed_replacement_leaves_the_previous_target_and_no_temp_files() {

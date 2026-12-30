@@ -13,14 +13,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run macOS tests (base + full)
-        run: |
-          cargo test --workspace
-          cargo test -p inkcap-clipboard -p inkcap-core -p inkcap-platform -p inkcap-ui-web -p inkcap-app --features inkcap-app/clipboard
+      - name: Check Base isolation and test Base, clipboard, lan-share and Full
+        shell: bash
+        run: bash scripts/test-features.sh
       - name: Release build (base + full)
         run: |
-          cargo build --workspace --release
-          cargo build --release -p inkcap-app --features inkcap-app/clipboard
+          cargo build --locked --release -p inkcap-app -p inkcap-rec
+          cargo build --locked --release -p inkcap-app -p inkcap-rec --features inkcap-app/full,inkcap-rec/full
 
   check-windows:
     runs-on: windows-latest
@@ -34,13 +33,9 @@ jobs:
           if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
             choco install nsis -y --no-progress
           }
-      - name: Run Windows tests (base + full)
-        shell: pwsh
-        run: |
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p inkcap-clipboard -p inkcap-core -p inkcap-platform -p inkcap-ui-web -p inkcap-app --features inkcap-app/clipboard
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check Base isolation and test Base, clipboard, lan-share and Full
+        shell: bash
+        run: bash scripts/test-features.sh
       - name: Package Windows x64 (base + full ZIP & NSIS)
         shell: pwsh
         run: ./scripts/package-windows.ps1 -Variant all

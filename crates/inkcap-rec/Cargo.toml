@@ -8,6 +8,10 @@ license-file.workspace = true
 name = "inkcap-rec"
 path = "src/main.rs"
 
+[features]
+lan-share = []
+full = ["lan-share"]
+
 [dependencies]
 inkcap-core.workspace = true
 chrono.workspace = true

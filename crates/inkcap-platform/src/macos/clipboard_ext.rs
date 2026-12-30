@@ -7,13 +7,16 @@ type KeyCallback = extern "C" fn(kind: u8, utf8_chars: *const c_char, ctx: *mut 
 
 extern "C" {
     fn inkcap_macos_free_str(ptr: *mut c_char);
-    fn inkcap_macos_free_bytes(ptr: *mut u8);
     fn inkcap_macos_pasteboard_is_concealed() -> bool;
     fn inkcap_macos_frontmost_app_info(pid_out: *mut i32, bundle_id_out: *mut *mut c_char) -> *mut c_char;
     fn inkcap_macos_activate_app_by_pid(pid: i32) -> bool;
     fn inkcap_macos_pasteboard_read_files() -> *mut c_char;
     fn inkcap_macos_pasteboard_write_files(newline_paths: *const c_char) -> i64;
-    fn inkcap_macos_pasteboard_read_image_png(len_out: *mut usize, max_bytes: usize) -> *mut u8;
+    fn inkcap_macos_pasteboard_read_image_png(
+        limits: crate::PasteboardLimits,
+        ctx: *mut c_void,
+        output: extern "C" fn(*mut c_void, *const u8, usize),
+    );
     fn inkcap_macos_pasteboard_write_png(bytes: *const u8, len: usize) -> i64;
     fn inkcap_macos_pasteboard_read_text() -> *mut c_char;
     fn inkcap_macos_pasteboard_write_text(utf8: *const c_char) -> i64;
@@ -72,6 +75,10 @@ fn take_c_string_opt(ptr: *mut c_char) -> Option<String> {
 pub use crate::pasteboard_change_count;
 
 pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
+    snapshot(crate::PasteboardLimits::history(max_image_bytes))
+}
+
+pub(crate) fn snapshot(limits: crate::PasteboardLimits) -> PasteboardSnapshot {
     if unsafe { inkcap_macos_pasteboard_is_concealed() } {
         return PasteboardSnapshot::Concealed;
     }
@@ -88,16 +95,18 @@ pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
         }
     }
 
-    let mut len: usize = 0;
-    let ptr = unsafe { inkcap_macos_pasteboard_read_image_png(&mut len, max_image_bytes) };
-    if !ptr.is_null() && len > 0 {
-        let bytes = unsafe {
-            let slice = std::slice::from_raw_parts(ptr, len);
-            let vec = slice.to_vec();
-            inkcap_macos_free_bytes(ptr);
-            vec
-        };
-        return PasteboardSnapshot::ImagePng(bytes);
+    extern "C" fn copy_png(ctx: *mut c_void, data: *const u8, len: usize) {
+        // The bridge calls back synchronously with bytes borrowed from NSData.
+        unsafe {
+            (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(data, len));
+        }
+    }
+    let mut png = Vec::<u8>::new();
+    unsafe {
+        inkcap_macos_pasteboard_read_image_png(limits, std::ptr::from_mut(&mut png).cast(), copy_png)
+    };
+    if !png.is_empty() {
+        return PasteboardSnapshot::ImagePng(png);
     }
 
     if let Some(text) = take_c_string_opt(unsafe { inkcap_macos_pasteboard_read_text() }) {

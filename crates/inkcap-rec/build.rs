@@ -2,8 +2,10 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "macos" {
         println!("cargo:rerun-if-changed=src/macos_rec_bridge.m");
-        cc::Build::new()
-            .file("src/macos_rec_bridge.m")
+        let mut build = cc::Build::new();
+        #[cfg(feature = "lan-share")]
+        build.define("INKCAP_LAN_SHARE", None);
+        build.file("src/macos_rec_bridge.m")
             .flag("-fobjc-arc")
             .flag("-Wno-deprecated-declarations")
             .compile("inkcap_macos_rec_bridge");

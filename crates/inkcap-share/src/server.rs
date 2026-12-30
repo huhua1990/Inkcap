@@ -1,0 +1,690 @@
+use super::*;
+use futures_util::stream;
+use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
+use hyper::{
+    body::{Bytes, Frame, Incoming},
+    header::*,
+    server::conn::http1,
+    service::service_fn,
+    Method, Request, Response, StatusCode as Status,
+};
+use hyper_util::rt::TokioIo;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
+use std::{
+    convert::Infallible,
+    io,
+    net::IpAddr,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time,
+};
+
+type Body = UnsyncBoxBody<Bytes, io::Error>;
+type Reply = Result<Response<Body>, Status>;
+const CHUNK: usize = 65536;
+const STALL: Duration = Duration::from_secs(30);
+
+pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
+    let slots = Arc::new(Semaphore::new(48));
+    let mut tick = time::interval(Duration::from_millis(200));
+    tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = shared.shutdown.cancelled() => break,
+            _ = shared.rebound.notified() => continue,
+            _ = tick.tick() => {
+                shared.stop_if(|s| s.transfers.is_empty() && (s.draining || shared.remaining(s) == 0));
+                if !shared.state.lock().unwrap().transfers.is_empty() {
+                    (shared.notify)(Event::Progress);
+                }
+            }
+            // Capture the endpoint and generation in the same critical section as accept.
+            // Replacing a listener invalidates its registered waker, so rebind also notifies us.
+            accepted = std::future::poll_fn(|cx| {
+                let state = shared.state.lock().unwrap();
+                let Some(listener) = &state.listener else { return std::task::Poll::Pending };
+                listener.poll_accept(cx).map_ok(|(socket, peer)| {
+                    (socket, peer, state.endpoint.clone(), state.generation.clone())
+                })
+            }) => {
+                let Ok((socket, peer, endpoint, generation)) = accepted else {
+                    time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                let IpAddr::V4(ip) = peer.ip() else { continue };
+                if !(ip.is_private() || cfg!(test) && ip.is_loopback()) {
+                    continue;
+                }
+                let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
+                let client = Arc::new(Connection {
+                    shared: shared.clone(),
+                    generation,
+                    endpoint,
+                    ip: peer.ip(),
+                    transfer: OnceLock::new(),
+                    sse: AtomicBool::new(false),
+                    progress: Mutex::new(time::Instant::now()),
+                });
+                shared.tasks.spawn(async move {
+                    let _slot = slot;
+                    client.run(socket).await;
+                });
+            }
+        }
+    }
+    shared.tasks.close();
+    shared.tasks.wait().await;
+    let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;
+    (shared.notify)(Event::Stopped);
+}
+
+// One request per connection keeps a transfer registered through the final socket write.
+struct Connection {
+    shared: Arc<Shared>,
+    endpoint: Arc<Endpoint>,
+    generation: CancellationToken,
+    ip: IpAddr,
+    transfer: OnceLock<(String, OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+    sse: AtomicBool,
+    progress: Mutex<time::Instant>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some((id, _, _)) = self.transfer.get() {
+            let removed = self.shared.state.lock().unwrap().transfers.remove(id);
+            if removed.is_some() {
+                self.shared
+                    .stop_if(|s| s.draining && s.transfers.is_empty());
+                if !self.shared.shutdown.is_cancelled() {
+                    (self.shared.notify)(Event::Changed);
+                }
+            }
+        }
+    }
+}
+
+impl Connection {
+    async fn run(self: Arc<Self>, socket: TcpStream) {
+        let service = service_fn(|req| async {
+            let mut response = self
+                .route(req)
+                .await
+                .unwrap_or_else(|status| reply(status, ""));
+            let headers = response.headers_mut();
+            headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            headers.insert(CONTENT_SECURITY_POLICY,HeaderValue::from_static(
+                "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+            Ok::<_, Infallible>(response)
+        });
+        let connection = http1::Builder::new()
+            .keep_alive(false)
+            .max_buf_size(CHUNK)
+            .max_headers(64)
+            .serve_connection(TokioIo::new(socket), service);
+        tokio::pin!(connection);
+        tokio::select! {
+            biased;
+            _ = self.generation.cancelled() => {
+                if self.sse.load(Ordering::Relaxed) {
+                    let _ = time::timeout(Duration::from_millis(500), connection).await;
+                }
+            },
+            _ = self.watchdog(STALL) => {},
+            _ = &mut connection => {},
+        }
+    }
+
+    async fn watchdog(&self, limit: Duration) {
+        loop {
+            let last = *self.progress.lock().unwrap();
+            time::sleep_until(last + limit).await;
+            if self.progress.lock().unwrap().elapsed() >= limit {
+                return;
+            }
+        }
+    }
+
+    async fn begin(&self, name: String, total: u64, direction: &'static str) -> Result<(), Status> {
+        let lane = if direction == "inbound" {
+            &self.shared.uploads
+        } else {
+            &self.shared.downloads
+        };
+        let admission = lane
+            .admission
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Status::TOO_MANY_REQUESTS)?;
+        let running = time::timeout(
+            Duration::from_secs(25),
+            lane.running.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| Status::TOO_MANY_REQUESTS)?
+        .map_err(|_| Status::GONE)?;
+        *self.progress.lock().unwrap() = time::Instant::now();
+        let mut state = self.shared.state.lock().unwrap();
+        if self.generation.is_cancelled() || !state.available() {
+            return Err(Status::GONE);
+        }
+        if direction == "inbound" && !state.capacity(0) {
+            return Err(Status::INSUFFICIENT_STORAGE);
+        }
+        let id = random_id();
+        self.transfer.set((id.clone(), admission, running)).unwrap();
+        state.transfers.insert(
+            id,
+            Transfer {
+                name,
+                total,
+                done: 0,
+                direction,
+            },
+        );
+        state.active = Instant::now();
+        drop(state);
+        (self.shared.notify)(Event::Changed);
+        Ok(())
+    }
+
+    fn advance(&self, amount: usize) {
+        let now = Instant::now();
+        *self.progress.lock().unwrap() = time::Instant::from_std(now);
+        let mut state = self.shared.state.lock().unwrap();
+        if let Some(transfer) = state.transfers.get_mut(&self.transfer.get().unwrap().0) {
+            transfer.done += amount as u64;
+            state.active = now;
+        }
+    }
+
+    async fn route(self: &Arc<Self>, req: Request<Incoming>) -> Reply {
+        let (parts, body) = req.into_parts();
+        let headers = &parts.headers;
+        let host = header(headers, "host").ok_or(Status::BAD_REQUEST)?;
+        if !self.endpoint.allows_host(host) || headers.get_all(HOST).iter().count() != 1 {
+            return Err(Status::FORBIDDEN);
+        }
+        let path = parts.uri.path();
+        let cookie = header(headers, "cookie").and_then(|s| {
+            s.split(';')
+                .find_map(|kv| kv.trim().strip_prefix("inkcap="))
+        });
+        let method = parts.method;
+        if method == Method::GET && path == "/" {
+            let mut response = reply(Status::OK, include_str!("assets/remote_web.html"));
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            return Ok(response);
+        }
+        let login = method == Method::POST && matches!(path, "/api/auth/qr" | "/api/auth/pin");
+        {
+            let state = self.shared.state.lock().unwrap();
+            let listing = method == Method::GET && path == "/api/items";
+            if self.generation.is_cancelled() || (state.draining && !listing) {
+                return Err(Status::GONE);
+            }
+            if !login && !cookie.is_some_and(|id| state.auth.cookies.contains(id)) {
+                return Err(Status::UNAUTHORIZED);
+            }
+        }
+        if method == Method::POST {
+            check_origin(headers, host)?;
+        }
+        if login {
+            let bytes = collect(body, 1024, None).await?;
+            let json: Value = serde_json::from_slice(&bytes).map_err(|_| Status::BAD_REQUEST)?;
+            let qr = path.ends_with("/qr");
+            let value = json[if qr { "token" } else { "pin" }]
+                .as_str()
+                .ok_or(Status::BAD_REQUEST)?;
+            let id = {
+                let mut state = self.shared.state.lock().unwrap();
+                if self.generation.is_cancelled() || !state.available() {
+                    return Err(Status::GONE);
+                }
+                let id = state
+                    .auth
+                    .login(self.ip, qr, value, &self.endpoint.url, cookie)?;
+                state.active = Instant::now();
+                id
+            };
+            (self.shared.notify)(Event::Changed);
+            let mut response = reply(Status::NO_CONTENT, "");
+            response.headers_mut().insert(
+                SET_COOKIE,
+                format!("inkcap={id}; Path=/; HttpOnly; SameSite=Strict")
+                    .parse()
+                    .unwrap(),
+            );
+            return Ok(response);
+        }
+        match (method, path) {
+            (Method::GET, "/api/items") => {
+                let items = self.shared.state.lock().unwrap().items.clone();
+                let view: Vec<_> = items.iter().map(Arc::as_ref).collect();
+                let bytes = serde_json::to_vec(&view).unwrap();
+                let mut response = reply(Status::OK, bytes);
+                response
+                    .headers_mut()
+                    .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                Ok(response)
+            }
+            (Method::GET, "/api/events") => self.events(cookie.unwrap()),
+            (Method::GET, path) => {
+                let id = path
+                    .strip_prefix("/api/download/")
+                    .ok_or(Status::NOT_FOUND)?;
+                self.download(id, headers).await
+            }
+            (Method::POST, "/api/upload/text") => {
+                let total = length(headers)?;
+                if total > MIB {
+                    return Err(Status::PAYLOAD_TOO_LARGE);
+                }
+                self.begin("文本".into(), total, "inbound").await?;
+                let value = String::from_utf8(collect(body, MIB, Some(self)).await?)
+                    .map_err(|_| Status::BAD_REQUEST)?;
+                self.commit(Item::text(value, "inbound"))
+            }
+            (Method::POST, "/api/upload/file") => self.upload(headers, body).await,
+            _ => Err(Status::NOT_FOUND),
+        }
+    }
+
+    fn commit(&self, item: Item) -> Reply {
+        let text = if item.kind == "text" {
+            item.byte_size
+        } else {
+            0
+        };
+        let id = {
+            let mut state = self.shared.state.lock().unwrap();
+            if self.generation.is_cancelled() {
+                return Err(Status::GONE);
+            }
+            if !state.capacity(text) {
+                return Err(Status::INSUFFICIENT_STORAGE);
+            }
+            let id = item.id.clone();
+            state.insert(item);
+            id
+        };
+        self.shared.added(Some(id));
+        Ok(reply(Status::NO_CONTENT, ""))
+    }
+
+    async fn upload(self: &Arc<Self>, headers: &HeaderMap, mut body: Incoming) -> Reply {
+        let total = length(headers)?;
+        let limit = self.shared.limit();
+        if total > limit {
+            return Err(Status::PAYLOAD_TOO_LARGE);
+        }
+        let raw = header(headers, "x-file-name").ok_or(Status::BAD_REQUEST)?;
+        let name = fs_util::clean_name(
+            &percent_decode_str(raw)
+                .decode_utf8()
+                .map_err(|_| Status::BAD_REQUEST)?,
+        );
+        let image = match header(headers, "x-file-kind") {
+            Some("image") => true,
+            Some("file") => false,
+            None => image_type(Path::new(&name)).is_some(),
+            _ => return Err(Status::BAD_REQUEST),
+        };
+        self.begin(name.clone(), total, "inbound").await?;
+        let temporary = image && !self.shared.config.save_received_image_to_disk;
+        let dir = if temporary {
+            self.shared.temp.clone()
+        } else {
+            self.shared.save.clone()
+        };
+        let (file, part) = self
+            .shared
+            .tasks
+            .spawn_blocking(move || {
+                if !temporary {
+                    std::fs::create_dir_all(&dir)?;
+                }
+                fs_util::create_part(&dir)
+            })
+            .await
+            .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| Status::INSUFFICIENT_STORAGE)?;
+        // Coalesce small HTTP frames before dispatching writes to the blocking pool.
+        let mut file = tokio::io::BufWriter::with_capacity(CHUNK, file);
+        let mut size = 0;
+        while let Some(frame) = body.frame().await {
+            let Ok(bytes) = frame.map_err(|_| Status::BAD_REQUEST)?.into_data() else {
+                continue;
+            };
+            size += bytes.len() as u64;
+            if size > limit {
+                return Err(Status::PAYLOAD_TOO_LARGE);
+            }
+            for chunk in bytes.chunks(CHUNK) {
+                file.write_all(chunk)
+                    .await
+                    .map_err(|_| Status::INSUFFICIENT_STORAGE)?;
+                self.advance(chunk.len());
+            }
+        }
+        if headers.contains_key(CONTENT_LENGTH) && size != total {
+            return Err(Status::BAD_REQUEST);
+        }
+        file.flush()
+            .await
+            .map_err(|_| Status::INSUFFICIENT_STORAGE)?;
+        let file = file.into_inner().into_std().await;
+        let client = self.clone();
+        // Blocking tasks can outlive the socket. Track them through cleanup and
+        // recheck the generation before committing a published file to the list.
+        self.shared
+            .tasks
+            .spawn_blocking(move || {
+                drop(file);
+                let metadata = part
+                    .symlink_metadata()
+                    .map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
+                if !metadata.is_file() || metadata.len() != size {
+                    return Err(Status::CONFLICT);
+                }
+                let modified = metadata
+                    .modified()
+                    .map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
+                if client.generation.is_cancelled() {
+                    return Err(Status::GONE);
+                }
+                let path =
+                    fs_util::publish(part, &name).map_err(|_| Status::INSUFFICIENT_STORAGE)?;
+                let result =
+                    client.commit(Item::file(path.clone(), image, size, modified, "inbound"));
+                if result.is_err()
+                    && path.symlink_metadata().is_ok_and(|current| {
+                        current.is_file()
+                            && current.len() == size
+                            && current.modified().ok() == Some(modified)
+                    })
+                {
+                    let _ = std::fs::remove_file(path);
+                }
+                result
+            })
+            .await
+            .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
+    }
+
+    async fn download(self: &Arc<Self>, id: &str, headers: &HeaderMap) -> Reply {
+        let item = self
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .item(id)
+            .cloned()
+            .ok_or(Status::NOT_FOUND)?;
+        let size = item.byte_size;
+        let range = if headers.contains_key(RANGE) {
+            let Some(range) = header(headers, "range").and_then(|v| parse_range(v, size)) else {
+                let mut response = reply(Status::RANGE_NOT_SATISFIABLE, "");
+                response
+                    .headers_mut()
+                    .insert(CONTENT_RANGE, format!("bytes */{size}").parse().unwrap());
+                return Ok(response);
+            };
+            Some(range)
+        } else {
+            None
+        };
+        let (start, end) = range.unwrap_or((0, size));
+        let count = end - start;
+        self.begin(item.name.clone(), count, "outbound").await?;
+        let mut mime = "application/octet-stream";
+        let body = match &item.source {
+            Source::Text(value) => {
+                mime = "text/plain; charset=utf-8";
+                self.advance(count as usize);
+                full(Bytes::copy_from_slice(
+                    &value.as_bytes()[start as usize..end as usize],
+                ))
+            }
+            Source::File(path, modified) => {
+                let mut file = tokio::fs::File::open(path)
+                    .await
+                    .map_err(|_| Status::NOT_FOUND)?;
+                let metadata = file.metadata().await.map_err(|_| Status::NOT_FOUND)?;
+                if !metadata.is_file()
+                    || metadata.len() != size
+                    || metadata.modified().ok() != Some(*modified)
+                {
+                    return Err(Status::CONFLICT);
+                }
+                if start != 0 {
+                    file.seek(io::SeekFrom::Start(start))
+                        .await
+                        .map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
+                }
+                if item.kind == "image" {
+                    mime = image_type(path).unwrap_or(mime);
+                }
+                let client = self.clone();
+                let stream = stream::try_unfold(
+                    (file, count, client),
+                    |(mut file, left, client)| async move {
+                        if left == 0 {
+                            return Ok(None);
+                        }
+                        let mut buffer = vec![0; left.min(CHUNK as u64) as usize];
+                        file.read_exact(&mut buffer).await?;
+                        client.advance(buffer.len());
+                        let left = left - buffer.len() as u64;
+                        Ok(Some((
+                            Frame::data(Bytes::from(buffer)),
+                            (file, left, client),
+                        )))
+                    },
+                );
+                StreamBody::new(stream).boxed_unsync()
+            }
+        };
+        let mut response = Response::new(body);
+        if range.is_some() {
+            *response.status_mut() = Status::PARTIAL_CONTENT;
+            response.headers_mut().insert(
+                CONTENT_RANGE,
+                format!("bytes {start}-{}/{size}", end - 1).parse().unwrap(),
+            );
+        }
+        let headers = response.headers_mut();
+        headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        headers.insert(CONTENT_LENGTH, count.into());
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+        let filename = if item.kind == "text" {
+            "text.txt"
+        } else {
+            &item.name
+        };
+        let encoded = utf8_percent_encode(filename, NON_ALPHANUMERIC);
+        headers.insert(
+            CONTENT_DISPOSITION,
+            format!("attachment; filename*=UTF-8''{encoded}")
+                .parse()
+                .unwrap(),
+        );
+        Ok(response)
+    }
+
+    fn events(self: &Arc<Self>, cookie: &str) -> Reply {
+        let rx = self.shared.events.subscribe();
+
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            if self.generation.is_cancelled() || !state.available() {
+                return Err(Status::GONE);
+            }
+            if state.clients.values().sum::<usize>() >= 24 {
+                return Err(Status::TOO_MANY_REQUESTS);
+            }
+            *state.clients.entry(cookie.to_owned()).or_default() += 1;
+            self.sse.store(true, Ordering::Relaxed);
+        }
+        (self.shared.notify)(Event::Changed);
+        let _ = self.shared.events.send("client_count");
+        let subscription = Subscription {
+            client: self.clone(),
+            cookie: cookie.into(),
+            rx,
+        };
+        let stream = stream::unfold(Some(subscription), |sub| async move {
+            let mut sub = sub?;
+            let client = &sub.client;
+            let event = tokio::select! {
+                biased;
+                _ = client.generation.cancelled() => "session_closed",
+                result = sub.rx.recv() => result.unwrap_or("item_added"),
+                _ = time::sleep(Duration::from_secs(15)) => "heartbeat",
+            };
+            let data = match event {
+                "heartbeat" => ": heartbeat\n\n".to_string(),
+                "client_count" => format!(
+                    "event: client_count\ndata: {}\n\n",
+                    client.shared.state.lock().unwrap().clients.len()
+                ),
+                _ => format!("event: {event}\ndata: {{}}\n\n"),
+            };
+            *client.progress.lock().unwrap() = time::Instant::now();
+            Some((
+                Ok(Frame::data(Bytes::from(data))),
+                (event != "session_closed").then_some(sub),
+            ))
+        });
+        let mut response = Response::new(StreamBody::new(stream).boxed_unsync());
+        response
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        Ok(response)
+    }
+}
+
+struct Subscription {
+    client: Arc<Connection>,
+    cookie: String,
+    rx: broadcast::Receiver<&'static str>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let shared = &self.client.shared;
+        let mut state = shared.state.lock().unwrap();
+        if let Some(count) = state.clients.get_mut(&self.cookie) {
+            *count -= 1;
+            if *count == 0 {
+                state.clients.remove(&self.cookie);
+            }
+            drop(state);
+            let _ = shared.events.send("client_count");
+            (shared.notify)(Event::Changed);
+        }
+    }
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
+}
+
+fn check_origin(headers: &HeaderMap, host: &str) -> Result<(), Status> {
+    let expected = format!("http://{host}");
+    for name in ["origin", "referer"] {
+        for value in headers.get_all(name) {
+            let value = value.to_str().map_err(|_| Status::FORBIDDEN)?;
+            let same_host = value.eq_ignore_ascii_case(&expected);
+            let local_page = name == "referer"
+                && value
+                    .get(..expected.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&expected))
+                && value.as_bytes().get(expected.len()) == Some(&b'/');
+            if !(same_host || local_page) {
+                return Err(Status::FORBIDDEN);
+            }
+        }
+    }
+    if header(headers, "sec-fetch-site").is_some_and(|s| s != "same-origin" && s != "none") {
+        return Err(Status::FORBIDDEN);
+    }
+    Ok(())
+}
+
+fn length(headers: &HeaderMap) -> Result<u64, Status> {
+    header(headers, "content-length")
+        .unwrap_or("0")
+        .parse()
+        .map_err(|_| Status::BAD_REQUEST)
+}
+
+async fn collect(
+    mut body: Incoming,
+    limit: u64,
+    client: Option<&Connection>,
+) -> Result<Vec<u8>, Status> {
+    let mut data = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let Ok(bytes) = frame.map_err(|_| Status::BAD_REQUEST)?.into_data() else {
+            continue;
+        };
+        if (data.len() + bytes.len()) as u64 > limit {
+            return Err(Status::PAYLOAD_TOO_LARGE);
+        }
+        data.extend_from_slice(&bytes);
+        if let Some(client) = client {
+            client.advance(bytes.len());
+        }
+    }
+    Ok(data)
+}
+
+fn full(bytes: Bytes) -> Body {
+    Full::new(bytes)
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
+
+fn reply(status: Status, bytes: impl Into<Bytes>) -> Response<Body> {
+    let mut response = Response::new(full(bytes.into()));
+    *response.status_mut() = status;
+    response
+}
+
+// Return a half-open range, including suffix and open-ended HTTP ranges.
+fn parse_range(value: &str, size: u64) -> Option<(u64, u64)> {
+    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+    let number = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    let (start, end) = if start.is_empty() {
+        (size.saturating_sub(number(end)?), size)
+    } else {
+        let end = if end.is_empty() {
+            size
+        } else {
+            number(end)?.saturating_add(1).min(size)
+        };
+        (number(start)?, end)
+    };
+    (start < end).then_some((start, end))
+}

@@ -7,6 +7,8 @@ license-file.workspace = true
 [features]
 default = []
 clipboard = []
+# Reuse the native pasteboard bridge without enabling the history service.
+lan-share = ["clipboard"]
 
 [dependencies]
 inkcap-core.workspace = true

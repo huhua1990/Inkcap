@@ -174,6 +174,8 @@ pub enum ImageResult {
 }
 
 pub enum ImageSource {
+    #[cfg(feature = "lan-share")]
+    Shared(PathBuf, CancellationToken),
     Ready(Screenshot),
     History(inkcap_core::HistoryEntry),
     #[cfg(feature = "clipboard")]
@@ -183,6 +185,8 @@ pub enum ImageSource {
 impl ImageSource {
     fn read(self) -> Option<Screenshot> {
         match self {
+            #[cfg(feature = "lan-share")]
+            Self::Shared(path, session) => crate::share_ctrl::load_image(&path, &session),
             Self::Ready(image) => Some(image),
             Self::History(entry) => Some(Screenshot::new(
                 entry.rgba()?,
@@ -236,7 +240,11 @@ impl ImageJobs {
     }
 
     pub fn load(&mut self, config: &AppConfig, action: ImageAction, source: ImageSource) {
-        let request = CancellationToken::new();
+        let request = match &source {
+            #[cfg(feature = "lan-share")]
+            ImageSource::Shared(_, session) => session.child_token(),
+            _ => CancellationToken::new(),
+        };
         let mut change_count = None;
         let mut pin_permit = None;
         match &action {
@@ -285,7 +293,12 @@ impl ImageJobs {
             let token = request.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                let image = source.read().ok_or("图片已不可用")?;
+                let unavailable = match &source {
+                    #[cfg(feature = "lan-share")]
+                    ImageSource::Shared(..) => "图片过大、格式不支持或文件已移动，请直接查看原文件",
+                    _ => "图片已不可用",
+                };
+                let image = source.read().ok_or(unavailable)?;
                 if token.is_cancelled() {
                     return Err("已取消".to_string());
                 }

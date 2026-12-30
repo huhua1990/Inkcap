@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>局域网互传</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg:#f4f5f8; --panel:#fff; --border:rgba(0,0,0,.1); --text:#1d1d1f;
+  --muted:#606572; --accent:#0965cf; --danger:#bf322b; --ok:#1e7a34;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --bg:#1e1f23; --panel:#28292f; --border:rgba(255,255,255,.12); --text:#f5f5f7;
+    --muted:#afb2bd; --accent:#82bcff; --danger:#ff908a; --ok:#30d158;
+  }
+}
+* { box-sizing:border-box }
+body {
+  margin:0; background:var(--panel); color:var(--text); font:13px -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;
+  display:grid; grid-template-columns:248px minmax(0,1fr); height:100vh; min-height:392px;
+  -webkit-user-select:none; user-select:none; font-variant-numeric:tabular-nums;
+}
+button,select { font:inherit; cursor:pointer; border:0; border-radius:6px; color:var(--accent); background:none; padding:4px 6px }
+button:hover,button:focus-visible { background:rgba(80,145,240,.13) }
+:focus-visible { outline:2px solid var(--accent) }
+.danger { color:var(--danger) }
+aside,main { min-height:0; display:flex; flex-direction:column }
+aside { background:var(--bg); padding:10px 14px; border-right:1px solid var(--border); justify-content:space-between; gap:4px }
+.line,header,footer,article { display:flex; align-items:center; gap:6px }
+header,footer { justify-content:space-between }
+header { height:30px; flex:none }
+strong { font-size:14px }
+small,footer,aside button { font-size:12px; color:var(--muted) }
+#qr { background:white; border-radius:10px; align-self:center; height:clamp(102px,31vh,150px); aspect-ratio:1; padding:4px }
+.address { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:2px }
+select,.ellipsis { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1 }
+select { color:var(--text); font-size:12px }
+.address button,#paste { color:var(--accent) }
+#host { width:100%; display:block; text-align:center }
+#host[hidden] { display:none }
+#pin { font:600 24px ui-monospace,monospace; letter-spacing:4px; -webkit-user-select:text; user-select:text }
+#drop { border:1px dashed var(--accent); border-radius:10px; padding:5px; text-align:center }
+#drop button { display:block; width:100% }
+#choose { font-size:13px; font-weight:500; color:var(--text) }
+footer { gap:2px; font-size:11px }
+#clients { color:var(--ok) }
+main header { margin:10px 16px 4px }
+#count { margin-left:6px; color:var(--muted); font-weight:400 }
+#flow { overflow:auto; flex:1; padding:0 14px }
+#empty { height:100%; display:grid; place-content:center; justify-items:center; gap:12px; color:var(--muted) }
+#empty[hidden] { display:none }
+svg { width:42px; stroke:var(--accent); fill:none; stroke-width:1.6; stroke-linejoin:round; stroke-linecap:round }
+article,.transfer { border-bottom:1px solid var(--border); padding:11px 2px }
+article { gap:10px; align-items:flex-start }
+.icon { display:grid; place-items:center; width:40px; height:40px; border-radius:9px; background:var(--bg); color:var(--accent); font-size:16px }
+.icon img { width:100%; height:100%; object-fit:cover; border-radius:inherit }
+.details { flex:1; min-width:0 }
+.name { font-weight:500; line-height:20px }
+small { display:block; margin-top:4px }
+.inbound { color:var(--ok) }
+.outbound { color:var(--accent) }
+.actions { display:none; margin:5px 0 0 -5px; flex-wrap:wrap }
+.actions button { font-size:12px }
+article:hover .actions,article:focus-within .actions { display:flex }
+progress { width:100%; height:6px; accent-color:var(--accent) }
+dialog,#toast { border:1px solid var(--border); border-radius:14px; color:var(--text); background:var(--panel); box-shadow:0 8px 32px #0002; max-width:340px; padding:18px }
+dialog::backdrop { background:#0004 }
+p { line-height:1.6; color:var(--muted) }
+dialog .line { justify-content:flex-end }
+#toast { position:fixed; right:12px; bottom:12px; padding:12px; overflow-wrap:anywhere }
+@media (max-height:430px) {
+  #qr { height:100px }
+  aside { padding-block:4px }
+  #drop { padding:0 }
+}
+</style>
+</head>
+<body>
+<aside>
+  <header><strong>扫码连接</strong><button id="help">连不上？</button></header>
+  <img id="qr" alt="正在生成二维码">
+  <div>
+    <div class="line address">
+      <select id="ip" aria-label="切换局域网地址"></select>
+      <button id="copyUrl">复制</button>
+    </div>
+    <button hidden class="ellipsis" id="host"></button>
+  </div>
+  <div class="line">
+    <small>PIN</small><span id="pin" class="ellipsis">····</span>
+    <button id="rotate" title="刷新二维码和 PIN，断开所有设备">刷新并断开</button>
+  </div>
+  <div id="drop">
+    <button id="choose">＋ 拖入或选择文件</button>
+    <button id="paste">粘贴发送 <span id="shortcut"></span></button>
+  </div>
+  <footer><span id="clients">等待连接</span><span id="timer" title="空闲自动关闭倒计时"></span><button class="danger" id="stop">停止会话</button></footer>
+</aside>
+<main>
+  <header><strong>收发记录<span id="count"></span></strong><small>所有已连接设备可见</small></header>
+  <div id="flow">
+    <div id="transfers"></div>
+    <div id="items"></div>
+    <div id="empty">
+      <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M5 14h29l-7-7M35 26H6l7 7"/></svg>
+      <span>等待发送或接收内容</span>
+    </div>
+  </div>
+</main>
+<dialog id="tips">
+  <strong>检查局域网连接</strong>
+  <p>请在可信局域网内使用 HTTP 互传。同一网络下，尝试切换上方 IP 地址，或直接输入 IP 和端口。</p>
+  <p id="permission"></p>
+  <p>公共 Wi-Fi 可能开启设备隔离。可改用手机热点。</p>
+  <form method="dialog" class="line"><button>知道了</button></form>
+</dialog>
+<dialog id="closing">
+  <strong>仍有文件正在传输</strong>
+  <p>后台传完将只等待当前传输完成。立即断开会中止传输。</p>
+  <div class="line">
+    <button id="cancel">取消</button>
+    <button class="danger" id="force">立即断开</button>
+    <button id="drain">后台传完</button>
+  </div>
+</dialog>
+<div hidden role="status" id="toast"></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const isMac = /Mac/.test(navigator.platform);
+const post = (action, id, value) => window.ipc.postMessage(JSON.stringify({action, id, value}));
+$('shortcut').textContent = isMac ? '⌘V' : 'Ctrl+V';
+$('permission').textContent = isMac
+  ? '在「系统设置 → 隐私与安全性 → 本地网络」中允许 Inkcap 访问。'
+  : '请在 Windows 防火墙中允许 Inkcap 通过专用网络接收入站连接。';
+
+let active = false;
+let toastTimer;
+window.shareError = message => {
+  clearTimeout(toastTimer);
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  toastTimer = setTimeout(() => $('toast').hidden = true, 4000);
+};
+window.confirmClose = () => {
+  $('tips').close();
+  if (!$('closing').open) $('closing').showModal();
+};
+$('help').onclick = () => $('tips').showModal();
+$('stop').onclick = () => post('close');
+$('cancel').onclick = () => $('closing').close();
+for (const [id, action] of [['force','stop'], ['drain','drain'], ['paste','paste'], ['choose','choose_files'], ['rotate','rotate']]) {
+  $(id).onclick = () => {
+    $('closing').close();
+    post(action);
+  };
+}
+$('ip').onchange = event => post('switch_ip', undefined, event.target.value);
+document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]')) return;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v') {
+    event.preventDefault();
+    if (!event.repeat) post('paste');
+  } else if (event.key === 'Escape') post('close');
+});
+
+function size(bytes) {
+  const unit = bytes >= 1073741824 ? 3 : bytes >= 1048576 ? 2 : bytes >= 1024 ? 1 : 0;
+  return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + [' B',' KB',' MB',' GB'][unit];
+}
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function direction(item) {
+  return element('span', item.direction, item.direction === 'inbound' ? '↙ 收到' : '↗ 发出');
+}
+
+const rows = new Map();
+// Only keep decoded thumbnails near the viewport.
+const visible = new Set();
+let loading;
+function loadNext() {
+  if (loading) return;
+  for (const target of visible) {
+    if (!target.isConnected || target.dataset.loaded) continue;
+    loading = target.dataset.id;
+    post('thumbnail', loading);
+    return;
+  }
+}
+const observer = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (!target.isConnected) continue;
+    if (isIntersecting) {
+      target.dataset.visible = '1';
+      visible.add(target);
+    } else {
+      visible.delete(target);
+      delete target.dataset.loaded;
+      delete target.dataset.visible;
+      target.textContent = '图';
+    }
+  }
+  loadNext();
+}, {root:$('flow'), rootMargin:'80px'});
+window.shareThumbnail = (id, dataUrl) => {
+  const icon = rows.get(id)?.firstElementChild;
+  if (loading === id) loading = undefined;
+  if (icon?.dataset.visible) icon.dataset.loaded = '1';
+  loadNext();
+  if (!icon?.dataset.visible || !dataUrl) return;
+  const image = new Image();
+  image.alt = '图';
+  image.src = dataUrl;
+  icon.replaceChildren(image);
+};
+
+function itemRow(item) {
+  const row = document.createElement('article');
+  row.tabIndex = 0;
+  row.onclick = event => { if (!event.target.closest('button')) row.focus(); };
+  const icon = element('div', 'icon', {image:'图', file:'文件', text:'T'}[item.kind]);
+  if (item.kind === 'image') {
+    icon.dataset.id = item.id;
+    observer.observe(icon);
+  }
+  const details = element('div', 'details');
+  const name = element('div', 'name ellipsis', item.name);
+  name.title = item.name;
+  const meta = document.createElement('small');
+  const time = new Date(item.created_at).toLocaleTimeString('zh-CN', {hour12:false});
+  meta.append(direction(item), ' · ' + size(item.byte_size) + ' · ' + time);
+  const actions = element('div', 'actions');
+  function add(action, label) {
+    const button = element('button', '', label);
+    button.onclick = () => post(action, item.id);
+    actions.append(button);
+  }
+  add('copy', item.kind === 'file' ? '复制路径' : '复制');
+  if (item.kind === 'image') {
+    add('pin', '贴图');
+    add('ocr', 'OCR');
+  }
+  if (item.kind !== 'file') add('ai', '问 AI');
+  if (item.kind !== 'text' && item.can_reveal !== false) add('reveal', isMac ? 'Finder 显示' : '定位');
+  add('resend', '再次发送');
+  details.append(name, meta, actions);
+  row.append(icon, details);
+  return row;
+}
+
+function renderItems(items) {
+  const ids = new Set(items.map(item => item.id));
+  for (const [id, row] of rows) {
+    if (ids.has(id)) continue;
+    visible.delete(row.firstElementChild);
+    observer.unobserve(row.firstElementChild);
+    row.remove();
+    rows.delete(id);
+  }
+  let next = $('items').firstChild;
+  for (const item of items) {
+    if (!rows.has(item.id)) rows.set(item.id, itemRow(item));
+    const row = rows.get(item.id);
+    if (row !== next) $('items').insertBefore(row, next);
+    next = row.nextSibling;
+  }
+  $('count').textContent = items.length || '';
+}
+
+let samples = [];
+function renderTransfers(transfers) {
+  const now = performance.now();
+  active = transfers.length > 0;
+  samples = transfers.map(({name, done, total, direction}, index) => {
+    const key = JSON.stringify([name, total, direction]);
+    let sample = samples[index];
+    if (sample?.key !== key || done < sample.done) {
+      sample = {key, done, time:now, rate:'', node:element('div','transfer')};
+      sample.node.append(element('div','ellipsis'), document.createElement('progress'), document.createElement('small'));
+      sample.node.firstChild.textContent = (direction === 'inbound' ? '接收 · ' : '发送 · ') + name;
+    }
+    if (now - sample.time >= 400) {
+      sample.rate = ' · ' + size((done - sample.done) * 1000 / (now - sample.time)) + '/s';
+      sample.time = now;
+      sample.done = done;
+    }
+    const progress = sample.node.children[1];
+    progress.max = total || 1;
+    progress.value = done;
+    sample.node.lastChild.textContent = size(done) + ' / ' + size(total) + sample.rate;
+    return sample;
+  });
+  const container = $('transfers');
+  if (container.childElementCount !== samples.length || samples.some((s,i) => container.children[i] !== s.node)) {
+    container.replaceChildren(...samples.map(s => s.node));
+  }
+}
+
+let qr, addresses, expires;
+function countdown() {
+  const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
+  $('timer').textContent = active ? '传输中' : '空闲 ' + Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+}
+window.shareProgress = state => {
+  expires = Date.now() + state.remaining * 1000;
+  renderTransfers(state.transfers);
+  $('empty').hidden = active || rows.size > 0;
+  countdown();
+};
+window.updateShare = state => {
+  if (qr !== state.qr) {
+    qr = state.qr;
+    $('qr').src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr);
+  }
+  const key = JSON.stringify([state.ips, state.url, state.hostname]);
+  if (addresses !== key) {
+    addresses = key;
+    const {url:address, hostname} = state;
+    const url = new URL(address);
+    $('ip').replaceChildren(...state.ips.map(ip => {
+      url.hostname = ip;
+      return new Option(url.host, ip);
+    }));
+    $('ip').title = state.url;
+    $('copyUrl').onclick = () => post('copy_url', undefined, address);
+    $('host').hidden = !state.hostname;
+    if (state.hostname) {
+      $('host').textContent = new URL(state.hostname).host + '  ⧉';
+      $('host').title = '复制 ' + state.hostname;
+      $('host').onclick = () => post('copy_url', undefined, hostname);
+    }
+  }
+  $('ip').value = state.ip;
+  $('pin').textContent = state.pin;
+  $('clients').textContent = '已连接 ' + state.clients + ' 台';
+  renderItems(state.items);
+  window.shareProgress(state);
+};
+setInterval(() => { if (expires && !active) countdown(); }, 1000);
+post('ready');
+</script>
+</body>
+</html>

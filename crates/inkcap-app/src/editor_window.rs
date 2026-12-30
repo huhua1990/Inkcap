@@ -27,6 +27,8 @@ pub enum EditorAction {
     Redraw,
     CopyAndClose,
     CopyColor(String),
+    #[cfg(feature = "lan-share")]
+    Share,
     SaveAndClose,
     PinAndClose,
     RunOcr,
@@ -693,6 +695,8 @@ impl ShottrEditorSession {
                 self.ai_menu_open = !self.ai_menu_open;
                 EditorAction::Redraw
             }
+            #[cfg(feature = "lan-share")]
+            EditorHitTarget::Share => EditorAction::Share,
             EditorHitTarget::Save => EditorAction::SaveAndClose,
             EditorHitTarget::CopyDone => EditorAction::CopyAndClose,
             EditorHitTarget::ColorReadout => EditorAction::CopyColor(self.current_hex()),

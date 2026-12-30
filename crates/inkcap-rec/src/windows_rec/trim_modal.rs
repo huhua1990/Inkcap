@@ -23,7 +23,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateAttributes, MFCreateMediaType, MFCreateSinkWriterFromURL,
     MFCreateSourceReaderFromURL, MFMediaType_Video, MFVideoFormat_RGB32,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::DataExchange::{
@@ -69,6 +69,8 @@ struct TrimState {
     btn_discard: RECT,
     btn_copy: RECT,
     btn_save: RECT,
+    #[cfg(feature = "lan-share")]
+    btn_share: Option<RECT>,
 }
 
 static TRIM_CTX: Mutex<Option<TrimState>> = Mutex::new(None);
@@ -109,6 +111,8 @@ pub fn run_trim_modal(
     let prev_w_i = prev_w.round().max(460.0) as i32;
     let prev_h_i = prev_h.round().max(260.0) as i32;
     let win_w = prev_w_i + 32;
+    #[cfg(feature = "lan-share")]
+    let win_w = if opts.lan_share { win_w.max(560) } else { win_w };
     let win_h = prev_h_i + 150;
 
     let (init_bgra, iw, ih) = decode_frame_bgra(raw_mp4, 0.0).unwrap_or_else(|| (Vec::new(), vid_w, vid_h));
@@ -137,6 +141,8 @@ pub fn run_trim_modal(
             btn_discard: RECT::default(),
             btn_copy: RECT::default(),
             btn_save: RECT::default(),
+            #[cfg(feature = "lan-share")]
+            btn_share: opts.lan_share.then(RECT::default),
         });
     }
 
@@ -164,8 +170,23 @@ pub fn run_trim_modal(
                 let x = loword(lparam.0 as usize);
                 let y = hiword(lparam.0 as usize);
                 let mut close_now = false;
+                #[cfg(feature = "lan-share")]
+                let mut share_failed = false;
                 if let Ok(mut guard) = TRIM_CTX.lock() {
                     if let Some(st) = guard.as_mut() {
+                        #[cfg(feature = "lan-share")]
+                        if st.btn_share.is_some_and(|rect| pt_in(rect, x, y)) {
+                            use std::io::Write;
+                            close_now = export_output(st, ExportAction::Share)
+                                .and_then(|path| {
+                                    let mut stdout = std::io::stdout().lock();
+                                    write!(stdout, "INKCAP_SHARE:{}\0", path.display())
+                                        .and_then(|_| stdout.flush())
+                                        .map_err(|err| err.to_string())
+                                })
+                                .is_ok();
+                            share_failed = !close_now;
+                        }
                         if pt_in(st.btn_play, x, y) {
                             st.playing = !st.playing;
                             if st.playing {
@@ -184,12 +205,12 @@ pub fn run_trim_modal(
                         } else if pt_in(st.btn_discard, x, y) {
                             close_now = true;
                         } else if pt_in(st.btn_copy, x, y) {
-                            if let Ok(out_path) = export_output(st, true) {
+                            if let Ok(out_path) = export_output(st, ExportAction::Copy) {
                                 copy_file_to_clipboard(&out_path);
                             }
                             close_now = true;
                         } else if pt_in(st.btn_save, x, y) {
-                            if let Ok(out_path) = export_output(st, false) {
+                            if let Ok(out_path) = export_output(st, ExportAction::Save) {
                                 if st.copy_after_save {
                                     copy_file_to_clipboard(&out_path);
                                 }
@@ -209,6 +230,11 @@ pub fn run_trim_modal(
                             }
                         }
                     }
+                }
+                #[cfg(feature = "lan-share")]
+                if share_failed {
+                    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+                    let _ = MessageBoxW(Some(hwnd), w!("导出或发送失败，请重试。"), w!("局域网发送"), MB_ICONERROR);
                 }
                 if close_now {
                     unsafe {
@@ -527,6 +553,11 @@ unsafe fn layout_and_paint(hdc: windows::Win32::Graphics::Gdi::HDC, client: RECT
     let accent = COLORREF(0x00FF_7A00);
     draw_btn(st.btn_mp4, "MP4", if !st.format_gif { accent } else { soft_bg }, if !st.format_gif { COLORREF(0x00FF_FFFF) } else { text_col });
     draw_btn(st.btn_gif, "GIF", if st.format_gif { accent } else { soft_bg }, if st.format_gif { COLORREF(0x00FF_FFFF) } else { text_col });
+    #[cfg(feature = "lan-share")]
+    if let Some(rect) = &mut st.btn_share {
+        *rect = RECT { left: st.btn_discard.left - 100, top: by, right: st.btn_discard.left - 8, bottom: by + 30 };
+        draw_btn(*rect, "局域网发送", soft_bg, text_col);
+    }
     draw_btn(st.btn_discard, "丢弃", soft_bg, text_col);
     draw_btn(st.btn_copy, "复制文件", soft_bg, text_col);
     draw_btn(st.btn_save, "保存退出", accent, COLORREF(0x00FF_FFFF));
@@ -608,10 +639,17 @@ fn decode_frame_bgra(path: &Path, time_sec: f64) -> Option<(Vec<u8>, u32, u32)> 
     }
 }
 
-fn export_output(st: &TrimState, temp_for_copy: bool) -> Result<PathBuf, String> {
+enum ExportAction {
+    Copy,
+    Save,
+    #[cfg(feature = "lan-share")]
+    Share,
+}
+
+fn export_output(st: &TrimState, action: ExportAction) -> Result<PathBuf, String> {
     let ext = if st.format_gif { "gif" } else { "mp4" };
     let ts = Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let dir = if temp_for_copy {
+    let dir = if matches!(action, ExportAction::Copy) {
         std::env::temp_dir().join("inkcap-rec-cache")
     } else {
         st.save_dir.clone()
@@ -621,13 +659,58 @@ fn export_output(st: &TrimState, temp_for_copy: bool) -> Result<PathBuf, String>
 
     if st.format_gif {
         export_gif(&st.raw_mp4, &out_path, st.trim_start, st.trim_end)?;
-    } else if st.trim_start <= 0.08 && st.trim_end >= st.duration - 0.08 {
+    } else if st.trim_start == 0.0 && st.trim_end == st.duration {
         fs::copy(&st.raw_mp4, &out_path).map_err(|e| format!("copy mp4: {e}"))?;
     } else {
-        export_trimmed_mp4(&st.raw_mp4, &out_path, st.trim_start, st.trim_end)
-            .or_else(|_| fs::copy(&st.raw_mp4, &out_path).map(|_| ()).map_err(|e| e.to_string()))?;
+        let trimmed = export_trimmed_mp4(&st.raw_mp4, &out_path, st.trim_start, st.trim_end);
+        match action {
+            // Never substitute the untrimmed recording for a shared clip.
+            #[cfg(feature = "lan-share")]
+            ExportAction::Share => trimmed?,
+            ExportAction::Save | ExportAction::Copy => {
+                trimmed.or_else(|_| fs::copy(&st.raw_mp4, &out_path).map(|_| ()).map_err(|e| e.to_string()))?;
+            }
+        }
+    }
+    if fs::metadata(&out_path).map_err(|e| e.to_string())?.len() == 0 {
+        return Err("empty export".into());
     }
     Ok(out_path)
+}
+
+fn read_clip_sample(
+    reader: &IMFSourceReader,
+    start: i64,
+    end: i64,
+) -> Result<Option<(i64, IMFSample)>, String> {
+    loop {
+        let mut flags = 0;
+        let mut ts = 0;
+        let mut sample = None;
+        unsafe {
+            reader.ReadSample(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut ts),
+                Some(&mut sample),
+            )
+        }
+        .map_err(|e| format!("read video: {e}"))?;
+        if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+            return Err("video reader failed".into());
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || ts >= end {
+            return Ok(None);
+        }
+        // Seeking can land on a keyframe before the selection.
+        if ts >= start {
+            if let Some(sample) = sample {
+                return Ok(Some((ts, sample)));
+            }
+        }
+    }
 }
 
 fn export_trimmed_mp4(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<(), String> {
@@ -643,11 +726,27 @@ fn export_trimmed_mp4(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> R
         let native_vid = reader
             .GetNativeMediaType(vid_idx, 0)
             .map_err(|e| format!("native vid type: {e}"))?;
+        // A compressed frame may depend on discarded frames. Decode through
+        // the seek point so the encoder starts a fresh GOP at the first kept frame.
+        let input = if start_sec > 0.0 {
+            use windows::Win32::Media::MediaFoundation::{
+                MFVideoFormat_NV12, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE,
+            };
+            let decoded = MFCreateMediaType().map_err(|e| e.to_string())?;
+            decoded.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .and_then(|_| decoded.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12))
+                .and_then(|_| reader.SetCurrentMediaType(vid_idx, None, &decoded))
+                .map_err(|e| format!("decode video: {e}"))?;
+            native_vid.DeleteItem(&MF_MT_MPEG_SEQUENCE_HEADER).map_err(|e| e.to_string())?;
+            reader.GetCurrentMediaType(vid_idx).map_err(|e| e.to_string())?
+        } else {
+            native_vid.clone()
+        };
         let out_vid = writer
             .AddStream(&native_vid)
             .map_err(|e| format!("add vid stream: {e}"))?;
         writer
-            .SetInputMediaType(out_vid, &native_vid, None)
+            .SetInputMediaType(out_vid, &input, None)
             .map_err(|e| format!("set vid input: {e}"))?;
         writer
             .BeginWriting()
@@ -656,27 +755,17 @@ fn export_trimmed_mp4(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> R
         let start_100ns = (start_sec.max(0.0) * 10_000_000.0) as i64;
         let end_100ns = (end_sec.max(start_sec + 0.1) * 10_000_000.0) as i64;
         let pos = make_i8_propvariant(start_100ns);
-        let _ = reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos);
+        reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos)
+            .map_err(|e| format!("seek video: {e}"))?;
 
-        let mut base_ts: Option<i64> = None;
-        loop {
-            let mut flags = 0u32;
-            let mut ts = 0i64;
-            let mut sample: Option<IMFSample> = None;
-            if reader
-                .ReadSample(vid_idx, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
-                .is_err()
-            {
-                break;
-            }
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 || ts > end_100ns {
-                break;
-            }
-            if let Some(s) = sample {
-                let b = *base_ts.get_or_insert(ts);
-                let _ = s.SetSampleTime((ts - b).max(0));
-                let _ = writer.WriteSample(out_vid, &s);
-            }
+        let mut base_ts = None;
+        while let Some((ts, sample)) = read_clip_sample(&reader, start_100ns, end_100ns)? {
+            let base = *base_ts.get_or_insert(ts);
+            sample.SetSampleTime((ts - base).max(0)).map_err(|e| format!("timestamp: {e}"))?;
+            writer.WriteSample(out_vid, &sample).map_err(|e| format!("write video: {e}"))?;
+        }
+        if base_ts.is_none() {
+            return Err("no video frames in selection".into());
         }
         writer.Finalize().map_err(|e| format!("finalize: {e}"))
     }
@@ -714,49 +803,35 @@ fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<()
     let file = File::create(dst).map_err(|e| format!("create gif: {e}"))?;
     let mut enc = GifEncoder::new(file, gw as u16, gh as u16, &[])
         .map_err(|e| format!("gif encoder: {e}"))?;
-    enc.set_repeat(Repeat::Infinite).ok();
+    enc.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
 
     let target_step = 1.0 / 12.0; // 12 fps
     let start_100ns = (start_sec.max(0.0) * 10_000_000.0) as i64;
     let end_100ns = (end_sec.max(start_sec + 0.1) * 10_000_000.0) as i64;
     unsafe {
         let pos = make_i8_propvariant(start_100ns);
-        let _ = reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos);
+        reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos)
+            .map_err(|e| format!("seek GIF: {e}"))?;
     }
 
     let mut next_sample_t = start_sec;
     let mut prev_rgba: Option<Vec<u8>> = None;
     let mut pending_delay_cs: u16 = 0;
 
-    loop {
-        let mut flags = 0u32;
-        let mut ts = 0i64;
-        let mut sample: Option<IMFSample> = None;
-        let ok = unsafe {
-            reader.ReadSample(
-                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                0,
-                None,
-                Some(&mut flags),
-                Some(&mut ts),
-                Some(&mut sample),
-            )
-        };
-        if ok.is_err() || (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 || ts > end_100ns {
-            break;
-        }
+    while let Some((ts, s)) = read_clip_sample(&reader, start_100ns, end_100ns)? {
         let sec = ts as f64 / 10_000_000.0;
         if sec + 0.005 < next_sample_t {
             continue;
         }
         next_sample_t = sec + target_step;
 
-        let Some(s) = sample else { continue };
-        let Ok(buf) = (unsafe { s.ConvertToContiguousBuffer() }) else { continue };
+        let buf = unsafe { s.ConvertToContiguousBuffer() }.map_err(|e| e.to_string())?;
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
-        if unsafe { buf.Lock(&mut ptr, None, Some(&mut len)) }.is_err() {
-            continue;
+        unsafe { buf.Lock(&mut ptr, None, Some(&mut len)) }.map_err(|e| e.to_string())?;
+        if ptr.is_null() || u64::from(len) < u64::from(w) * u64::from(h) * 4 {
+            unsafe { buf.Unlock() }.map_err(|e| e.to_string())?;
+            return Err("incomplete GIF frame".into());
         }
         let mut rgba = vec![0u8; (gw as usize) * (gh as usize) * 4];
         let src_slice = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
@@ -775,19 +850,17 @@ fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<()
                 }
             }
         }
-        unsafe {
-            let _ = buf.Unlock();
-        }
+        unsafe { buf.Unlock() }.map_err(|e| e.to_string())?;
 
         // Deduplicate near-identical static frames by extending previous frame delay.
-        if let Some(ref prev) = prev_rgba {
+        if let Some(ref mut prev) = prev_rgba {
             if mean_frame_diff(prev, &rgba, gw, gh) < 1.8 {
                 pending_delay_cs = pending_delay_cs.saturating_add(8);
                 continue;
             }
-            let mut frame = GifFrame::from_rgba_speed(gw as u16, gh as u16, &mut prev.clone(), 12);
+            let mut frame = GifFrame::from_rgba_speed(gw as u16, gh as u16, prev, 12);
             frame.delay = pending_delay_cs.max(8);
-            let _ = enc.write_frame(&frame);
+            enc.write_frame(&frame).map_err(|e| format!("write GIF: {e}"))?;
         }
         prev_rgba = Some(rgba);
         pending_delay_cs = 8; // ~12fps
@@ -796,8 +869,11 @@ fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<()
     if let Some(mut last) = prev_rgba {
         let mut frame = GifFrame::from_rgba_speed(gw as u16, gh as u16, &mut last, 12);
         frame.delay = pending_delay_cs.max(8);
-        let _ = enc.write_frame(&frame);
+        enc.write_frame(&frame).map_err(|e| format!("write GIF: {e}"))?;
+    } else {
+        return Err("no GIF frames in selection".into());
     }
+    enc.into_inner().map_err(|e| format!("finalize GIF: {e}"))?;
     Ok(())
 }
 

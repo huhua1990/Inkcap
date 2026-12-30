@@ -46,6 +46,9 @@ typedef struct {
     bool countdown;
     bool show_cursor;
     bool copy_after_save;
+#ifdef INKCAP_LAN_SHARE
+    bool lan_share;
+#endif
     const char *raw_mp4_path;
     const char *cache_dir;
     const char *save_dir;
@@ -794,6 +797,11 @@ static BOOL exportGifFromAsset(
 @property(nonatomic, strong) NSString *saveDir;
 @property(nonatomic, strong) NSString *prefix;
 @property(nonatomic, assign) BOOL copyAfterSave;
+#ifdef INKCAP_LAN_SHARE
+@property(nonatomic, assign) BOOL shareEnabled;
+@property(nonatomic, assign) BOOL shareExport;
+@property(nonatomic, strong) NSButton *shareBtn;
+#endif
 @property(nonatomic, assign) BOOL isGif;
 @property(nonatomic, assign) double duration;
 @property(nonatomic, assign) double trimStart;
@@ -870,6 +878,9 @@ static BOOL exportGifFromAsset(
     previewW = round(previewW);
     previewH = round(previewH);
     CGFloat winW = MAX(580.0, previewW + 36.0);
+#ifdef INKCAP_LAN_SHARE
+    if (self.shareEnabled) winW = MAX(winW, 690.0);
+#endif
     CGFloat winH = previewH + 178.0;
     CGFloat previewX = round((winW - previewW) * 0.5);
 
@@ -954,6 +965,14 @@ static BOOL exportGifFromAsset(
     self.clipboardBtn.bezelStyle = NSBezelStyleRounded;
     self.clipboardBtn.frame = NSMakeRect(winW - 18.0 - 108.0 - 8.0 - 96.0, 18, 96, 32);
     [root addSubview:self.clipboardBtn];
+#ifdef INKCAP_LAN_SHARE
+    if (self.shareEnabled) {
+        self.shareBtn = [NSButton buttonWithTitle:@"局域网发送" target:self action:@selector(onShare:)];
+        self.shareBtn.bezelStyle = NSBezelStyleRounded;
+        self.shareBtn.frame = NSMakeRect(NSMinX(self.clipboardBtn.frame) - 116, 18, 108, 32);
+        [root addSubview:self.shareBtn];
+    }
+#endif
 
     self.saveBtn = [NSButton buttonWithTitle:@"保存并退出" target:self action:@selector(onSaveAndExit:)];
     self.saveBtn.bezelStyle = NSBezelStyleRounded;
@@ -1068,6 +1087,10 @@ static BOOL exportGifFromAsset(
 
 - (void)setButtonsEnabled:(BOOL)enabled {
     self.clipboardBtn.enabled = enabled;
+#ifdef INKCAP_LAN_SHARE
+    self.shareBtn.enabled = enabled;
+    if (enabled) self.shareExport = NO;
+#endif
     self.saveBtn.enabled = enabled;
     self.discardBtn.enabled = enabled;
     self.fmtSeg.enabled = enabled;
@@ -1091,6 +1114,20 @@ static BOOL exportGifFromAsset(
     }
     [NSApp terminate:nil];
 }
+
+#ifdef INKCAP_LAN_SHARE
+- (void)onShare:(id)sender {
+    if (self.exporting || !self.shareEnabled) return;
+    self.shareExport = YES;
+    [self exportToDirectory:self.saveDir copyToClipboard:NO];
+}
+
+- (void)reportSharedExport:(NSURL *)url {
+    if (!self.shareExport) return;
+    fprintf(stdout, "INKCAP_SHARE:%s%c", url.path.UTF8String, 0);
+    fflush(stdout);
+}
+#endif
 
 - (void)exportToDirectory:(NSString *)targetDir
            copyToClipboard:(BOOL)copyToPb {
@@ -1118,6 +1155,9 @@ static BOOL exportGifFromAsset(
             BOOL ok = exportGifFromAsset(src, dstURL, tStart, tEnd, &err);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ok) {
+#ifdef INKCAP_LAN_SHARE
+                    [self reportSharedExport:dstURL];
+#endif
                     if (copyToPb) [self writeFileURLToPasteboard:dstURL];
                     [self cleanupAndExit];
                 } else {
@@ -1134,6 +1174,9 @@ static BOOL exportGifFromAsset(
         NSError *mvErr = nil;
         if ([[NSFileManager defaultManager] moveItemAtURL:src toURL:dstURL error:&mvErr] ||
             [[NSFileManager defaultManager] copyItemAtURL:src toURL:dstURL error:&mvErr]) {
+#ifdef INKCAP_LAN_SHARE
+            [self reportSharedExport:dstURL];
+#endif
             if (copyToPb) [self writeFileURLToPasteboard:dstURL];
             [self cleanupAndExit];
         } else {
@@ -1156,6 +1199,9 @@ static BOOL exportGifFromAsset(
     [session exportAsynchronouslyWithCompletionHandler:^{
         dispatch_async(dispatch_get_main_queue(), ^{
             if (session.status == AVAssetExportSessionStatusCompleted) {
+#ifdef INKCAP_LAN_SHARE
+                [self reportSharedExport:dstURL];
+#endif
                 if (copyToPb) [self writeFileURLToPasteboard:dstURL];
                 [self cleanupAndExit];
             } else {
@@ -1709,6 +1755,9 @@ static BOOL exportGifFromAsset(
 
                     NSURL *rawURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:self->_params.raw_mp4_path]];
                     self.trimController = [[InkcapTrimController alloc] init];
+#ifdef INKCAP_LAN_SHARE
+                    self.trimController.shareEnabled = self->_params.lan_share;
+#endif
                     [self.trimController openWithRawURL:rawURL
                                                cacheDir:[NSString stringWithUTF8String:self->_params.cache_dir]
                                                 saveDir:[NSString stringWithUTF8String:self->_params.save_dir]

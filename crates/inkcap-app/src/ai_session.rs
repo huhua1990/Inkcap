@@ -20,7 +20,7 @@ pub(super) struct AiContextState {
     image_bytes: Arc<Vec<u8>>,
     mime_type: &'static str,
     cancel: Option<CancellationToken>,
-    #[cfg(feature = "clipboard")]
+    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
     pub(super) text_context: Option<String>,
 }
 
@@ -53,7 +53,7 @@ pub(super) fn cancel_ai(ai_state: &mut Option<AiContextState>) {
 
 pub(super) enum AiInput {
     Image(PreparedImage),
-    #[cfg(feature = "clipboard")]
+    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
     Text(String),
 }
 
@@ -75,7 +75,7 @@ pub(super) fn open_ai<T: 'static>(
         image_bytes: Arc::default(),
         mime_type: "text/plain",
         cancel: None,
-        #[cfg(feature = "clipboard")]
+        #[cfg(any(feature = "clipboard", feature = "lan-share"))]
         text_context: None,
     };
     let presets = match input {
@@ -92,7 +92,7 @@ pub(super) fn open_ai<T: 'static>(
                 })
                 .collect()
         }
-        #[cfg(feature = "clipboard")]
+        #[cfg(any(feature = "clipboard", feature = "lan-share"))]
         AiInput::Text(text) => {
             state.text_context = Some(text);
             vec![
@@ -141,7 +141,7 @@ pub(super) fn open_ai<T: 'static>(
     }
 }
 
-#[cfg(feature = "clipboard")]
+#[cfg(any(feature = "clipboard", feature = "lan-share"))]
 pub(super) fn clipboard_text_preset_prompt(preset_id: &str, text: &str) -> (String, String) {
     let (sys, instruction) = match preset_id {
         "translate" => (
@@ -326,7 +326,7 @@ mod tests {
             image_bytes: Arc::default(),
             mime_type: "text/plain",
             cancel: None,
-            #[cfg(feature = "clipboard")]
+            #[cfg(any(feature = "clipboard", feature = "lan-share"))]
             text_context: None,
         };
         let queued = state.start_request().clone();

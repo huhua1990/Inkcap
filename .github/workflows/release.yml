@@ -24,10 +24,9 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run workspace tests (base + full)
-        run: |
-          cargo test --workspace
-          cargo test -p inkcap-clipboard -p inkcap-core -p inkcap-platform -p inkcap-ui-web -p inkcap-app --features inkcap-app/clipboard
+      - name: Check Base isolation and test Base, clipboard, lan-share and Full
+        shell: bash
+        run: bash scripts/test-features.sh
 
       - name: Build arm64 & universal DMGs (base + full)
         run: |
@@ -64,13 +63,9 @@ jobs:
             choco install nsis -y --no-progress
           }
 
-      - name: Run workspace tests (base + full)
-        shell: pwsh
-        run: |
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p inkcap-clipboard -p inkcap-core -p inkcap-platform -p inkcap-ui-web -p inkcap-app --features inkcap-app/clipboard
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check Base isolation and test Base, clipboard, lan-share and Full
+        shell: bash
+        run: bash scripts/test-features.sh
 
       - name: Package Windows x64 (base + full ZIP & NSIS)
         shell: pwsh
@@ -120,8 +115,8 @@ jobs:
             ## Inkcap 安装说明（macOS & Windows）
 
             ### macOS
-            - **基础版（Base）**：`Inkcap-*-arm64.dmg` / `Inkcap-*-universal.dmg`（极致轻量，不含剪贴板模块）
-            - **全量版（Full）**：`Inkcap-*-full-arm64.dmg` / `Inkcap-*-full-universal.dmg`（含剪贴板历史 / Snippets / Quicklinks）
+            - **基础版（Base）**：`Inkcap-*-arm64.dmg` / `Inkcap-*-universal.dmg`（截图、标注、OCR、AI 与录屏）
+            - **全量版（Full）**：`Inkcap-*-full-arm64.dmg` / `Inkcap-*-full-universal.dmg`（含剪贴板历史 / Snippets / Quicklinks / 局域网互传）
             - **Apple Silicon (M1/M2/M3/M4)** 推荐 `*-arm64.dmg`；**Intel / 通用** 下载 `*-universal.dmg`。
 
             > 首次打开若因 Ad-hoc 签名被 macOS 拦截，请执行：
@@ -134,3 +129,6 @@ jobs:
             - **安装版（推荐）**：`Inkcap-*-windows-x64-setup.exe`（Base） / `Inkcap-*-full-windows-x64-setup.exe`（Full）
             - **便携绿色版**：`Inkcap-*-windows-x64.zip`（Base） / `Inkcap-*-full-windows-x64.zip`（Full）
             - Windows 11 预装 WebView2 运行时；Windows 10 如未安装，安装器会提示前往微软官网获取。
+
+            ### 局域网互传（两平台 Full）
+            在可信局域网打开互传面板，允许本地网络访问，扫码或输入 4 位 PIN 加入。HTTP 为明文，所有已连接设备共享会话条目。接收图片默认保存原图，自动复制图片默认关闭。

@@ -109,37 +109,38 @@ unsafe fn is_concealed_locked() -> bool {
     false
 }
 
-unsafe fn read_global_bytes(format: u32) -> Option<Vec<u8>> {
+unsafe fn with_global_bytes<T>(
+    format: u32,
+    limit: usize,
+    read: impl FnOnce(&[u8]) -> Option<T>,
+) -> Option<T> {
     if IsClipboardFormatAvailable(format).is_err() {
         return None;
     }
     let handle = GetClipboardData(format).ok()?;
     let hg = HGLOBAL(handle.0);
     let size = GlobalSize(hg);
-    if size == 0 {
+    if size == 0 || size > limit || size > isize::MAX as usize {
         return None;
     }
     let ptr = GlobalLock(hg) as *const u8;
     if ptr.is_null() {
         return None;
     }
-    let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+    let result = read(std::slice::from_raw_parts(ptr, size));
     let _ = GlobalUnlock(hg);
-    Some(bytes)
+    result
 }
 
 unsafe fn read_unicode_text_locked() -> Option<String> {
-    let raw = read_global_bytes(CF_UNICODETEXT.0 as u32)?;
-    let u16s: Vec<u16> = raw
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .take_while(|&v| v != 0)
-        .collect();
-    if u16s.is_empty() {
-        None
-    } else {
-        Some(String::from_utf16_lossy(&u16s))
-    }
+    with_global_bytes(CF_UNICODETEXT.0 as u32, usize::MAX, |raw| {
+        let units: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&v| v != 0)
+            .collect();
+        (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+    })
 }
 
 unsafe fn read_hdrop_files_locked() -> Option<Vec<String>> {
@@ -171,7 +172,24 @@ unsafe fn read_hdrop_files_locked() -> Option<Vec<String>> {
     }
 }
 
-fn dib_to_png(dib: &[u8], max_image_bytes: usize) -> Option<Vec<u8>> {
+fn fits_image(w: u32, h: u32, limits: crate::PasteboardLimits) -> bool {
+    w > 0
+        && h > 0
+        && w <= limits.edge
+        && h <= limits.edge
+        && u64::from(w) * u64::from(h) <= limits.pixels as u64
+}
+
+fn read_png(bytes: &[u8], limits: crate::PasteboardLimits) -> Option<Vec<u8>> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    fits_image(width, height, limits).then(|| bytes.to_vec())
+}
+
+fn dib_to_png(dib: &[u8], limits: crate::PasteboardLimits) -> Option<Vec<u8>> {
     if dib.len() < 40 {
         return None;
     }
@@ -187,11 +205,10 @@ fn dib_to_png(dib: &[u8], max_image_bytes: usize) -> Option<Vec<u8>> {
         return None;
     }
     let top_down = raw_height < 0;
-    let height = raw_height.unsigned_abs();
     let w = width as u32;
-    let h = height;
+    let h = raw_height.unsigned_abs();
     let rgba_size = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-    if max_image_bytes > 0 && rgba_size > max_image_bytes * 6 {
+    if !fits_image(w, h, limits) || !matches!(compression, 0 | 3) {
         return None;
     }
 
@@ -203,7 +220,7 @@ fn dib_to_png(dib: &[u8], max_image_bytes: usize) -> Option<Vec<u8>> {
     let pixels = &dib[palette_offset..];
     let bytes_per_px = (bpp / 8) as usize;
     let src_stride = ((w as usize) * bytes_per_px + 3) & !3;
-    if pixels.len() < src_stride * (h as usize) {
+    if pixels.len() < src_stride.checked_mul(h as usize)? {
         return None;
     }
 
@@ -232,10 +249,14 @@ fn dib_to_png(dib: &[u8], max_image_bytes: usize) -> Option<Vec<u8>> {
     let img = RgbaImage::from_raw(w, h, rgba)?;
     let mut out = Cursor::new(Vec::new());
     img.write_to(&mut out, ImageFormat::Png).ok()?;
-    Some(out.into_inner())
+    (out.get_ref().len() <= limits.png_bytes).then(|| out.into_inner())
 }
 
 pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
+    snapshot(crate::PasteboardLimits::history(max_image_bytes))
+}
+
+pub(crate) fn snapshot(limits: crate::PasteboardLimits) -> PasteboardSnapshot {
     let Some(_guard) = ClipboardGuard::open() else {
         return PasteboardSnapshot::Empty;
     };
@@ -246,15 +267,15 @@ pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
         if let Some(files) = read_hdrop_files_locked() {
             return PasteboardSnapshot::Files(files);
         }
-        if let Some(png) = read_global_bytes(png_format_id()) {
-            if max_image_bytes == 0 || png.len() <= max_image_bytes * 2 {
-                return PasteboardSnapshot::ImagePng(png);
-            }
+        if let Some(png) = with_global_bytes(png_format_id(), limits.png_bytes, |bytes| {
+            read_png(bytes, limits)
+        }) {
+            return PasteboardSnapshot::ImagePng(png);
         }
-        if let Some(dib) =
-            read_global_bytes(CF_DIBV5.0 as u32).or_else(|| read_global_bytes(CF_DIB.0 as u32))
-        {
-            if let Some(png) = dib_to_png(&dib, max_image_bytes) {
+        for format in [CF_DIBV5, CF_DIB] {
+            if let Some(png) = with_global_bytes(format.0 as u32, limits.raw_bytes, |dib| {
+                dib_to_png(dib, limits)
+            }) {
                 return PasteboardSnapshot::ImagePng(png);
             }
         }
@@ -673,5 +694,30 @@ pub fn stop_global_key_monitor() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn dib_and_png_check_dimensions_before_copying_pixels() {
+        let mut dib = [0u8; 48];
+        dib[0] = 40;
+        dib[4] = 2;
+        dib[8] = 1;
+        dib[12] = 1;
+        dib[14] = 32;
+        let mut limits = crate::PasteboardLimits::history(1024);
+        let png = dib_to_png(&dib, limits).unwrap();
+        assert_eq!(read_png(&png, limits).unwrap(), png);
+        limits.pixels = 1;
+        assert!(dib_to_png(&dib, limits).is_none());
+        assert!(read_png(&png, limits).is_none());
+        limits.pixels = 2;
+        limits.edge = 1;
+        assert!(dib_to_png(&dib, limits).is_none());
+        assert!(read_png(&png, limits).is_none());
     }
 }

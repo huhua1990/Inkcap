@@ -31,7 +31,7 @@ Inkcap 使用 Rust 编写，复用系统的文字识别、音视频编码和 Web
 
 ## 下载与安装
 
-**Base** 包含上面的全部截图、标注、识别、AI 和录屏功能。想保存剪贴板历史、使用片段和快链，请选 **Full**。Full 首次启动时默认开启剪贴板监听。
+**Base** 包含上面的全部截图、标注、识别、AI 和录屏功能。想保存剪贴板历史、使用片段和快链，请选 **Full**。Full 首次启动时默认开启剪贴板监听。当前源码构建的 Full 另含局域网互传，下方 v1.4.0 下载包早于这项功能。
 
 ### 正式版 v1.4.0
 
@@ -126,6 +126,13 @@ Full 版按 `⇧⌘V` 或 `Ctrl+Shift+V` 打开剪贴板。即使刚刚又复制
 - **常用片段**　将 `{date} {time} 收到反馈：{clipboard}，处理人：{cursor}` 存为模板。展开时自动填入日期、时间和剪贴板内容，光标停在「处理人」后面。
 - **快链**　将常用网站的搜索地址保存为 `https://example.com/search?q={clipboard}`。打开时自动填入经过 URL 编码的剪贴板文本。需要直接插入原文时可用 `{raw}`。
 
+### 在手机和电脑之间互传（当前源码 Full）
+
+1. 将设备连到同一个**可信局域网**，从桌面托盘打开「局域网互传」。多网卡时选手机或另一台电脑能访问的 IP。首次使用时，按系统提示允许本地网络访问，Windows 选择专用网络。
+2. 手机扫码加入，每次扫码成功后面板会显示新码。另一台电脑也可以用浏览器打开面板显示的地址，输入 4 位 PIN。多台设备可同时加入，**每台已连接设备都能查看和下载本次会话的全部条目**。HTTP 明文传输，请妥善保管二维码和 PIN。
+3. 在网页发送文字、照片或文件，也可以从电脑分享截图和录屏。默认单文件上限 2 GiB。下载支持 Range 续传，上传中断后请重新发送整个文件。
+4. 刷新口令可断开已连接设备。用完后停止会话，默认空闲 10 分钟也会自动结束，仅保持网页打开不会续期。
+
 ## 默认快捷键
 
 | 操作 | macOS | Windows |
@@ -136,6 +143,7 @@ Full 版按 `⇧⌘V` 或 `Ctrl+Shift+V` 打开剪贴板。即使刚刚又复制
 | 识别屏幕文字 | `⌃⌥⌘O` | `Ctrl+Alt+O` |
 | 开始或停止录屏 | `⌥⌘R` | `Ctrl+Shift+R` |
 | 打开剪贴板历史（Full） | `⇧⌘V` | `Ctrl+Shift+V` |
+| 局域网互传（当前源码 Full） | `⇧⌘L` | `Ctrl+Shift+L` |
 
 在「设置 → 快捷键」中可以改键，也可以为重复上次选区、截取当前窗口和延迟截图分配快捷键。Mac 键盘上的 `⌘`、`⌥`、`⌃` 和 `⇧` 分别代表 Command、Option、Control 和 Shift。
 
@@ -148,6 +156,7 @@ Full 版按 `⇧⌘V` 或 `Ctrl+Shift+V` 打开剪贴板。即使刚刚又复制
 | 截图文件 | 默认保存到 `~/Pictures/Inkcap`。文件名模板默认为 `SCR-%Y%m%d-%H%M%S`，可在光标处插入宽度 `%w`、高度 `%h` 和序号 `%seq`。 |
 | 截图历史 | 保存在内存中，退出应用后清空。默认保留 10 条，最多可设 20 条。较早的大图在后台压缩，超过 128 MiB 预算时优先淘汰旧图，保留最新一张。 |
 | 剪贴板历史（Full） | 本机以明文 JSON 和图片文件保存。未钉选记录默认保留 200 条，其中图片最多 30 张，单张上限 10 MB。可从菜单暂停监听，清空历史时可保留钉选项。 |
+| 局域网互传（当前源码 Full） | 收到的文件和原图默认保存在 `~/Downloads/Inkcap-Share`，会话结束后保留。默认自动复制文字，图片自动复制默认关闭，可在互传设置中分别调整。 |
 | AI 请求 | 发起请求时，所选图片或文字及提示词会发送到配置的服务。API 密钥保存在 macOS 钥匙串或 Windows 凭据管理器。 |
 
 <details>
@@ -179,13 +188,20 @@ Full 版按 `⇧⌘V` 或 `Ctrl+Shift+V` 打开剪贴板。即使刚刚又复制
 Inkcap 使用 Rust 工作区。安装 Rust stable 和对应平台的编译工具，在仓库根目录运行以下命令。Windows 使用 MSVC 工具链，macOS 使用 Xcode 命令行工具。
 
 ```sh
+# 检查 Base 依赖并测试 Base、仅剪贴板、仅互传、Full（Windows 使用 Git Bash）
+bash scripts/test-features.sh
+
 # Base
-cargo test --locked --workspace
-cargo build --locked --workspace --release
+cargo build --locked --release -p inkcap-app -p inkcap-rec
+
+# 仅剪贴板
+cargo build --locked --release -p inkcap-app -p inkcap-rec --features inkcap-app/clipboard
+
+# 仅局域网互传
+cargo build --locked --release -p inkcap-app -p inkcap-rec --features inkcap-app/lan-share,inkcap-rec/lan-share
 
 # Full
-cargo test --locked --workspace --features inkcap-app/clipboard
-cargo build --locked --workspace --release --features inkcap-app/clipboard
+cargo build --locked --release -p inkcap-app -p inkcap-rec --features inkcap-app/full,inkcap-rec/full
 ```
 
 ### 生成安装包
@@ -212,6 +228,7 @@ Windows 通过 PowerShell 生成便携包和安装程序，制作安装程序需
 | [inkcap-app](crates/inkcap-app) · [inkcap-core](crates/inkcap-core) | 桌面事件、窗口、配置和共享数据结构 |
 | [inkcap-platform](crates/inkcap-platform) · [inkcap-rec](crates/inkcap-rec) | 系统截图、OCR、音视频采集与编码 |
 | [inkcap-render](crates/inkcap-render) · [inkcap-ui-web](crates/inkcap-ui-web) | 标注绘制、字体缓存和系统 WebView 面板 |
+| [inkcap-share](crates/inkcap-share) · [互传设计](docs/LAN_SHARE_DESIGN.md) | 可信局域网会话、扫码与 PIN 认证、流式收发和浏览器页面 |
 | [inkcap-clipboard](crates/inkcap-clipboard) · [inkcap-ai](crates/inkcap-ai) | 剪贴板历史、片段、快链和 AI 流式请求 |
 
 [架构图](docs/assets/architecture.svg) · [产品设计](docs/PRD.md) · [工作区依赖](Cargo.toml) · [持续集成](.github/workflows/ci.yml)

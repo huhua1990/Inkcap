@@ -9,8 +9,24 @@ use tao::window::{Window, WindowBuilder, WindowId};
 use thiserror::Error;
 use wry::{WebView, WebViewBuilder};
 
+#[cfg(feature = "lan-share")]
+pub mod share;
+
 const AI_POPOVER_HTML: &str = include_str!("assets/ai_popover.html");
-const SETTINGS_HTML: &str = include_str!("assets/settings.html");
+const SETTINGS_HTML: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/settings.deflate"));
+
+// Allocate once and hand the resulting string directly to WebViewBuilder.
+// Length and payload are both produced by build.rs at compile time.
+fn unpack_html(data: &[u8]) -> String {
+    let (length, payload) = data.split_at(4);
+    let mut html = vec![0; u32::from_le_bytes(length.try_into().unwrap()) as usize];
+    let written = miniz_oxide::inflate::decompress_slice_iter_to_slice(
+        &mut html, std::iter::once(payload), false, true,
+    ).expect("embedded HTML");
+    assert_eq!(written, html.len());
+    String::from_utf8(html).expect("embedded HTML is UTF-8")
+}
+
 #[cfg(feature = "clipboard")]
 const CLIPBOARD_PANEL_HTML: &str = include_str!("assets/clipboard_panel.html");
 
@@ -90,6 +106,8 @@ pub enum ClipboardPanelIpc {
     UpsertQuicklink { id: Option<String>, name: String, template: String },
     DeleteQuicklink { id: String },
     OpenQuicklink { id: String },
+    #[cfg(feature = "lan-share")]
+    ShareEntry { id: String },
     SendToAi { id: String },
     RunOcr { id: String },
     PinToScreen { id: String },
@@ -231,11 +249,14 @@ pub struct SettingsWindowHandle {
 
 impl SettingsWindowHandle {
     fn base_width() -> f64 {
+        let mut width = 520.0;
         if cfg!(feature = "clipboard") {
-            585.0
-        } else {
-            520.0
+            width += 65.0;
         }
+        if cfg!(feature = "lan-share") {
+            width += 82.0;
+        }
+        width
     }
 
     pub fn open<T: 'static>(
@@ -274,7 +295,7 @@ impl SettingsWindowHandle {
 
         let webview = WebViewBuilder::new()
             .with_initialization_script(&init_script)
-            .with_html(SETTINGS_HTML)
+            .with_html(unpack_html(SETTINGS_HTML))
             .with_ipc_handler(move |req| {
                 if let Ok(msg) = serde_json::from_str::<SettingsIpc>(req.body()) {
                     on_ipc(msg);
@@ -374,6 +395,9 @@ impl ClipboardPanelHandle {
                 )
             })
             .unwrap_or_default();
+
+        #[cfg(feature = "lan-share")]
+        let init_script = init_script + "window.__INKCAP_LAN_SHARE__ = true;";
 
         let webview = WebViewBuilder::new()
             .with_transparent(true)
@@ -486,5 +510,33 @@ pub fn window_native_ptr(window: &Window) -> *mut std::ffi::c_void {
     {
         let _ = window;
         std::ptr::null_mut()
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::SETTINGS_HTML;
+
+    #[cfg(feature = "clipboard")]
+    #[test]
+    fn clipboard_share_ipc_requires_lan_share() {
+        let message = serde_json::from_str::<super::ClipboardPanelIpc>(
+            r#"{"action":"share_entry","id":"item-42"}"#,
+        );
+        #[cfg(feature = "lan-share")]
+        assert!(matches!(message, Ok(super::ClipboardPanelIpc::ShareEntry { id }) if id == "item-42"));
+        #[cfg(not(feature = "lan-share"))]
+        assert!(message.is_err());
+    }
+
+    #[test]
+    fn settings_embed_only_enabled_tabs_and_handlers() {
+        let html = super::unpack_html(SETTINGS_HTML);
+        for marker in ["pane-lan-share", "cfg.lan_share", "data-share="] {
+            assert_eq!(html.contains(marker), cfg!(feature = "lan-share"), "{marker}");
+        }
+        for marker in ["pane-clipboard", "cfg.clipboard", "request_clipboard_stats"] {
+            assert_eq!(html.contains(marker), cfg!(feature = "clipboard"), "{marker}");
+        }
     }
 }

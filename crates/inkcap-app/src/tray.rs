@@ -27,6 +27,9 @@ pub const MENU_CLIPBOARD_HISTORY: &str = "clipboard_history";
 #[cfg(feature = "clipboard")]
 pub const MENU_CLIPBOARD_PAUSE: &str = "clipboard_pause";
 
+#[cfg(feature = "lan-share")]
+pub const MENU_LAN_SHARE: &str = "lan_share";
+
 pub struct TrayController {
     tray: TrayIcon,
     recording: Cell<bool>,
@@ -37,6 +40,8 @@ pub struct TrayController {
     clipboard_paused: Cell<bool>,
     #[cfg(feature = "clipboard")]
     clipboard_hotkey: std::cell::RefCell<String>,
+    #[cfg(feature = "lan-share")]
+    lan_share_hotkey: std::cell::RefCell<Option<String>>,
 }
 
 impl TrayController {
@@ -46,6 +51,8 @@ impl TrayController {
         launch_at_login: bool,
         #[cfg(feature = "clipboard")] clipboard_enabled: bool,
         #[cfg(feature = "clipboard")] clipboard_hotkey: &str,
+        #[cfg(feature = "lan-share")] lan_share_enabled: bool,
+        #[cfg(feature = "lan-share")] lan_share_hotkey: &str,
     ) -> Result<Self, String> {
         let icon = build_tray_icon()?;
         let menu = build_tray_menu(
@@ -59,6 +66,8 @@ impl TrayController {
             false,
             #[cfg(feature = "clipboard")]
             clipboard_hotkey,
+            #[cfg(feature = "lan-share")]
+            lan_share_enabled.then_some(lan_share_hotkey),
         );
         let builder = TrayIconBuilder::new()
             .with_tooltip("Inkcap")
@@ -80,6 +89,10 @@ impl TrayController {
             clipboard_paused: Cell::new(false),
             #[cfg(feature = "clipboard")]
             clipboard_hotkey: std::cell::RefCell::new(clipboard_hotkey.to_string()),
+            #[cfg(feature = "lan-share")]
+            lan_share_hotkey: std::cell::RefCell::new(
+                lan_share_enabled.then(|| lan_share_hotkey.to_owned()),
+            ),
         })
     }
 
@@ -95,6 +108,8 @@ impl TrayController {
             self.clipboard_paused.get(),
             #[cfg(feature = "clipboard")]
             &self.clipboard_hotkey.borrow(),
+            #[cfg(feature = "lan-share")]
+            self.lan_share_hotkey.borrow().as_deref(),
         );
         self.tray.set_menu(Some(Box::new(menu)));
     }
@@ -111,6 +126,18 @@ impl TrayController {
         self.clipboard_enabled.set(enabled);
         self.clipboard_paused.set(paused);
         *self.clipboard_hotkey.borrow_mut() = hotkey.to_string();
+        self.refresh_menu(history, hotkeys);
+    }
+
+    #[cfg(feature = "lan-share")]
+    pub fn set_lan_share_state(
+        &self,
+        history: &MemoryHistory,
+        hotkeys: &HotkeyConfig,
+        enabled: bool,
+        hotkey: &str,
+    ) {
+        *self.lan_share_hotkey.borrow_mut() = enabled.then(|| hotkey.to_owned());
         self.refresh_menu(history, hotkeys);
     }
 
@@ -148,6 +175,7 @@ fn build_tray_menu(
     #[cfg(feature = "clipboard")] clipboard_enabled: bool,
     #[cfg(feature = "clipboard")] clipboard_paused: bool,
     #[cfg(feature = "clipboard")] clipboard_hotkey: &str,
+    #[cfg(feature = "lan-share")] lan_share_hotkey: Option<&str>,
 ) -> Menu {
     let fg = if is_system_dark_mode() {
         [235, 237, 242, 255]
@@ -214,6 +242,17 @@ fn build_tray_menu(
             true,
             clipboard_paused,
             None,
+        ));
+    }
+
+    #[cfg(feature = "lan-share")]
+    if let Some(hotkey) = lan_share_hotkey {
+        let _ = menu.append(&IconMenuItem::with_id(
+            MENU_LAN_SHARE,
+            "局域网互传",
+            true,
+            make_menu_icon(IconKind::Share, fg),
+            parse_accelerator(hotkey),
         ));
     }
 

@@ -6,6 +6,8 @@ use global_hotkey::GlobalHotKeyManager;
 #[cfg(feature = "clipboard")]
 use inkcap_core::ClipboardConfig;
 use inkcap_core::HotkeyConfig;
+#[cfg(feature = "lan-share")]
+use inkcap_core::LanShareConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyAction {
@@ -19,6 +21,8 @@ pub enum HotkeyAction {
     Record,
     #[cfg(feature = "clipboard")]
     ClipboardHistory,
+    #[cfg(feature = "lan-share")]
+    LanShare,
 }
 
 pub struct HotkeyController {
@@ -32,6 +36,7 @@ impl HotkeyController {
     pub fn new(
         cfg: &HotkeyConfig,
         #[cfg(feature = "clipboard")] clipboard_cfg: &ClipboardConfig,
+        #[cfg(feature = "lan-share")] share_cfg: &LanShareConfig,
     ) -> Result<Self, String> {
         let manager = GlobalHotKeyManager::new()
             .map_err(|e| format!("failed to init global hotkey manager: {e}"))?;
@@ -45,6 +50,8 @@ impl HotkeyController {
             cfg,
             #[cfg(feature = "clipboard")]
             clipboard_cfg,
+            #[cfg(feature = "lan-share")]
+            share_cfg,
         );
         Ok(ctrl)
     }
@@ -53,10 +60,11 @@ impl HotkeyController {
         &mut self,
         cfg: &HotkeyConfig,
         #[cfg(feature = "clipboard")] clipboard_cfg: &ClipboardConfig,
+        #[cfg(feature = "lan-share")] share_cfg: &LanShareConfig,
     ) {
         self.conflicts.clear();
 
-        #[cfg_attr(not(feature = "clipboard"), allow(unused_mut))]
+        #[cfg_attr(not(any(feature = "clipboard", feature = "lan-share")), allow(unused_mut))]
         let mut entries: Vec<(&'static str, &str, HotkeyAction)> = vec![
             ("fullscreen", &cfg.fullscreen, HotkeyAction::Fullscreen),
             ("capture", &cfg.capture, HotkeyAction::Capture),
@@ -87,6 +95,11 @@ impl HotkeyController {
                 &clipboard_cfg.hotkey,
                 HotkeyAction::ClipboardHistory,
             ));
+        }
+
+        #[cfg(feature = "lan-share")]
+        if share_cfg.enabled {
+            entries.push(("lan_share", &share_cfg.hotkey, HotkeyAction::LanShare));
         }
 
         let mut desired = Vec::with_capacity(entries.len());

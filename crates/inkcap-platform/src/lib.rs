@@ -9,6 +9,9 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+#[cfg(feature = "lan-share")]
+pub mod share;
+
 #[derive(Debug, Error)]
 pub enum PlatformError {
     #[error("screen capture failed: {0}")]
@@ -382,18 +385,52 @@ pub fn pasteboard_change_count() -> i64 {
 }
 
 #[cfg(feature = "clipboard")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct PasteboardLimits {
+    png_bytes: usize,
+    raw_bytes: usize,
+    pixels: usize,
+    edge: u32,
+}
+
+#[cfg(feature = "clipboard")]
+impl PasteboardLimits {
+    fn history(max_image_bytes: usize) -> Self {
+        // History can resize oversized PNGs before storage. Zero means unlimited.
+        let bytes = if max_image_bytes == 0 {
+            usize::MAX
+        } else {
+            max_image_bytes
+        };
+        let raw_bytes = bytes.saturating_mul(6);
+        Self {
+            png_bytes: bytes.saturating_mul(2),
+            raw_bytes,
+            pixels: raw_bytes / 4,
+            edge: u32::MAX,
+        }
+    }
+}
+
+#[cfg(feature = "clipboard")]
 pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
+    pasteboard_snapshot(PasteboardLimits::history(max_image_bytes))
+}
+
+#[cfg(feature = "clipboard")]
+fn pasteboard_snapshot(limits: PasteboardLimits) -> PasteboardSnapshot {
     #[cfg(target_os = "macos")]
     {
-        macos::clipboard_ext::read_pasteboard_snapshot(max_image_bytes)
+        macos::clipboard_ext::snapshot(limits)
     }
     #[cfg(target_os = "windows")]
     {
-        windows::clipboard_ext::read_pasteboard_snapshot(max_image_bytes)
+        windows::clipboard_ext::snapshot(limits)
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
-        let _ = max_image_bytes;
+        let _ = limits;
         PasteboardSnapshot::Empty
     }
 }

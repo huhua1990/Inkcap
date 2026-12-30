@@ -10,6 +10,18 @@ path = "src/main.rs"
 
 [features]
 default = []
+full = ["clipboard", "lan-share"]
+lan-share = [
+    "dep:inkcap-share",
+    "dep:tempfile",
+    "dep:serde_json",
+    "dep:image",
+    "dep:base64",
+    "inkcap-core/lan-share",
+    "inkcap-platform/lan-share",
+    "inkcap-render/lan-share",
+    "inkcap-ui-web/lan-share",
+]
 clipboard = [
     "dep:inkcap-clipboard",
     "dep:chrono",
@@ -20,6 +32,10 @@ clipboard = [
 ]
 
 [dependencies]
+tempfile = { version = "3", optional = true }
+inkcap-share = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 inkcap-core.workspace = true
 inkcap-clipboard = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }

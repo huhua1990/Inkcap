@@ -24,6 +24,8 @@ pub enum IconKind {
     Copy,
     Edit,
     Trash,
+    #[cfg(feature = "lan-share")]
+    Share,
     FloppySave,
     OcrAFrame,
     SelectPointer,
@@ -87,6 +89,18 @@ pub fn draw_icon(
     };
 
     match icon {
+        #[cfg(feature = "lan-share")]
+        IconKind::Share => {
+            let mut path = PathBuilder::new();
+            path.move_to(cx - 6.5 * u, cy - 1.0 * u);
+            path.line_to(cx + 6.5 * u, cy - 6.5 * u);
+            path.line_to(cx + 1.0 * u, cy + 6.5 * u);
+            path.line_to(cx - 1.0 * u, cy + u);
+            path.close();
+            path.move_to(cx - u, cy + u);
+            path.line_to(cx + 6.5 * u, cy - 6.5 * u);
+            stroke_path(&mut pixmap, path, &stroke);
+        }
         IconKind::Rect => {
             if let Some(p) = rounded_rect_path(cx - 6.0 * u, cy - 4.8 * u, 12.0 * u, 9.6 * u, 2.0 * u) {
                 pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);

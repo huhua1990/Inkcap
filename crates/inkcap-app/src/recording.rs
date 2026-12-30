@@ -10,6 +10,7 @@ pub(super) fn spawn_recorder_subprocess(
     scale: f64,
     rec_opts: RecordOverlayOptions,
     config: &AppConfig,
+    #[cfg(feature = "lan-share")] proxy: &tao::event_loop::EventLoopProxy<crate::AppEvent>,
 ) -> Result<Child, String> {
     let exe_dir = std::env::current_exe()
         .map_err(|e| format!("current_exe failed: {e}"))?
@@ -86,6 +87,50 @@ pub(super) fn spawn_recorder_subprocess(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("spawn {} failed: {e}", bin_path.display()))
+    #[cfg(feature = "lan-share")]
+    if config.lan_share.enabled {
+        cmd.arg("--lan-share").stdout(std::process::Stdio::piped());
+    }
+
+    let child = cmd.spawn()
+        .map_err(|e| format!("spawn {} failed: {e}", bin_path.display()))?;
+    #[cfg(feature = "lan-share")]
+    let mut child = child;
+    #[cfg(feature = "lan-share")]
+    if let Some(stdout) = child.stdout.take() {
+        let proxy = proxy.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = read_shared_export(stdout) {
+                let action = crate::share_ctrl::Action::File(path);
+                let _ = proxy.send_event(crate::AppEvent::Share(action));
+            }
+        });
+    }
+    Ok(child)
+}
+
+// The recorder writes a single UTF-8 path on successful share. EOF frames the
+// message so spaces and newlines in directory names survive the round trip.
+#[cfg(feature = "lan-share")]
+fn read_shared_export(stdout: impl std::io::Read) -> Option<std::path::PathBuf> {
+    use std::io::Read;
+    let mut message = String::new();
+    stdout.take(128 * 1024).read_to_string(&mut message).ok()?;
+    let path = std::path::PathBuf::from(message.strip_prefix("INKCAP_SHARE:")?.strip_suffix('\0')?);
+    let ext = path.extension()?.to_str()?;
+    (matches!(ext, "mp4" | "gif") && path.is_file()).then_some(path)
+}
+
+#[cfg(all(test, feature = "lan-share"))]
+#[test]
+fn only_complete_share_messages_select_an_existing_export() {
+    let path = std::env::temp_dir().join(format!("录屏 测试-{}.gif", std::process::id()));
+    let file = std::fs::File::create_new(&path).unwrap();
+    let message = format!("INKCAP_SHARE:{}\0", path.display());
+    assert_eq!(read_shared_export(message.as_bytes()), Some(path.clone()));
+    assert!(read_shared_export(&message.as_bytes()[..message.len() - 1]).is_none());
+    assert!(read_shared_export(path.to_string_lossy().as_bytes()).is_none());
+    drop(file);
+    std::fs::remove_file(path).unwrap();
+    assert!(read_shared_export(message.as_bytes()).is_none());
 }
