@@ -79,6 +79,7 @@ mod tests {
                 img_logical_h: 200.0,
                 zoom: 1.0,
                 hovered_color: Some([248, 249, 250, 255]),
+                color_copy_format: inkcap_core::ColorCopyFormat::Hex,
                 scene: &scene,
                 draft: None,
                 active_tool: Some(ToolKind::Shape),

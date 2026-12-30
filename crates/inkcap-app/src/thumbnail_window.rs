@@ -49,14 +49,21 @@ impl ThumbnailSession {
         } else {
             (36.0, 420.0)
         };
-        let win = WindowBuilder::new()
+        #[cfg_attr(target_os = "windows", allow(unused_mut))]
+        let mut builder = WindowBuilder::new()
             .with_title("Inkcap Thumbnail")
             .with_decorations(false)
-            .with_transparent(true)
             .with_always_on_top(true)
             .with_resizable(false)
             .with_position(LogicalPosition::new(pos_x, pos_y))
-            .with_inner_size(LogicalSize::new(THUMB_W, THUMB_H))
+            .with_inner_size(LogicalSize::new(THUMB_W, THUMB_H));
+        // On Windows, softbuffer writes alpha=0 (0x00RRGGBB); enabling DWM transparency causes
+        // premultiplied additive blending with the desktop behind the card.
+        #[cfg(not(target_os = "windows"))]
+        {
+            builder = builder.with_transparent(true);
+        }
+        let win = builder
             .build(event_loop)
             .map_err(|e| format!("thumbnail window failed: {e}"))?;
 

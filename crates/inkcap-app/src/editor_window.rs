@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use inkcap_core::{
-    AiPreset, Annotation, PenSubTool, Point, PrivacySubTool, Rect, SceneGraph, ShapeSubTool,
-    ToolKind, ToolStyleMemory, PRESET_COLORS,
+    AiPreset, Annotation, ColorCopyFormat, PenSubTool, Point, PrivacySubTool, Rect, SceneGraph,
+    ShapeSubTool, ToolKind, ToolStyleMemory, PRESET_COLORS,
 };
 use inkcap_platform::{configure_editor_window, is_system_dark_mode, set_window_topmost};
 use inkcap_render::editor::EditorRenderCache;
@@ -26,7 +26,7 @@ pub enum EditorAction {
     None,
     Redraw,
     CopyAndClose,
-    CopyColor(String),
+    CopyColor([u8; 3]),
     #[cfg(feature = "lan-share")]
     Share,
     SaveAndClose,
@@ -211,9 +211,14 @@ impl ShottrEditorSession {
         (out, self.img_w, self.img_h)
     }
 
-    pub fn current_hex(&self) -> String {
+    pub fn current_rgb(&self) -> [u8; 3] {
         let c = self.hovered_color.unwrap_or([248, 249, 250, 255]);
-        format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+        [c[0], c[1], c[2]]
+    }
+
+    #[allow(dead_code)]
+    pub fn current_color_string(&self, fmt: ColorCopyFormat) -> String {
+        fmt.format_copy(self.current_rgb())
     }
 
     fn viewport(&self) -> Rect {
@@ -270,7 +275,12 @@ impl ShottrEditorSession {
         );
     }
 
-    pub fn redraw(&mut self, presets: &[AiPreset], text_renderer: &TextRenderer) {
+    pub fn redraw(
+        &mut self,
+        presets: &[AiPreset],
+        color_copy_format: ColorCopyFormat,
+        text_renderer: &TextRenderer,
+    ) {
         let phys = self.window.inner_size();
         let (Some(width), Some(height)) =
             (NonZeroU32::new(phys.width), NonZeroU32::new(phys.height))
@@ -301,6 +311,7 @@ impl ShottrEditorSession {
             img_logical_h: self.img_logical_h,
             zoom: self.zoom,
             hovered_color: self.hovered_color,
+            color_copy_format,
             scene: &self.scene,
             draft: self.draft.as_ref(),
             active_tool: self.active_tool,
@@ -461,6 +472,7 @@ impl ShottrEditorSession {
                 ToolKind::Text => {
                     self.scene.selected_index = None;
                     self.text_input = Some((img_pt, String::new()));
+                    self.sync_ime_position();
                     EditorAction::Redraw
                 }
                 _ => {
@@ -494,6 +506,7 @@ impl ShottrEditorSession {
                 }) {
                     self.editing_label = Some(idx);
                     self.text_input = Some((*pos, text.clone()));
+                    self.sync_ime_position();
                     return EditorAction::Redraw;
                 }
                 self.last_label_click = Some((now, pt, idx));
@@ -567,7 +580,7 @@ impl ShottrEditorSession {
                         self.adjust_zoom(if *ch == "-" { -0.1 } else { 0.1 });
                         return EditorAction::Redraw;
                     }
-                    "c" => return EditorAction::CopyColor(self.current_hex()),
+                    "c" => return EditorAction::CopyColor(self.current_rgb()),
                     _ if command => return EditorAction::None,
                     _ => {}
                 }
@@ -584,7 +597,12 @@ impl ShottrEditorSession {
                 Key::Backspace => {
                     text.pop();
                 }
+                // On Windows, WM_CHAR + WM_IME_COMPOSITION in editor_subclass_proc is the
+                // authoritative source for all printable text (physical keys, SendInput Unicode,
+                // and Chinese IME) so we avoid double insertion here.
+                #[cfg(not(target_os = "windows"))]
                 Key::Space => text.push(' '),
+                #[cfg(not(target_os = "windows"))]
                 Key::Character(s) => text.push_str(s),
                 _ => return EditorAction::None,
             }
@@ -613,7 +631,7 @@ impl ShottrEditorSession {
                 self.scene.finish_move();
                 EditorAction::Redraw
             }
-            Key::Tab => EditorAction::CopyColor(self.current_hex()),
+            Key::Tab => EditorAction::CopyColor(self.current_rgb()),
             Key::Escape => {
                 if self.ai_menu_open {
                     self.ai_menu_open = false;
@@ -703,7 +721,7 @@ impl ShottrEditorSession {
             EditorHitTarget::Share => EditorAction::Share,
             EditorHitTarget::Save => EditorAction::SaveAndClose,
             EditorHitTarget::CopyDone => EditorAction::CopyAndClose,
-            EditorHitTarget::ColorReadout => EditorAction::CopyColor(self.current_hex()),
+            EditorHitTarget::ColorReadout => EditorAction::CopyColor(self.current_rgb()),
             EditorHitTarget::SubShape(s) => {
                 self.styles.shape_sub = s;
                 EditorAction::Redraw
@@ -739,6 +757,40 @@ impl ShottrEditorSession {
             EditorHitTarget::WindowMinimize => EditorAction::Minimize,
             EditorHitTarget::WindowMaximize => EditorAction::ToggleMaximize,
             EditorHitTarget::WindowClose => EditorAction::Close,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn on_text_input(&mut self, text: &str) -> EditorAction {
+        let Some((_, buf)) = self.text_input.as_mut() else {
+            return EditorAction::None;
+        };
+        let mut changed = false;
+        for ch in text.chars() {
+            if !ch.is_control() {
+                buf.push(ch);
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_ime_position();
+            EditorAction::Redraw
+        } else {
+            EditorAction::None
+        }
+    }
+
+    fn sync_ime_position(&self) {
+        #[cfg(target_os = "windows")]
+        if let Some((pos, _)) = &self.text_input {
+            let win_w = self.window.inner_size().width as f64 / self.scale_factor;
+            let win_h = self.window.inner_size().height as f64 / self.scale_factor;
+            let wx = (self.layout.image_rect.x + pos.x * self.layout.display_scale)
+                .clamp(6.0, (win_w - 40.0).max(6.0));
+            let wy = (self.layout.image_rect.y + pos.y * self.layout.display_scale + 26.0)
+                .clamp(EditorLayout::TOOLBAR_H, (win_h - 20.0).max(EditorLayout::TOOLBAR_H));
+            self.window
+                .set_ime_position(tao::dpi::LogicalPosition::new(wx, wy));
         }
     }
 

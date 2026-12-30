@@ -218,10 +218,12 @@ fn run_inner(
         ah.stop();
     }
 
-    let finalize_ok = if let Ok(mut e) = enc.lock() {
-        e.finalize().is_ok()
+    let (finalize_ok, encoded_dur) = if let Ok(mut e) = enc.lock() {
+        let ok = e.finalize().is_ok();
+        let dur = e.recorded_duration_sec();
+        (ok, dur)
     } else {
-        false
+        (false, 0.0)
     };
     drop(enc);
 
@@ -231,7 +233,14 @@ fn run_inner(
     }
 
     // Open pure Win32 zero-letterbox start/end trim & export modal.
-    let duration_sec = (state.media_time_100ns() as f64 / 10_000_000.0).max(0.2);
+    // Prefer the encoder's actual video timeline duration over wall-clock elapsed time
+    // (which includes WGC startup and Finalize latency).
+    let duration_sec = if encoded_dur > 0.05 {
+        encoded_dur
+    } else {
+        state.media_time_100ns() as f64 / 10_000_000.0
+    }
+    .max(0.2);
     trim_modal::run_trim_modal(raw_mp4, out_w, out_h, duration_sec, opts);
 
     // Always clean up temporary raw recording on exit.

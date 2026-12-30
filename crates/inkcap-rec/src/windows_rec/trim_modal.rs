@@ -793,6 +793,48 @@ fn mean_frame_diff(a: &[u8], b: &[u8], w: u32, h: u32) -> f64 {
     if cnt == 0 { 255.0 } else { sum as f64 / cnt as f64 }
 }
 
+/// Convert a real time span in seconds into one or more GIF frame delays (centiseconds),
+/// accumulating fractional rounding residual so total duration stays accurate across many frames.
+fn split_delay_cs(span_sec: f64, remainder_cs: &mut f64, min_cs: u16) -> Vec<u16> {
+    const MAX_CHUNK_CS: u64 = 60_000;
+    let exact_cs = span_sec.max(0.0) * 100.0 + *remainder_cs;
+    let mut total = (exact_cs.round() as i64).max(i64::from(min_cs)) as u64;
+    *remainder_cs = exact_cs - total as f64;
+    let mut out = Vec::new();
+    while total > MAX_CHUNK_CS {
+        out.push(MAX_CHUNK_CS as u16);
+        total -= MAX_CHUNK_CS;
+    }
+    if total > 0 {
+        out.push(total as u16);
+    }
+    out
+}
+
+fn write_gif_span(
+    enc: &mut GifEncoder<File>,
+    gw: u16,
+    gh: u16,
+    rgba: &mut [u8],
+    span_sec: f64,
+    remainder_cs: &mut f64,
+) -> Result<(), String> {
+    let delays = split_delay_cs(span_sec, remainder_cs, 2);
+    if delays.len() == 1 {
+        let mut frame = GifFrame::from_rgba_speed(gw, gh, rgba, 12);
+        frame.delay = delays[0];
+        enc.write_frame(&frame).map_err(|e| format!("write GIF: {e}"))?;
+    } else {
+        for delay in delays {
+            let mut copy = rgba.to_vec();
+            let mut frame = GifFrame::from_rgba_speed(gw, gh, &mut copy, 12);
+            frame.delay = delay;
+            enc.write_frame(&frame).map_err(|e| format!("write GIF: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<(), String> {
     let (reader, w, h) = create_rgb32_reader(src).ok_or_else(|| "open reader for GIF failed".to_string())?;
     let max_edge = 800.0;
@@ -805,7 +847,7 @@ fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<()
         .map_err(|e| format!("gif encoder: {e}"))?;
     enc.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
 
-    let target_step = 1.0 / 12.0; // 12 fps
+    let target_step = 1.0 / 12.0; // 12 fps sampling grid
     let start_100ns = (start_sec.max(0.0) * 10_000_000.0) as i64;
     let end_100ns = (end_sec.max(start_sec + 0.1) * 10_000_000.0) as i64;
     unsafe {
@@ -816,14 +858,18 @@ fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<()
 
     let mut next_sample_t = start_sec;
     let mut prev_rgba: Option<Vec<u8>> = None;
-    let mut pending_delay_cs: u16 = 0;
+    let mut prev_start_sec = start_sec;
+    let mut remainder_cs = 0.0f64;
 
     while let Some((ts, s)) = read_clip_sample(&reader, start_100ns, end_100ns)? {
         let sec = ts as f64 / 10_000_000.0;
-        if sec + 0.005 < next_sample_t {
+        if prev_rgba.is_some() && sec + 0.005 < next_sample_t {
             continue;
         }
-        next_sample_t = sec + target_step;
+        // Advance on a fixed 12fps grid to avoid drifting with source frame cadence.
+        while next_sample_t <= sec + 0.005 {
+            next_sample_t += target_step;
+        }
 
         let buf = unsafe { s.ConvertToContiguousBuffer() }.map_err(|e| e.to_string())?;
         let mut ptr = std::ptr::null_mut();
@@ -852,24 +898,24 @@ fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<()
         }
         unsafe { buf.Unlock() }.map_err(|e| e.to_string())?;
 
-        // Deduplicate near-identical static frames by extending previous frame delay.
+        // Deduplicate near-identical static frames while preserving their real elapsed duration.
         if let Some(ref mut prev) = prev_rgba {
             if mean_frame_diff(prev, &rgba, gw, gh) < 1.8 {
-                pending_delay_cs = pending_delay_cs.saturating_add(8);
                 continue;
             }
-            let mut frame = GifFrame::from_rgba_speed(gw as u16, gh as u16, prev, 12);
-            frame.delay = pending_delay_cs.max(8);
-            enc.write_frame(&frame).map_err(|e| format!("write GIF: {e}"))?;
+            let span = (sec - prev_start_sec).max(0.0);
+            write_gif_span(&mut enc, gw as u16, gh as u16, prev, span, &mut remainder_cs)?;
+            prev_rgba = Some(rgba);
+            prev_start_sec = sec;
+        } else {
+            prev_rgba = Some(rgba);
+            prev_start_sec = start_sec.min(sec);
         }
-        prev_rgba = Some(rgba);
-        pending_delay_cs = 8; // ~12fps
     }
 
     if let Some(mut last) = prev_rgba {
-        let mut frame = GifFrame::from_rgba_speed(gw as u16, gh as u16, &mut last, 12);
-        frame.delay = pending_delay_cs.max(8);
-        enc.write_frame(&frame).map_err(|e| format!("write GIF: {e}"))?;
+        let span = (end_sec - prev_start_sec).max(target_step);
+        write_gif_span(&mut enc, gw as u16, gh as u16, &mut last, span, &mut remainder_cs)?;
     } else {
         return Err("no GIF frames in selection".into());
     }

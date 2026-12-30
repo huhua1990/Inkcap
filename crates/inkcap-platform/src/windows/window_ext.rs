@@ -1,5 +1,6 @@
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -25,17 +26,21 @@ use windows::Win32::System::Threading::{
     CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
 };
 use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::Input::Ime::{
+    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_RESULTSTR,
+};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, FileOpenDialog, IFileOpenDialog, RemoveWindowSubclass, SetWindowSubclass,
     ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongW, GetWindowRect, IsZoomed, SetLayeredWindowAttributes, SetWindowLongW,
-    SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA,
-    NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
+    LWA_ALPHA, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_CHAR, WM_IME_COMPOSITION, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 
 use crate::PlatformError;
@@ -45,6 +50,84 @@ const RESIZE_BORDER_PX: i32 = 6;
 
 // Keep single-instance mutex handle alive for the entire process lifetime.
 static SINGLE_INSTANCE_HANDLE: OnceLock<isize> = OnceLock::new();
+
+type EditorTextHandler = Box<dyn Fn(String) + Send + Sync + 'static>;
+static EDITOR_TEXT_HANDLER: OnceLock<Mutex<Option<EditorTextHandler>>> = OnceLock::new();
+static PENDING_HIGH_SURROGATE: AtomicU16 = AtomicU16::new(0);
+
+pub fn set_editor_text_handler(handler: impl Fn(String) + Send + Sync + 'static) {
+    let slot = EDITOR_TEXT_HANDLER.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(Box::new(handler));
+    }
+}
+
+fn emit_editor_text(text: String) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(slot) = EDITOR_TEXT_HANDLER.get() {
+        if let Ok(guard) = slot.lock() {
+            if let Some(cb) = guard.as_ref() {
+                cb(text);
+            }
+        }
+    }
+}
+
+fn decode_wm_char(unit: u16, pending_surrogate: &AtomicU16) -> Option<String> {
+    if (0xD800..=0xDBFF).contains(&unit) {
+        pending_surrogate.store(unit, Ordering::Relaxed);
+        return None;
+    }
+    if (0xDC00..=0xDFFF).contains(&unit) {
+        let hi = pending_surrogate.swap(0, Ordering::Relaxed);
+        if hi == 0 {
+            return None;
+        }
+        return char::decode_utf16([hi, unit])
+            .next()
+            .and_then(Result::ok)
+            .map(|c| c.to_string());
+    }
+    pending_surrogate.store(0, Ordering::Relaxed);
+    if unit >= 0x20 && unit != 0x7F {
+        char::from_u32(unit as u32).map(|c| c.to_string())
+    } else {
+        None
+    }
+}
+
+unsafe fn read_ime_result_string(hwnd: HWND) -> Option<String> {
+    let himc = ImmGetContext(hwnd);
+    if himc.is_invalid() {
+        return None;
+    }
+    let bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, None, 0);
+    let result = if bytes > 0 {
+        let mut buf = vec![0u16; (bytes as usize) / 2];
+        let written = ImmGetCompositionStringW(
+            himc,
+            GCS_RESULTSTR,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            (buf.len() * 2) as u32,
+        );
+        if written > 0 {
+            buf.truncate((written as usize) / 2);
+            let s: String = String::from_utf16_lossy(&buf)
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            (!s.is_empty()).then_some(s)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let _ = ImmReleaseContext(hwnd, himc);
+    result
+}
 
 #[inline]
 fn to_hwnd(ptr: *mut c_void) -> Option<HWND> {
@@ -130,6 +213,39 @@ pub fn configure_pin_window(hwnd_ptr: *mut c_void) {
 
 pub fn configure_thumbnail_window(hwnd_ptr: *mut c_void) {
     configure_pin_window(hwnd_ptr);
+}
+
+/// Configure a click-through, non-activating toast window compatible with GDI/softbuffer BitBlt.
+/// Must be called while the window is hidden; do NOT follow with `tao`'s `set_visible(true)` or
+/// `set_ignore_cursor_events(true)` because `WindowFlags::apply_diff` overwrites `GWL_EXSTYLE`.
+pub fn configure_feedback_window(hwnd_ptr: *mut c_void) {
+    let Some(hwnd) = to_hwnd(hwnd_ptr) else { return };
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex | WS_EX_TOOLWINDOW.0 as i32
+                | WS_EX_TOPMOST.0 as i32
+                | WS_EX_NOACTIVATE.0 as i32
+                | WS_EX_LAYERED.0 as i32
+                | WS_EX_TRANSPARENT.0 as i32,
+        );
+        // Without SetLayeredWindowAttributes, WS_EX_LAYERED windows render as uninitialized black
+        // when presented via GDI BitBlt (softbuffer).
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        set_corner_preference(hwnd, DWMWCP_ROUND.0);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
 }
 
 #[cfg(feature = "clipboard")]
@@ -271,7 +387,28 @@ unsafe extern "system" fn editor_subclass_proc(
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
+        WM_IME_COMPOSITION => {
+            if (lparam.0 as u32 & GCS_RESULTSTR.0) != 0 {
+                if let Some(text) = read_ime_result_string(hwnd) {
+                    emit_editor_text(text);
+                }
+                let rest = (lparam.0 as u32) & !GCS_RESULTSTR.0;
+                if rest == 0 {
+                    return LRESULT(0);
+                }
+                return DefSubclassProc(hwnd, msg, wparam, LPARAM(rest as isize));
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_CHAR => {
+            if let Some(text) = decode_wm_char(wparam.0 as u16, &PENDING_HIGH_SURROGATE) {
+                emit_editor_text(text);
+            }
+            // Always forward WM_CHAR to tao so KeyEventBuilder pairs it with WM_KEYDOWN.
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
         WM_NCDESTROY => {
+            PENDING_HIGH_SURROGATE.store(0, Ordering::Relaxed);
             let _ = RemoveWindowSubclass(hwnd, Some(editor_subclass_proc), EDITOR_SUBCLASS_ID);
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }

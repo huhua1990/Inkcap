@@ -182,10 +182,7 @@ impl OverlaySession {
         let px = disp
             .frame
             .pixel_at_logical(disp.state.cursor.x, disp.state.cursor.y)?;
-        Some(match fmt {
-            ColorCopyFormat::Hex => format!("#{:02X}{:02X}{:02X}", px[0], px[1], px[2]),
-            ColorCopyFormat::Rgb => format!("{}, {}, {}", px[0], px[1], px[2]),
-        })
+        Some(fmt.format_copy([px[0], px[1], px[2]]))
     }
 }
 

@@ -25,10 +25,11 @@ use crate::{
 };
 
 pub use window_ext::{
-    acquire_single_instance, configure_editor_window, configure_overlay_window,
-    configure_pin_window, configure_standard_dark_titlebar, configure_thumbnail_window,
-    is_system_dark_mode, open_keyboard_shortcuts_settings, pick_folder_dialog, set_window_alpha,
-    set_window_topmost, signal_recorder_stop, sync_launch_at_login,
+    acquire_single_instance, configure_editor_window, configure_feedback_window,
+    configure_overlay_window, configure_pin_window, configure_standard_dark_titlebar,
+    configure_thumbnail_window, is_system_dark_mode, open_keyboard_shortcuts_settings,
+    pick_folder_dialog, set_editor_text_handler, set_window_alpha, set_window_topmost,
+    signal_recorder_stop, sync_launch_at_login,
 };
 
 #[cfg(feature = "clipboard")]

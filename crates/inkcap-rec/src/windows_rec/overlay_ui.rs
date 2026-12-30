@@ -14,10 +14,12 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-    EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FONT_CHARSET, FONT_CLIP_PRECISION,
-    FONT_OUTPUT_PRECISION, FONT_QUALITY, PAINTSTRUCT, PS_DASH, PS_SOLID, TRANSPARENT,
+    EndPaint, FillRect, GetMonitorInfoW, InvalidateRect, LineTo, MonitorFromRect, MoveToEx,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
+    FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, PS_DASH, PS_SOLID, TRANSPARENT,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -43,10 +45,45 @@ struct HudContext {
     state: Arc<SharedRecState>,
     raw_mp4: PathBuf,
     has_audio: bool,
+    scale: f64,
     btn_sys: RECT,
     btn_mic: RECT,
     btn_pause: RECT,
     btn_stop: RECT,
+}
+
+#[inline]
+fn scale_px(logical: i32, scale: f64) -> i32 {
+    (logical as f64 * scale).round() as i32
+}
+
+/// Place the recording HUD centered on `phys_rect`, clamped inside `work_area` (excluding taskbar).
+/// Prefers above `phys_rect`, then below it; for full-screen or tall captures that leave no room
+/// outside, docks inside the visible bottom edge of `work_area`.
+fn compute_hud_position(
+    phys_rect: RECT,
+    work_area: RECT,
+    hud_w: i32,
+    hud_h: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let min_x = work_area.left + margin;
+    let max_x = (work_area.right - hud_w - margin).max(min_x);
+    let raw_x = phys_rect.left + ((phys_rect.right - phys_rect.left) - hud_w) / 2;
+    let hx = raw_x.clamp(min_x, max_x);
+
+    let min_y = work_area.top + margin;
+    let max_y = (work_area.bottom - hud_h - margin).max(min_y);
+    let above_y = phys_rect.top - hud_h - margin;
+    let below_y = phys_rect.bottom + margin;
+    let hy = if above_y >= min_y {
+        above_y
+    } else if below_y + hud_h <= work_area.bottom - margin {
+        below_y
+    } else {
+        max_y
+    };
+    (hx, hy.clamp(min_y, max_y))
 }
 
 fn loword(v: usize) -> i32 {
@@ -200,37 +237,58 @@ pub fn run_recording_ui(
     raw_mp4: PathBuf,
     has_audio: bool,
 ) {
-    let hud_w = if has_audio { 376 } else { 256 };
-    let hud_h = 42;
+    let (work_area, scale) = unsafe {
+        let hmon = MonitorFromRect(&phys_rect, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            mi.rcWork
+        } else {
+            phys_rect
+        };
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+        let s = (dpi_x as f64 / 96.0).clamp(1.0, 4.0);
+        (work, s)
+    };
+
+    let s = |v: i32| scale_px(v, scale);
+    let hud_w = s(if has_audio { 376 } else { 256 });
+    let hud_h = s(42);
+    let pad_y = s(8);
     let btn_stop = RECT {
-        left: hud_w - 64,
-        top: 8,
-        right: hud_w - 8,
-        bottom: hud_h - 8,
+        left: hud_w - s(64),
+        top: pad_y,
+        right: hud_w - s(8),
+        bottom: hud_h - pad_y,
     };
     let btn_pause = RECT {
-        left: btn_stop.left - 58,
-        top: 8,
-        right: btn_stop.left - 6,
-        bottom: hud_h - 8,
+        left: btn_stop.left - s(58),
+        top: pad_y,
+        right: btn_stop.left - s(6),
+        bottom: hud_h - pad_y,
     };
     let btn_mic = RECT {
-        left: btn_pause.left - 56,
-        top: 8,
-        right: btn_pause.left - 6,
-        bottom: hud_h - 8,
+        left: btn_pause.left - s(56),
+        top: pad_y,
+        right: btn_pause.left - s(6),
+        bottom: hud_h - pad_y,
     };
     let btn_sys = RECT {
-        left: btn_mic.left - 56,
-        top: 8,
-        right: btn_mic.left - 6,
-        bottom: hud_h - 8,
+        left: btn_mic.left - s(56),
+        top: pad_y,
+        right: btn_mic.left - s(6),
+        bottom: hud_h - pad_y,
     };
 
     let ctx = Arc::new(HudContext {
         state: state.clone(),
         raw_mp4,
         has_audio,
+        scale,
         btn_sys,
         btn_mic,
         btn_pause,
@@ -287,6 +345,7 @@ pub fn run_recording_ui(
                     let mb = ctx.state.written_bytes.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
 
                     // Recording status dot
+                    let s = |v: i32| scale_px(v, ctx.scale);
                     let dot_brush = CreateSolidBrush(if paused {
                         COLORREF(0x000A_9FFF) // amber
                     } else {
@@ -295,14 +354,14 @@ pub fn run_recording_ui(
                     let dot_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0024_1F1C));
                     let op = SelectObject(hdc, dot_pen.into());
                     let ob = SelectObject(hdc, dot_brush.into());
-                    let _ = Ellipse(hdc, 14, 16, 24, 26);
+                    let _ = Ellipse(hdc, s(14), s(16), s(24), s(26));
                     let _ = SelectObject(hdc, op);
                     let _ = SelectObject(hdc, ob);
                     let _ = DeleteObject(dot_brush.into());
                     let _ = DeleteObject(dot_pen.into());
 
                     let font = CreateFontW(
-                        15,
+                        s(15),
                         0,
                         0,
                         0,
@@ -325,19 +384,20 @@ pub fn run_recording_ui(
                     let mut wide_status = to_wide(&status_str);
                     let status_len = wide_status.len() - 1;
                     let mut trc = RECT {
-                        left: 30,
+                        left: s(30),
                         top: 0,
-                        right: if ctx.has_audio { ctx.btn_sys.left - 4 } else { ctx.btn_pause.left - 4 },
+                        right: if ctx.has_audio { ctx.btn_sys.left - s(4) } else { ctx.btn_pause.left - s(4) },
                         bottom: ps.rcPaint.bottom,
                     };
                     DrawTextW(hdc, &mut wide_status[..status_len], &mut trc, DT_VCENTER | DT_SINGLELINE);
 
+                    let corner = s(8);
                     let draw_btn = |r: RECT, label: &str, fill: COLORREF, fg: COLORREF| {
                         let b = CreateSolidBrush(fill);
                         let p = CreatePen(PS_SOLID, 1, fill);
                         let oldp = SelectObject(hdc, p.into());
                         let oldb = SelectObject(hdc, b.into());
-                        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, 8, 8);
+                        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, corner, corner);
                         let _ = SelectObject(hdc, oldp);
                         let _ = SelectObject(hdc, oldb);
                         let _ = DeleteObject(b.into());
@@ -475,19 +535,15 @@ pub fn run_recording_ui(
             let _ = ShowWindow(bhwnd, SW_SHOWNOACTIVATE);
         }
 
-        let hx = phys_rect.left + ((phys_rect.right - phys_rect.left) - hud_w) / 2;
-        let hy = if phys_rect.top >= hud_h + 16 {
-            phys_rect.top - hud_h - 10
-        } else {
-            phys_rect.bottom + 10
-        };
+        let margin = s(10);
+        let (hx, hy) = compute_hud_position(phys_rect, work_area, hud_w, hud_h, margin);
         let Ok(hud_hwnd) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
             w!("InkcapRecHud"),
             w!("Inkcap Recording"),
             WS_POPUP,
-            hx.max(8),
-            hy.max(8),
+            hx,
+            hy,
             hud_w,
             hud_h,
             None,

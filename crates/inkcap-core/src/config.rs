@@ -209,6 +209,24 @@ pub enum ColorCopyFormat {
     Rgb,
 }
 
+impl ColorCopyFormat {
+    /// Clipboard string representation (HEX `#RRGGBB` or CSS `rgb(r, g, b)`).
+    pub fn format_copy(self, rgb: [u8; 3]) -> String {
+        match self {
+            Self::Hex => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
+            Self::Rgb => format!("rgb({}, {}, {})", rgb[0], rgb[1], rgb[2]),
+        }
+    }
+
+    /// Compact label for narrow HUD/toolbar readouts.
+    pub fn format_compact(self, rgb: [u8; 3]) -> String {
+        match self {
+            Self::Hex => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
+            Self::Rgb => format!("{},{},{}", rgb[0], rgb[1], rgb[2]),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeyConfig {
     #[serde(default = "default_fullscreen_hotkey")]
@@ -669,6 +687,15 @@ mod tests {
         for section in ["clipboard", "lan_share"] {
             assert_eq!(saved[section]["hotkey"].as_str(), Some("Alt+J"));
         }
+    }
+
+    #[test]
+    fn color_copy_format_outputs_hex_and_rgb() {
+        let rgb = [244, 247, 251];
+        assert_eq!(ColorCopyFormat::Hex.format_copy(rgb), "#F4F7FB");
+        assert_eq!(ColorCopyFormat::Hex.format_compact(rgb), "#F4F7FB");
+        assert_eq!(ColorCopyFormat::Rgb.format_copy(rgb), "rgb(244, 247, 251)");
+        assert_eq!(ColorCopyFormat::Rgb.format_compact(rgb), "244,247,251");
     }
 
     #[test]

@@ -245,12 +245,21 @@ fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
             .DuplicateOutput(&device)
             .map_err(|e| format!("DuplicateOutput: {e}"))?;
 
-        let mut frame_info = Default::default();
         let mut resource: Option<IDXGIResource> = None;
         let mut acquired = false;
-        for _ in 0..3 {
-            match dupl.AcquireNextFrame(120, &mut frame_info, &mut resource) {
+        for _ in 0..5 {
+            let mut frame_info = Default::default();
+            resource = None;
+            match dupl.AcquireNextFrame(60, &mut frame_info, &mut resource) {
                 Ok(()) => {
+                    // On first acquisition or pointer-only updates, DXGI may return S_OK with
+                    // LastPresentTime == 0 and an uninitialized zero surface. Release and retry
+                    // so we never copy a black frame or mask the GDI fallback.
+                    if frame_info.LastPresentTime == 0 {
+                        resource = None;
+                        let _ = dupl.ReleaseFrame();
+                        continue;
+                    }
                     acquired = true;
                     break;
                 }
@@ -259,7 +268,7 @@ fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
             }
         }
         if !acquired {
-            return Err("AcquireNextFrame timed out".into());
+            return Err("AcquireNextFrame produced no desktop image update".into());
         }
 
         let result = (|| -> Result<MmapFrameBuffer, String> {

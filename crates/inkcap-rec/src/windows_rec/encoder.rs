@@ -204,6 +204,15 @@ impl MfEncoder {
         self.is_hevc
     }
 
+    /// Actual encoded video timeline duration in seconds (relative to first written frame).
+    pub fn recorded_duration_sec(&self) -> f64 {
+        if self.last_video_ts < 0 {
+            return 0.0;
+        }
+        let frame_dur = (10_000_000i64 / self.fps as i64).max(166_666);
+        (self.last_video_ts + frame_dur) as f64 / 10_000_000.0
+    }
+
     pub fn write_video_bgra(&mut self, bgra: &[u8], ts_100ns: i64) -> Result<(), String> {
         if !self.started {
             return Ok(());

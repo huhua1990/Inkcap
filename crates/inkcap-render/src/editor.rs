@@ -1,6 +1,6 @@
 use inkcap_core::{
-    AiPreset, Annotation, PenSubTool, Point, PrivacySubTool, Rect, SceneGraph, ShapeSubTool,
-    StrokeSize, ToolKind, ToolStyleMemory, PRESET_COLORS,
+    AiPreset, Annotation, ColorCopyFormat, PenSubTool, Point, PrivacySubTool, Rect, SceneGraph,
+    ShapeSubTool, StrokeSize, ToolKind, ToolStyleMemory, PRESET_COLORS,
 };
 use tiny_skia::{Color, FillRule, Paint, PixmapMut, Stroke, Transform};
 
@@ -151,6 +151,7 @@ pub struct EditorRenderState<'a> {
     pub img_logical_h: f64,
     pub zoom: f64,
     pub hovered_color: Option<[u8; 4]>,
+    pub color_copy_format: ColorCopyFormat,
     pub scene: &'a SceneGraph,
     pub draft: Option<&'a Annotation>,
     pub active_tool: Option<ToolKind>,
@@ -940,9 +941,9 @@ fn draw_toolbar(
                 pixmap.stroke_path(&c, &stroke, &Stroke { width: s, ..Stroke::default() }, Transform::identity(), None);
             }
         }
-        let hex_str = format!("#{:02X}{:02X}{:02X}", col[0], col[1], col[2]);
+        let color_str = state.color_copy_format.format_compact([col[0], col[1], col[2]]);
         let color_tx = ((layout.color_ring_pos.x + 15.0) * state.scale_factor) as f32;
-        text.draw_text_vcentered_rgba(buf, pw, ph, color_tx, 18.0 * s, &hex_str, 11.0 * s, theme.text);
+        text.draw_text_vcentered_rgba(buf, pw, ph, color_tx, 18.0 * s, &color_str, 11.0 * s, theme.text);
         text.draw_text_vcentered_rgba(buf, pw, ph, color_tx, 32.5 * s, "Tab 复制色值", 9.6 * s, theme.muted);
     }
 
@@ -1310,6 +1311,7 @@ mod tests {
             img_logical_h: 480.0,
             zoom: 1.0,
             hovered_color: None,
+            color_copy_format: ColorCopyFormat::Hex,
             scene,
             draft: None,
             active_tool: None,

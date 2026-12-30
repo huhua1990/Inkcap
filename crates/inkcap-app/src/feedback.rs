@@ -44,10 +44,19 @@ impl Feedback {
             .build(target)
             .ok()?;
         // SAFETY: the window is live on the event loop thread.
+        #[cfg(target_os = "windows")]
         unsafe {
-            inkcap_platform::configure_thumbnail_window(inkcap_ui_web::window_native_ptr(&window))
+            inkcap_platform::configure_feedback_window(inkcap_ui_web::window_native_ptr(&window))
         };
-        window.set_ignore_cursor_events(true).ok()?;
+        #[cfg(not(target_os = "windows"))]
+        {
+            unsafe {
+                inkcap_platform::configure_thumbnail_window(inkcap_ui_web::window_native_ptr(
+                    &window,
+                ))
+            };
+            window.set_ignore_cursor_events(true).ok()?;
+        }
         let window = Rc::new(window);
         let context = Context::new(window.clone()).ok()?;
         let mut surface = Surface::new(&context, window.clone()).ok()?;
@@ -60,6 +69,30 @@ impl Feedback {
         let theme = EditorTheme::for_dark_mode(inkcap_platform::is_system_dark_mode());
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(&theme.card_bg);
+        }
+        #[cfg(target_os = "windows")]
+        if w > 1 && h > 1 {
+            let blend = |bg: u8, fg: u8, a: u8| -> u8 {
+                let a = a as u16;
+                ((fg as u16 * a + bg as u16 * (255 - a)) / 255) as u8
+            };
+            let border = [
+                blend(theme.card_bg[0], theme.hairline[0], theme.hairline[3]),
+                blend(theme.card_bg[1], theme.hairline[1], theme.hairline[3]),
+                blend(theme.card_bg[2], theme.hairline[2], theme.hairline[3]),
+                255,
+            ];
+            for x in 0..w as usize {
+                pixels[x * 4..x * 4 + 4].copy_from_slice(&border);
+                let bottom = ((h - 1) as usize * w as usize + x) * 4;
+                pixels[bottom..bottom + 4].copy_from_slice(&border);
+            }
+            for y in 0..h as usize {
+                let left = y * w as usize * 4;
+                pixels[left..left + 4].copy_from_slice(&border);
+                let right = (y * w as usize + (w - 1) as usize) * 4;
+                pixels[right..right + 4].copy_from_slice(&border);
+            }
         }
         text.draw_text_centered_rgba(
             &mut pixels,
@@ -78,6 +111,9 @@ impl Feedback {
             expires: Instant::now() + Duration::from_millis(1200),
         };
         feedback.redraw();
+        #[cfg(target_os = "windows")]
+        feedback.window.request_redraw();
+        #[cfg(not(target_os = "windows"))]
         feedback.window.set_visible(true);
         Some(feedback)
     }

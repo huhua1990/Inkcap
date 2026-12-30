@@ -173,6 +173,17 @@ pub unsafe fn configure_thumbnail_window(native_window_ptr: *mut c_void) {
     let _ = native_window_ptr;
 }
 
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_feedback_window(native_window_ptr: *mut c_void) {
+    #[cfg(target_os = "macos")]
+    unsafe { macos::configure_thumbnail_window(native_window_ptr) };
+    #[cfg(target_os = "windows")]
+    windows::configure_feedback_window(native_window_ptr);
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let _ = native_window_ptr;
+}
+
 pub fn configure_standard_dark_titlebar(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "windows")]
     windows::configure_standard_dark_titlebar(native_window_ptr);

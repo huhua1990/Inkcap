@@ -105,6 +105,8 @@ enum AppEvent {
     SettingsIpc(Box<SettingsIpc>),
     OpenSettings,
     SettingsSaved(Saved, Result<Box<AppConfig>, &'static str>),
+    #[cfg(target_os = "windows")]
+    EditorTextInput(String),
     #[cfg(feature = "clipboard")]
     ToggleClipboardPanel,
     #[cfg(feature = "clipboard")]
@@ -161,6 +163,13 @@ fn main() {
     MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let _ = menu_proxy.send_event(AppEvent::Menu(event));
     })));
+    #[cfg(target_os = "windows")]
+    {
+        let text_proxy = proxy.clone();
+        inkcap_platform::windows::set_editor_text_handler(move |text| {
+            let _ = text_proxy.send_event(AppEvent::EditorTextInput(text));
+        });
+    }
 
     let rt = Runtime::new().expect("tokio runtime");
     let platform = DefaultPlatform::default();
@@ -423,7 +432,7 @@ fn main() {
                     return;
                 }
                 if let Some(ed) = editor.as_mut().filter(|ed| ed.window_id() == window_id) {
-                    ed.redraw(&config.ai.presets, &text_renderer);
+                    ed.redraw(&config.ai.presets, config.general.color_copy_format, &text_renderer);
                 } else if let Some(th) = thumbnail.as_mut().filter(|th| th.window_id() == window_id) {
                     th.redraw();
                 } else if let Some(index) = pins.index_for_window(window_id) {
@@ -780,6 +789,7 @@ fn main() {
                     }
                     let login_changed = next.general.launch_at_login != config.general.launch_at_login;
                     let limit_changed = next.general.memory_history_limit != config.general.memory_history_limit;
+                    let color_fmt_changed = next.general.color_copy_format != config.general.color_copy_format;
                     let shortcuts_changed = next.hotkeys != config.hotkeys;
                     #[cfg(feature = "clipboard")]
                     let shortcuts_changed = shortcuts_changed
@@ -833,6 +843,11 @@ fn main() {
                         warning = Some("设置已保存，部分快捷键存在冲突");
                     }
                     config = next;
+                    if color_fmt_changed {
+                        if let Some(ed) = &editor {
+                            ed.window.request_redraw();
+                        }
+                    }
                 }
                 if matches!(kind, Saved::Login) && failure.is_some() {
                     tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
@@ -913,6 +928,14 @@ fn main() {
                     }
                 }
             },
+            #[cfg(target_os = "windows")]
+            Event::UserEvent(AppEvent::EditorTextInput(text)) => {
+                if let Some(ed) = &mut editor {
+                    if ed.on_text_input(&text) == EditorAction::Redraw {
+                        ed.window.request_redraw();
+                    }
+                }
+            }
             #[cfg(feature = "clipboard")]
             Event::UserEvent(AppEvent::ToggleClipboardPanel) => {
                 clipboard_ctrl.toggle_panel(elwt, &proxy, &config.clipboard);
@@ -1446,9 +1469,10 @@ fn main() {
                         match action {
                             EditorAction::None => {}
                             EditorAction::Redraw => ed.window.request_redraw(),
-                            EditorAction::CopyColor(hex) => {
-                                if copied(platform.write_text(&hex)) {
-                                    feedback = Feedback::show(elwt, &text_renderer, &format!("已复制 {hex}"));
+                            EditorAction::CopyColor(rgb) => {
+                                let col = config.general.color_copy_format.format_copy(rgb);
+                                if copied(platform.write_text(&col)) {
+                                    feedback = Feedback::show(elwt, &text_renderer, &format!("已复制 {col}"));
                                 }
                             }
                             #[cfg(feature = "lan-share")]

@@ -741,10 +741,7 @@ fn draw_pixel_loupe(
     }
 
     let center_rgb = display.pixel_at_logical(sm.cursor.x, sm.cursor.y).unwrap_or([0, 122, 255, 255]);
-    let color_str = match color_fmt {
-        ColorCopyFormat::Hex => format!("#{:02X}{:02X}{:02X}", center_rgb[0], center_rgb[1], center_rgb[2]),
-        ColorCopyFormat::Rgb => format!("{},{},{}", center_rgb[0], center_rgb[1], center_rgb[2]),
-    };
+    let color_str = color_fmt.format_compact([center_rgb[0], center_rgb[1], center_rgb[2]]);
     let coord_str = format!("X:{}  Y:{}", cpx.max(0), cpy.max(0));
     let meta_x = (lx * scale) as f32 + 8.0 * s;
     text.draw_text_vcentered_rgba(buf, pw, ph, meta_x, ((ly + 93.0) * scale) as f32, &coord_str, 10.2 * s, [229, 231, 235, 255]);
