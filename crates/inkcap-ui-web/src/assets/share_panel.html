@@ -60,9 +60,9 @@ main header { padding:12px 16px 8px }
 #count { margin-left:7px; color:var(--muted); font-weight:400 }
 .toolbar { flex:none; padding:0 14px 10px; border-bottom:1px solid var(--border); gap:3px }
 .spacer { flex:1 }
-#flow { position:relative; overflow:auto; flex:1; min-height:0; overflow-anchor:none }
-#items { position:relative; margin:0 10px }
-#empty { height:100%; display:grid; place-content:center; justify-items:center; gap:10px; color:var(--muted) }
+#flow { display:flex; flex-direction:column; position:relative; overflow:auto; flex:1; min-height:0; overflow-anchor:none }
+#items { flex:none; position:relative; margin:0 10px }
+#empty { flex:1; min-height:115px; display:grid; place-content:center; justify-items:center; gap:10px; color:var(--muted) }
 svg { width:40px; stroke:var(--accent); fill:none; stroke-width:1.6; stroke-linejoin:round; stroke-linecap:round }
 article {
   position:absolute; width:100%; padding:8px; gap:10px; border-radius:8px; cursor:default;
@@ -72,7 +72,6 @@ article:hover,article:focus-within { background:var(--hover) }
 article.selected { background:var(--soft) }
 input[type=checkbox] { accent-color:var(--accent); margin:0; cursor:pointer }
 .icon { display:grid; place-items:center; flex:none; width:42px; height:42px; border-radius:9px; background:var(--bg); color:var(--accent); font-size:14px; overflow:hidden }
-.icon img { width:100%; height:100%; object-fit:cover }
 .details { flex:1; min-width:0 }
 .name { font-weight:500; line-height:21px }
 .details small { display:block; margin-top:3px }
@@ -97,8 +96,8 @@ dialog .line { justify-content:flex-end }
 #menu { position:fixed; z-index:3; padding:5px; min-width:156px; border-radius:10px; max-height:95vh; overflow:auto }
 #menu button { display:block; width:100%; text-align:left; padding:6px 11px; color:var(--text) }
 #menu .danger { color:var(--danger); border-top:1px solid var(--border) }
-#overlay { position:fixed; inset:0; background:var(--soft); z-index:20; padding:14px; pointer-events:none }
-#overlay div { display:grid; place-content:center; justify-items:center; gap:10px; height:100%; border:2px dashed var(--accent); border-radius:14px }
+#overlay { position:absolute; inset:3px 10px; background:var(--soft); pointer-events:none; display:grid; place-content:center; justify-items:center; gap:8px; padding:10px; border:2px dashed var(--accent); border-radius:12px; overflow-wrap:anywhere }
+#records { position:relative; display:flex; flex:1; min-height:0 }
 #network { padding:7px 12px; background:var(--soft); font-size:12px; flex:none }
 #devices,#addresses { width:320px }
 #choices button { display:block; width:100%; text-align:left; margin-top:6px }
@@ -106,10 +105,17 @@ dialog .line { justify-content:flex-end }
 #peers .line { padding:7px 0; border-top:1px solid var(--border) }
 #scan { max-width:95vw; text-align:center }
 #largeQr { display:block; width:min(70vw,65vh); aspect-ratio:1; background:white; padding:8px; margin:8px auto }
-#preview { max-width:94vw; width:780px; max-height:92vh; padding:12px }
-#content { margin-top:10px; max-height:68vh; overflow:auto; background:var(--bg); border-radius:8px }
-#content img { display:block; max-width:100%; max-height:68vh; margin:auto; object-fit:contain }
-#content pre { margin:0; padding:14px; white-space:pre-wrap; overflow-wrap:anywhere; font:14px/1.6 ui-monospace,monospace; -webkit-user-select:text; user-select:text }
+#destinations { margin:0 14px 10px; flex:none }
+#targets { display:grid; grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:5px; max-height:101px; overflow:auto; margin-top:6px }
+.target { display:flex; align-items:center; gap:7px; height:48px; padding:5px 8px; text-align:left; color:var(--text); border:1px solid var(--border); border-radius:9px }
+.target span { display:block }
+.target small { display:block; font-size:11px; margin-top:2px }
+.target::before { content:""; flex:none; width:8px; height:8px; border:1px solid var(--muted); border-radius:50% }
+.target[aria-pressed=true],.target.drop { border-color:var(--accent); background:var(--soft) }
+.target[aria-pressed=true]::before { background:var(--accent); border-color:var(--accent) }
+.target.drop { outline:2px solid var(--accent); outline-offset:-2px }
+#discoveryError { margin-top:5px; font-size:12px; overflow-wrap:anywhere; max-height:36px; overflow:auto }
+#targets > small { align-self:center; text-align:center }
 @media (max-height:510px) {
   aside { gap:5px; padding:9px 12px }
   #qr { height:124px }
@@ -117,6 +123,7 @@ dialog .line { justify-content:flex-end }
 }
 @media (max-width:720px) {
   aside { padding-inline:10px }
+  #destinations { margin-inline:9px }
   .toolbar { padding-inline:8px; gap:0 }
   main header { padding-inline:10px }
   .toolbar button { padding-inline:5px }
@@ -155,6 +162,11 @@ dialog .line { justify-content:flex-end }
       <button class="muted" id="hide" title="隐藏面板，保持会话运行">隐藏</button>
     </div>
   </header>
+  <section id="destinations" aria-label="发送目标">
+    <div id="destination" class="ellipsis" role="status">发送目标</div>
+    <div id="targets" role="group" aria-label="选择发送目标"></div>
+    <div id="discoveryError" class="danger" role="alert" hidden></div>
+  </section>
   <div class="toolbar">
     <button class="primary" id="choose">＋ 选择文件</button>
     <button id="folder" title="打包为 ZIP 后发送">选择文件夹</button>
@@ -166,24 +178,26 @@ dialog .line { justify-content:flex-end }
   <div id="network" class="line" hidden role="alert">
     <span id="networkText" class="spacer"></span><button id="rebind">选择新地址</button>
   </div>
-  <div id="transfers"></div>
-  <div id="flow" tabindex="0" aria-label="收发记录">
-    <div id="items"></div>
-    <div id="empty">
-      <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M5 14h29l-7-7M35 26H6l7 7"/></svg>
-      <strong>拖入文件或文件夹</strong>
-      <span>也可粘贴图片、文本或文件</span>
+  <div id="transfers">
+    <div id="direct"></div>
+    <div id="standard"></div>
+  </div>
+  <div id="records">
+    <div id="flow" tabindex="0" aria-label="收发记录">
+      <div id="items"></div>
+      <div id="empty">
+        <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M5 14h29l-7-7M35 26H6l7 7"/></svg>
+        <strong>拖入文件或文件夹</strong>
+        <span>粘贴图片、文本或文件，或拖到附近设备私发</span>
+      </div>
     </div>
+    <div id="overlay" hidden><strong id="dropLabel"></strong><small>文件夹将打包为 ZIP</small></div>
   </div>
   <div class="line" id="selection" hidden>
     <span id="selectedCount" class="spacer"></span>
     <button id="names">复制文件名</button><button id="remove" class="danger">移除</button><button id="reset">取消选择</button>
   </div>
 </main>
-<div id="overlay" hidden><div>
-  <svg viewBox="0 0 40 40"><path d="M20 5v20m-8-8 8 8 8-8M5 24v10h30V24"/></svg>
-  <strong>松开以发送文件或文件夹</strong><small>文件夹将打包为 ZIP</small>
-</div></div>
 <div id="menu" hidden role="menu"></div>
 <dialog id="devices">
   <header><strong>已授权设备</strong><button data-close>关闭</button></header>
@@ -196,10 +210,6 @@ dialog .line { justify-content:flex-end }
 <dialog id="scan">
   <header><strong>扫码连接</strong><button data-close>关闭</button></header>
   <img id="largeQr" alt="会话二维码" draggable="false"><span id="largePin"></span>
-</dialog>
-<dialog id="preview">
-  <header><strong class="ellipsis" id="previewTitle"></strong><button id="previewEdit">编辑图片</button><button id="previewCopy">复制</button><button data-close>关闭</button></header>
-  <div id="content"></div>
 </dialog>
 <dialog id="confirm">
   <strong id="question"></strong><p id="explanation"></p>
@@ -224,11 +234,13 @@ dialog .line { justify-content:flex-end }
 'use strict';
 const $ = id => document.getElementById(id);
 const isMac = /Mac/.test(navigator.platform);
-const post = (action, fields = {}) => window.ipc.postMessage(JSON.stringify({action, ...fields}));
+function post(action, fields = {}) {
+  window.ipc.postMessage(JSON.stringify({action, ...fields}));
+}
 const flow = $('flow');
 const menu = $('menu');
 const selected = new Set();
-let items = [], byId = new Map(), anchor, hovered, previewId;
+let items = [], byId = new Map(), anchor, hovered;
 let active = false, hidden = false, expires, toastTimer;
 $('shortcut').textContent = isMac ? '⌘V' : 'Ctrl+V';
 $('permission').textContent = isMac
@@ -277,9 +289,111 @@ window.confirmClose = () => {
   closeDialogs();
   $('closing').showModal();
 };
-window.shareDrag = visible => {
-  if (visible) closeDialogs();
+let nearby = [], target = '', targetName = '', targetKey;
+let dragging = false;
+const sendActions = {choose:'choose_files', folder:'choose_folder', paste:'paste'};
+function offline(id) {
+  return id !== '' && !nearby.some(peer => peer.id === id);
+}
+function sendToTarget(action, fields) {
+  if (offline(target)) return toast('设备已离线，请重新选择发送目标');
+  post(action, {...fields, target});
+}
+for (const [id, action] of Object.entries(sendActions)) {
+  $(id).onclick = () => {
+    closeDialogs();
+    sendToTarget(action);
+  };
+}
+let receiveMinutes = 0;
+
+function chooseTarget(id) {
+  if (offline(id)) return toast('设备已离线，请重新选择发送目标');
+  target = id;
+  post('target_peer', {id});
+  renderTargets();
+}
+function renderTargets() {
+  const peer = nearby.find(device => device.id === target);
+  const unavailable = offline(target);
+  if (peer) targetName = peer.name;
+  const label = $('destination');
+  label.textContent = !target ? '发送目标'
+    : receiveMinutes === -2 ? '设备发现已关闭，请重新选择发送目标'
+    : unavailable ? (targetName || target) + ' 已离线，请重选目标' : '仅发送给 ' + targetName;
+  label.classList.toggle('danger', unavailable);
+  label.title = label.textContent;
+  for (const id of Object.keys(sendActions)) $(id).disabled = unavailable;
+
+  // Keep hit regions stable until the native drop has been resolved.
+  const key = JSON.stringify([target, nearby, receiveMinutes]);
+  if (dragging || key === targetKey) return;
+  targetKey = key;
+  const list = $('targets');
+  const focused = document.activeElement?.dataset.peer;
+  const scrollTop = list.scrollTop;
+  list.replaceChildren();
+  function add(id, name, description) {
+    const button = element('button','target');
+    button.dataset.peer = id;
+    button.setAttribute('aria-pressed', String(id === target));
+    button.title = name + ' · ' + description;
+    const details = element('span','details');
+    details.append(element('span','ellipsis',name), element('small','ellipsis',description));
+    button.append(details);
+    button.onclick = () => chooseTarget(id);
+    list.append(button);
+    if (id === focused) button.focus({preventScroll:true});
+  }
+  add('', '会话共享', '加入会话的设备可见');
+  for (const {id,name,addr} of nearby) add(id, name, addr);
+  if (!nearby.length) list.append(element('small','muted',receiveMinutes === -2 ? '设备发现已关闭' : '暂无附近设备'));
+  list.scrollTop = scrollTop;
+}
+function renderDiscovery(state) {
+  nearby = state.nearby || [];
+  // Only an explicit public selection can release an offline private target.
+  if (typeof state.target === 'string' && state.target !== target && (state.target || !offline(target))) {
+    target = state.target;
+    targetName = '';
+  }
+  receiveMinutes = state.receiveMinutes ?? 0;
+  $('discoveryError').textContent = state.discoveryError || '';
+  $('discoveryError').hidden = !state.discoveryError;
+  renderTargets();
+}
+function dropButton(x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return document.elementFromPoint(x, y)?.closest('[data-peer]');
+}
+window.shareDrag = (visible, x, y) => {
+  if (visible && !dragging) closeDialogs();
+  dragging = visible;
   $('overlay').hidden = !visible;
+  const button = visible && dropButton(x, y);
+  const previous = $('targets').querySelector('.drop');
+  if (previous !== button) {
+    previous?.classList.remove('drop');
+    if (button) button.classList.add('drop');
+  }
+  if (!visible) return renderTargets();
+  const id = button?.dataset.peer ?? target;
+  const name = nearby.find(peer => peer.id === id)?.name;
+  $('dropLabel').textContent = offline(id) ? '设备已离线，无法发送'
+    : id ? '松开仅发送给 ' + name : '松开后共享给会话中的所有设备';
+};
+// Paths stay in the host. Resolve each token once, including an offline id
+// so the host can reject it and release the pending paths.
+window.shareDrop = (token, x, y) => {
+  const button = dropButton(x, y);
+  const id = button?.dataset.peer ?? target;
+  if (button) {
+    target = id;
+    targetName = button.querySelector('.ellipsis').textContent;
+  }
+  window.shareDrag(false);
+  if (offline(id)) toast('设备已离线，无法发送');
+  post('drop_target', {token, id});
 };
 $('help').onclick = () => $('tips').showModal();
 $('zoom').onclick = () => $('scan').showModal();
@@ -291,8 +405,7 @@ $('top').onclick = () => {
   $('top').textContent = pinned ? '取消置顶' : '置顶';
 };
 for (const [id, action] of Object.entries({
-  stop:'close', force:'stop', drain:'drain', choose:'choose_files', folder:'choose_folder',
-  paste:'paste', hide:'hide', saveQr:'save_qr'
+  stop:'close', force:'stop', drain:'drain', hide:'hide', saveQr:'save_qr'
 })) {
   $(id).onclick = () => {
     closeDialogs();
@@ -305,48 +418,13 @@ function copyText(value, message) {
   toast(message);
 }
 
-function preview(item) {
-  if (item.kind === 'file') {
-    if (item.can_reveal !== false) post('reveal', {id:item.id});
-    return;
-  }
-  previewId = item.id;
-  $('previewTitle').textContent = item.name;
-  $('previewEdit').hidden = item.kind !== 'image';
-  $('content').replaceChildren(element('pre', 'muted', '正在加载…'));
-  $('preview').showModal();
-  post('preview', {id:item.id});
+function revealFile(item) {
+  if (item.kind === 'file' && item.can_reveal !== false) post('reveal', {id:item.id});
 }
-$('preview').onclose = () => {
-  if ($('preview').open) return;
-  previewId = undefined;
-  $('content').replaceChildren();
-};
-window.sharePreview = (id, value) => {
-  if (previewId !== id || !$('preview').open) return;
-  const item = byId.get(id);
-  if (!item) return;
-  if (!value && item.kind === 'image') {
-    $('content').replaceChildren(element('pre','muted','图片无法预览，可在文件管理器中打开原图。'));
-  } else if (item.kind === 'text') {
-    $('content').replaceChildren(element('pre', '', value));
-  } else {
-    const image = new Image();
-    image.alt = '图片无法预览';
-    if (value.startsWith('data:image/')) image.src = value;
-    $('content').replaceChildren(image);
-  }
-  $('content').scrollTop = 0;
-};
-$('previewEdit').onclick = () => {
-  post('edit', {id:previewId});
-  $('preview').close();
-};
 function copy(item) {
   post('copy', {id:item.id});
   toast(item.kind === 'image' ? '正在复制图片…' : item.kind === 'file' ? '已复制路径' : '已复制文本');
 }
-$('previewCopy').onclick = () => copy(byId.get(previewId));
 
 function remove(ids, clear = false) {
   const label = clear ? '清空' : '移除';
@@ -415,7 +493,6 @@ function openMenu(item, x, y) {
   if (selected.size > 1) {
     if (!$('names').hidden) add('复制文件名', copyNames);
   } else {
-    if (item.kind !== 'file') add('预览', () => preview(item));
     add(item.kind === 'file' ? '复制路径' : '复制', () => copy(item));
     if (item.kind !== 'text') add('复制文件名', copyNames);
     if (item.kind === 'image') {
@@ -428,7 +505,10 @@ function openMenu(item, x, y) {
     }
     if (item.kind !== 'file') add('问 AI', send('ai'));
     if (item.kind !== 'text' && item.can_reveal !== false) add(isMac ? '在 Finder 中显示' : '打开所在位置', send('reveal'));
-    add('再次发送', send('resend'));
+    add('再次发送', () => {
+      if (item.private && !target) return toast('请先选择附近设备再发送私密记录');
+      sendToTarget('resend', {id:item.id});
+    });
   }
   add('移除' + (selected.size > 1 ? ' ' + selected.size + ' 项' : ''), () => remove([...selected]), 'danger');
   menu.hidden = false;
@@ -445,15 +525,13 @@ window.addEventListener('blur', () => {
 });
 function copySelection(event) {
   if (window.getSelection().toString()) return;
-  const dialog = document.querySelector('dialog[open]');
-  if (dialog && dialog !== $('preview')) return;
-  const target = selected.size ? selected.values().next().value : hovered;
-  const item = byId.get(dialog ? previewId : target);
+  if (document.querySelector('dialog[open]')) return;
+  const item = byId.get(selected.size ? selected.values().next().value : hovered);
   if (!item) return;
   event.preventDefault();
   if (event.repeat) return;
   menu.hidden = true;
-  if (!dialog && selected.size > 1) copyNames();
+  if (selected.size > 1) copyNames();
   else copy(item);
 }
 // Cocoa's Edit menu can deliver clipboard commands directly to WKWebView.
@@ -461,7 +539,7 @@ document.addEventListener('copy', copySelection);
 document.addEventListener('paste', event => {
   if (document.querySelector('dialog[open]')) return;
   event.preventDefault();
-  post('paste');
+  sendToTarget('paste');
 });
 document.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
@@ -479,7 +557,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     if (event.repeat) return;
     menu.hidden = true;
-    if (key === 'v') post('paste');
+    if (key === 'v') sendToTarget('paste');
     if (key === 'a') selectAll();
   } else if (key === 'delete' && selected.size) {
     event.preventDefault();
@@ -487,35 +565,10 @@ document.addEventListener('keydown', event => {
   }
 });
 
-// Only the viewport and two spare rows per side own DOM nodes or image data.
+// Only the viewport and two spare rows per side own DOM nodes.
 const ROW = 68;
 const rows = new Map();
-let loading, frame, loadTimer;
-function requestThumbnail() {
-  if (loading || hidden || frame || loadTimer) return;
-  for (const [id, row] of rows) {
-    if (byId.get(id)?.kind !== 'image' || row.dataset.loaded) continue;
-    loading = id;
-    post('thumbnail', {id});
-    return;
-  }
-}
-window.shareThumbnail = (id, url) => {
-  if (loading !== id) return;
-  loading = undefined;
-  const row = rows.get(id);
-  if (row) {
-    row.dataset.loaded = '1';
-    if (url && url.length <= 256 * 1024 && url.startsWith('data:image/jpeg')) {
-      const image = new Image();
-      image.alt = '图';
-      image.draggable = false;
-      image.src = url;
-      row.querySelector('.icon').replaceChildren(image);
-    }
-  }
-  requestThumbnail();
-};
+let frame;
 function itemRow(item) {
   const row = document.createElement('article');
   row.dataset.id = item.id;
@@ -532,11 +585,11 @@ function itemRow(item) {
     select(item, event, event.target === checkbox);
   };
   row.ondblclick = event => {
-    if (!event.target.closest('button,input')) preview(item);
+    if (!event.target.closest('button,input')) revealFile(item);
   };
   row.onkeydown = event => {
     if (event.target !== row) return;
-    if (event.key === 'Enter') preview(item);
+    if (event.key === 'Enter') revealFile(item);
     if (event.key === ' ') {
       event.preventDefault();
       select(item, event, true);
@@ -544,20 +597,24 @@ function itemRow(item) {
   };
   const checkbox = document.createElement('input');
   checkbox.type = 'checkbox';
-  checkbox.setAttribute('aria-label', '选择 ' + item.name);
+  const title = item.kind === 'text' ? '文本' : item.name;
+  checkbox.setAttribute('aria-label', '选择 ' + title);
   checkbox.checked = selected.has(item.id);
   row.classList.toggle('selected', checkbox.checked);
   const icon = element('div', 'icon', {image:'图', file:'文件', text:'T'}[item.kind]);
   const details = element('div', 'details');
-  const name = element('div', 'name ellipsis', item.name);
-  name.title = item.name;
+  const name = element('div', 'name ellipsis', title);
+  name.title = title;
   const meta = element('small', 'ellipsis');
   const received = item.direction === 'inbound';
   const time = new Date(item.created_at).toLocaleTimeString('zh-CN', {hour12:false});
   const source = item.source_name || (received ? '远端设备' : '本机');
   meta.append(element('span', item.direction, (received ? '↙ 收到 · ' : '↗ 发出 · ') + source), ' · ' + size(item.byte_size) + ' · ' + time);
   meta.title = meta.textContent;
-  details.append(name, meta);
+  const heading = element('div','line');
+  if (item.private) heading.append(element('span','outbound','私密'));
+  heading.append(name);
+  details.append(heading, meta);
   const actions = element('div', 'actions');
   function quick(label, handler) {
     const button = element('button','',label);
@@ -606,18 +663,11 @@ function draw() {
     if (row !== next) $('items').insertBefore(row, next);
     next = row.nextSibling;
   }
-  if (loading || loadTimer) return;
-  loadTimer = setTimeout(() => {
-    loadTimer = undefined;
-    requestThumbnail();
-  }, 80);
 }
 function scheduleDraw() {
   if (!frame && !hidden) frame = requestAnimationFrame(draw);
 }
 flow.onscroll = () => {
-  clearTimeout(loadTimer);
-  loadTimer = undefined;
   menu.hidden = true;
   scheduleDraw();
 };
@@ -643,7 +693,6 @@ function renderItems(list) {
     const current = byId.get(id);
     if (!current || current.source_name !== previous.get(id).source_name || current.name !== previous.get(id).name) discardRow(id,row);
   }
-  if (previewId && !byId.has(previewId)) $('preview').close();
   for (const id of selected) {
     if (!byId.has(id)) {
       selected.delete(id);
@@ -667,7 +716,6 @@ function duration(seconds) {
 }
 function renderTransfers(transfers) {
   const now = performance.now();
-  active = transfers.length > 0;
   const previous = samples.slice();
   samples = transfers.map(({id, name, done, total, direction}) => {
     const key = id || JSON.stringify([name, total, direction]);
@@ -695,18 +743,58 @@ function renderTransfers(transfers) {
     sample.node.lastChild.textContent = size(done) + (total ? ' / ' + size(total) : '') + (total && done === total ? ' · 完成中' : ' · ' + Math.floor(done * 100 / (total || 1)) + '%' + sample.rate);
     return sample;
   });
-  const container = $('transfers');
+  const container = $('standard');
   if (container.childElementCount !== samples.length || samples.some((s,i) => container.children[i] !== s.node)) {
     container.replaceChildren(...samples.map(s => s.node));
   }
 }
 function countdown() {
   const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
-  $('timer').textContent = active ? '传输中' : '空闲 ' + Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+  const time = Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+  const mode = receiveMinutes;
+  $('timer').title = mode === -1 || mode > 0 ? '附近设备发现时限' : '空闲自动关闭倒计时';
+  $('timer').textContent = active ? '传输中' : mode === -1 ? '会话期间可发现'
+    : (mode > 0 ? '可发现 ' : '空闲 ') + time;
+}
+const directRows = new Map();
+const statusLabels = {
+  queued:'排队中', pending:'等待中', connecting:'连接中', sending:'发送中',
+  receiving:'接收中', transferring:'传输中', cancelling:'正在取消', cancelled:'已取消',
+  canceled:'已取消', done:'已完成', completed:'已完成', failed:'失败'
+};
+function renderDirect(transfers) {
+  const ids = new Set(transfers.map(transfer => transfer.id));
+  for (const [id,row] of directRows) {
+    if (ids.has(id)) continue;
+    row.remove();
+    directRows.delete(id);
+  }
+  for (const {id,name,done,total,status} of transfers) {
+    let row = directRows.get(id);
+    if (!row) {
+      row = element('div','transfer');
+      const header = element('div','line');
+      const cancel = element('button','danger','取消');
+      cancel.onclick = () => post('cancel_direct', {id});
+      header.append(element('span','ellipsis'), cancel);
+      row.append(header, document.createElement('progress'), document.createElement('small'));
+      directRows.set(id,row);
+      $('direct').append(row);
+    }
+    const [header,progress,info] = row.children;
+    header.firstChild.textContent = '直传 · ' + name;
+    header.firstChild.title = name;
+    progress.max = total || 1;
+    if (total) progress.value = done;
+    else progress.removeAttribute('value');
+    info.textContent = (statusLabels[status] || status || '传输中') + ' · ' + size(done) + (total ? ' / ' + size(total) : '');
+  }
 }
 window.shareProgress = state => {
   expires = Date.now() + state.remaining * 1000;
-  renderTransfers(state.transfers);
+  renderTransfers(state.transfers || []);
+  if (state.directTransfers) renderDirect(state.directTransfers);
+  active = samples.length > 0 || directRows.size > 0;
   $('empty').hidden = active || items.length > 0;
   countdown();
 };
@@ -796,10 +884,11 @@ function renderConnection(state) {
   $('largePin').textContent = 'PIN ' + pin;
 }
 window.updateShare = state => {
+  renderDiscovery(state);
   renderConnection(state);
   renderDevices(state.devices || [], state.clients);
   renderItems(state.items);
-  window.shareProgress(state);
+  window.shareProgress({directTransfers:[], ...state});
 };
 setInterval(() => { if (expires && !active && !hidden) countdown(); }, 1000);
 post('ready');

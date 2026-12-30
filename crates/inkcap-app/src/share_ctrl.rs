@@ -5,7 +5,6 @@ use std::sync::{
     Arc,
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use image::ImageEncoder;
 use inkcap_core::{AppConfig, LanShareConfig};
 use inkcap_platform::{ClipboardService, DefaultPlatform, PasteboardSnapshot};
@@ -31,8 +30,6 @@ pub enum Action {
     Text(String),
     Ipc(u64, ShareIpc),
     Server(u64, Event),
-    Thumbnail(u64, String, Option<String>),
-    Preview(CancellationToken, String, Option<String>),
     Added(u64, Result<(), String>, bool),
     Converted(u64, Result<(), String>),
 }
@@ -49,8 +46,9 @@ pub struct ShareController {
     generation: u64,
     panel: Option<SharePanelHandle>,
     panel_generation: u64,
-    panel_cancelled: CancellationToken,
-    preview: CancellationToken,
+    target_unavailable: bool,
+    private_text_change: Option<i64>,
+    private_image_copy: bool,
     draining: bool,
     session: Option<Session>,
     cancelled: CancellationToken,
@@ -65,7 +63,10 @@ impl ShareController {
     }
 
     fn hide(&mut self) {
-        self.panel_cancelled.cancel();
+        if let Some(session) = &self.session {
+            session.set_visible(false);
+        }
+        self.panel_generation += 1;
         self.panel = None;
     }
 
@@ -81,11 +82,25 @@ impl ShareController {
         }
     }
 
-    pub fn apply_settings(&mut self, config: &LanShareConfig) {
+    pub fn apply_settings(&mut self, previous: &LanShareConfig, config: &LanShareConfig) {
         if !config.enabled {
             self.stop();
-        } else if let Some(panel) = &self.panel {
-            panel.error("端口、存储和传输限制将在下一次会话生效");
+            return;
+        }
+        if let Some(session) = &self.session {
+            if previous.discovery_minutes != config.discovery_minutes {
+                session.set_receive_minutes(config.discovery_minutes);
+            }
+        }
+        if previous.preferred_port != config.preferred_port
+            || previous.save_dir != config.save_dir
+            || previous.save_received_image_to_disk != config.save_received_image_to_disk
+            || previous.max_file_size_mb != config.max_file_size_mb
+            || previous.idle_timeout_secs != config.idle_timeout_secs
+        {
+            if let Some(panel) = &self.panel {
+                panel.error("端口、存储和传输限制将在下一次会话生效");
+            }
         }
     }
 
@@ -102,6 +117,9 @@ impl ShareController {
     pub fn stop(&mut self) {
         self.generation += 1;
         self.cancelled.cancel();
+        self.target_unavailable = false;
+        self.private_text_change = None;
+        self.private_image_copy = false;
         self.adding = false;
         self.converting = false;
         self.draining = false;
@@ -140,13 +158,11 @@ impl ShareController {
                 }
                 let _ = events.send_event(AppEvent::Share(Action::Server(generation, event)));
             })?;
-            session.set_thumbnailer(inkcap_platform::share::thumbnail);
             self.session = Some(session);
         }
         // A hidden panel can be recreated without invalidating server events.
         self.panel_generation += 1;
         let generation = self.panel_generation;
-        self.panel_cancelled = self.cancelled.child_token();
         inkcap_platform::ensure_edit_menu(true);
         let ipc = proxy.clone();
         let panel = SharePanelHandle::open(target, move |message| {
@@ -159,6 +175,11 @@ impl ShareController {
             err.to_string()
         })?;
         inkcap_platform::configure_standard_dark_titlebar(panel.native_window_ptr());
+        if !starting {
+            if let Some(session) = &self.session {
+                session.set_visible(true);
+            }
+        }
         self.panel = Some(panel);
         Ok(())
     }
@@ -175,13 +196,11 @@ impl ShareController {
     ) -> Result<Effect, String> {
         let settings = &config.lan_share;
         match &action {
-            Action::Ipc(generation, _) | Action::Thumbnail(generation, ..) => {
+            Action::Ipc(generation, _) => {
                 if self.panel_generation != *generation || self.panel.is_none() {
                     return Ok(Effect::None);
                 }
             }
-            Action::Preview(token, ..) if token.is_cancelled() => return Ok(Effect::None),
-            Action::Preview(..) => {}
             Action::Server(generation, _)
             | Action::Added(generation, ..)
             | Action::Converted(generation, _) => {
@@ -196,9 +215,37 @@ impl ShareController {
         let Some(session) = &self.session else {
             return Ok(Effect::None);
         };
+        match &action {
+            Action::Ipc(
+                _,
+                ShareIpc::ChooseFiles { target }
+                | ShareIpc::ChooseFolder { target }
+                | ShareIpc::Paste { target }
+                | ShareIpc::Resend { target, .. },
+            ) => {
+                if self.target_unavailable || session.target() != target {
+                    return Err("发送目标已变更，请重新选择".into());
+                }
+            }
+            #[cfg(feature = "clipboard")]
+            Action::Text(_) if self.target_unavailable => return Err("请重新选择发送目标".into()),
+            _ => {}
+        }
         match action {
             Action::Open => {}
-            Action::QuickPaste => self.add(Input::QuickPaste, proxy)?,
+            Action::QuickPaste => {
+                let change = inkcap_platform::pasteboard_change_count();
+                if session.target().is_empty() && self.private_text_change == Some(change) {
+                    return Err("请先选择设备，或选择「会话共享」后手动粘贴".into());
+                }
+                self.add(
+                    Input::QuickPaste {
+                        change,
+                        private_image: self.private_image_copy,
+                    },
+                    proxy,
+                )?;
+            }
             Action::File(path) => self.add(Input::Files(vec![path]), proxy)?,
             #[cfg(feature = "clipboard")]
             Action::Files(paths) => self.add(Input::Files(paths), proxy)?,
@@ -219,22 +266,15 @@ impl ShareController {
                     return Ok(Effect::Feedback("剪贴板内容已发送"));
                 }
             }
-            Action::Preview(_, id, data) => {
-                if !session.is_image(&id) {
-                    return Ok(Effect::None);
-                }
-                if let Some(panel) = &self.panel {
-                    panel.preview(&id, data.as_deref().unwrap_or_default());
-                    if data.is_none() {
-                        return Err("图片过大、格式不支持或文件已移动".into());
-                    }
+            Action::Server(_, Event::Incoming { summary, reply }) => {
+                let sender = reply.lock().unwrap_or_else(|err| err.into_inner()).take();
+                if let Some(sender) = sender.filter(|sender| !sender.is_closed()) {
+                    let accepted = inkcap_platform::share::confirm_incoming(&summary);
+                    let _ = sender.send(accepted);
                 }
             }
-            Action::Thumbnail(_, id, url) => {
-                if let Some(panel) = &self.panel {
-                    panel.thumbnail(&id, url.as_deref().unwrap_or_default());
-                }
-            }
+            Action::Server(_, Event::DirectSent) => return Ok(Effect::Feedback("直传完成")),
+            Action::Server(_, Event::DirectError(message)) => return Err(message),
             Action::Server(_, Event::Stopped) => self.stop(),
             Action::Server(_, Event::Progress) => {
                 if let Some(panel) = &self.panel {
@@ -248,22 +288,31 @@ impl ShareController {
                 }
             }
             Action::Server(_, Event::Received(id)) => {
-                if settings.auto_copy_received_image && session.is_image(&id) {
-                    if let Some(path) = session.path(&id) {
-                        if image_fits(&path) {
-                            jobs.load(
-                                config,
-                                ImageAction::Copy,
-                                ImageSource::Shared(path, self.cancelled.clone()),
-                            );
-                        }
+                let private = session.is_private(&id);
+                let image = session.is_image(&id);
+                if let Some(path) = session.path(&id) {
+                    if !image {
+                        return Ok(Effect::Received);
                     }
-                } else if session.path(&id).is_some() && !session.is_image(&id) {
-                    return Ok(Effect::Received);
+                    if settings.auto_copy_received_image && image_fits(&path) {
+                        self.private_image_copy |= private;
+                        jobs.load(
+                            config,
+                            ImageAction::Copy,
+                            ImageSource::Shared(path, self.cancelled.clone()),
+                        );
+                    }
                 } else if settings.auto_copy_received_text {
                     if let Some(text) = session.text(&id) {
-                        copy_text(&text)?;
+                        self.private_text_change = copy_item_text(&text, private)?;
                     }
+                }
+                if private && self.panel.is_none() {
+                    return Ok(Effect::Feedback(if image {
+                        "已收到图片"
+                    } else {
+                        "已收到文本"
+                    }));
                 }
             }
             Action::Ipc(_, ShareIpc::SwitchIp { value }) => {
@@ -295,7 +344,13 @@ impl ShareController {
                     return Ok(Effect::Feedback("二维码已保存"));
                 }
             }
-            Action::Ipc(_, ShareIpc::ChooseFolder) => {
+            Action::Ipc(_, ShareIpc::TargetPeer { id }) => self.select_peer(id)?,
+            Action::Ipc(_, ShareIpc::DropTarget { id, paths, .. }) => {
+                self.select_peer(id)?;
+                self.add(Input::Files(paths), proxy)?;
+            }
+            Action::Ipc(_, ShareIpc::CancelDirect { id }) => session.cancel_direct(&id),
+            Action::Ipc(_, ShareIpc::ChooseFolder { .. }) => {
                 self.add(Input::Files(inkcap_platform::share::pick_folders()), proxy)?;
             }
             Action::Ipc(_, ShareIpc::ConvertPng { id }) => {
@@ -313,28 +368,16 @@ impl ShareController {
                         proxy.send_event(AppEvent::Share(Action::Converted(generation, result)));
                 });
             }
-            Action::Ipc(_, ShareIpc::Preview { id }) => {
-                self.preview.cancel();
-                if let Some(text) = session.text(&id) {
-                    if let Some(panel) = &self.panel {
-                        panel.preview(&id, &text);
-                    }
-                } else if session.is_image(&id) {
-                    let path = item_path(session, &id)?;
-                    self.preview = self.panel_cancelled.child_token();
-                    self.render(id, path, true, proxy);
-                } else {
-                    return Err("内容无法预览".into());
-                }
-            }
             Action::Ipc(_, ShareIpc::Rotate) => session.rotate(),
             Action::Ipc(_, ShareIpc::CopyUrl { value }) => copy_text(&value)?,
-            Action::Ipc(_, ShareIpc::ChooseFiles) => {
+            Action::Ipc(_, ShareIpc::ChooseFiles { .. }) => {
                 self.add(Input::Files(inkcap_platform::share::pick_files()), proxy)?
             }
-            Action::Ipc(_, ShareIpc::Dropped(paths)) => self.add(Input::Files(paths), proxy)?,
-            Action::Ipc(_, ShareIpc::Paste) => self.add(Input::Paste, proxy)?,
-            Action::Ipc(_, ShareIpc::Resend { id }) => {
+            Action::Ipc(_, ShareIpc::Paste { .. }) => self.add(Input::Paste, proxy)?,
+            Action::Ipc(_, ShareIpc::Resend { id, target }) => {
+                if target.is_empty() && session.is_private(&id) {
+                    return Err("请先选择设备，再次发送私密内容".into());
+                }
                 if let Some(text) = session.text(&id) {
                     session.add_text(text)?;
                 } else {
@@ -344,24 +387,23 @@ impl ShareController {
             Action::Ipc(_, ShareIpc::Reveal { id }) => {
                 inkcap_platform::reveal_in_finder(&item_path(session, &id)?.to_string_lossy());
             }
-            Action::Ipc(_, ShareIpc::Thumbnail { id }) => {
-                if let Some(path) = session.path(&id).filter(|_| session.is_image(&id)) {
-                    self.render(id, path, false, proxy);
-                } else if let Some(panel) = &self.panel {
-                    panel.thumbnail(&id, "");
-                }
-            }
             Action::Ipc(_, message) => {
                 let (id, action) = match message {
                     ShareIpc::Copy { id } => {
+                        let private = session.is_private(&id);
                         if let Some(text) = session.text(&id) {
-                            copy_text(&text)?;
+                            self.private_text_change = copy_item_text(&text, private)?;
                             return Ok(Effect::None);
                         }
                         if !session.is_image(&id) {
-                            copy_text(&item_path(session, &id)?.to_string_lossy())?;
+                            let path = item_path(session, &id)?;
+                            self.private_text_change =
+                                copy_item_text(&path.to_string_lossy(), private)?;
                             return Ok(Effect::None);
                         }
+                        // ImageJobs writes asynchronously, so there is no clipboard
+                        // sequence number yet. Require explicit public image paste.
+                        self.private_image_copy |= private;
                         (id, ImageAction::Copy)
                     }
                     ShareIpc::Edit { id } => (id, ImageAction::Edit),
@@ -394,6 +436,9 @@ impl ShareController {
         if matches!(&input, Input::Files(paths) if paths.is_empty()) {
             return Ok(());
         }
+        if self.target_unavailable {
+            return Err("请重新选择发送目标".into());
+        }
         if self.adding {
             return Err("正在添加上一批内容，请稍后再试".into());
         }
@@ -405,59 +450,21 @@ impl ShareController {
         let proxy = proxy.clone();
         let generation = self.generation;
         tokio::task::spawn_blocking(move || {
-            let quick = matches!(input, Input::QuickPaste);
+            let quick = session.target().is_empty() && matches!(input, Input::QuickPaste { .. });
             let result = input.publish(&session, &cancelled);
             let _ = proxy.send_event(AppEvent::Share(Action::Added(generation, result, quick)));
         });
         Ok(())
     }
 
-    fn render(&self, id: String, path: PathBuf, preview: bool, proxy: &EventLoopProxy<AppEvent>) {
-        let proxy = proxy.clone();
-        let generation = self.panel_generation;
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        let render_id = id.clone();
-        let cancelled = if preview {
-            self.preview.clone()
-        } else {
-            self.panel_cancelled.clone()
-        };
-        tokio::spawn(async move {
-            let permit = tokio::select! {
-                biased;
-                _ = cancelled.cancelled() => return,
-                permit = RENDER.acquire() => permit.unwrap(),
-            };
-            let token = cancelled.clone();
-            let data = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                if token.is_cancelled() {
-                    return None;
-                }
-                let bytes = if preview {
-                    preview_jpeg(&path, &token)?.into()
-                } else {
-                    session.thumbnail(&render_id)?
-                };
-                let mut url = String::from("data:image/jpeg;base64,");
-                STANDARD.encode_string(bytes, &mut url);
-                Some(url)
-            })
-            .await
-            .ok()
-            .flatten();
-            if cancelled.is_cancelled() {
-                return;
-            }
-            let action = if preview {
-                Action::Preview(cancelled, id, data)
-            } else {
-                Action::Thumbnail(generation, id, data)
-            };
-            let _ = proxy.send_event(AppEvent::Share(action));
-        });
+    fn select_peer(&mut self, id: String) -> Result<(), String> {
+        let session = self.session.as_mut().ok_or("会话已关闭")?;
+        // A failed selection leaves the old Session target intact. Block queued
+        // sends until the user explicitly chooses a valid destination.
+        self.target_unavailable = true;
+        session.select_peer(id)?;
+        self.target_unavailable = false;
+        Ok(())
     }
 }
 
@@ -529,9 +536,17 @@ fn copy_text(text: &str) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+fn copy_item_text(text: &str, private: bool) -> Result<Option<i64>, String> {
+    copy_text(text)?;
+    Ok(private.then(inkcap_platform::pasteboard_change_count))
+}
+
 enum Input {
     Paste,
-    QuickPaste,
+    QuickPaste {
+        change: i64,
+        private_image: bool,
+    },
     Files(Vec<PathBuf>),
     #[cfg(feature = "clipboard")]
     Stored(inkcap_clipboard::ClipboardImageLoader),
@@ -545,15 +560,35 @@ impl Input {
             return Ok(());
         }
         match self {
-            Self::Paste | Self::QuickPaste => match inkcap_platform::share::paste() {
-                PasteboardSnapshot::Files(paths) => {
-                    Self::Files(paths.into_iter().map(PathBuf::from).collect())
-                        .publish(session, cancelled)
+            Self::Paste | Self::QuickPaste { .. } => {
+                let clipboard = inkcap_platform::share::paste();
+                if let Self::QuickPaste {
+                    change,
+                    private_image,
+                } = self
+                {
+                    if change != inkcap_platform::pasteboard_change_count() {
+                        return Err("剪贴板内容已更改，请重试".into());
+                    }
+                    if private_image
+                        && session.target().is_empty()
+                        && matches!(clipboard, PasteboardSnapshot::ImagePng(_))
+                    {
+                        return Err("请先选择设备，或选择「会话共享」后手动粘贴图片".into());
+                    }
                 }
-                PasteboardSnapshot::ImagePng(bytes) => Self::Png(bytes).publish(session, cancelled),
-                PasteboardSnapshot::Text(text) => session.add_text(text),
-                _ => Err("剪贴板中没有可发送的内容".into()),
-            },
+                match clipboard {
+                    PasteboardSnapshot::Files(paths) => {
+                        Self::Files(paths.into_iter().map(PathBuf::from).collect())
+                            .publish(session, cancelled)
+                    }
+                    PasteboardSnapshot::ImagePng(bytes) => {
+                        Self::Png(bytes).publish(session, cancelled)
+                    }
+                    PasteboardSnapshot::Text(text) => session.add_text(text),
+                    _ => Err("剪贴板中没有可发送的内容".into()),
+                }
+            }
             Self::Files(paths) => {
                 let mut result = Ok(());
                 for path in paths {
@@ -615,7 +650,6 @@ impl Input {
     }
 }
 
-static RENDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 fn image_fits(path: &Path) -> bool {
@@ -630,34 +664,6 @@ pub fn load_image(path: &Path, cancelled: &CancellationToken) -> Option<Screensh
     Some(Screenshot::new(pixels, width, height, 1.0))
 }
 
-fn preview_jpeg(path: &Path, cancelled: &CancellationToken) -> Option<Vec<u8>> {
-    let image = load_image(path, cancelled)?;
-    if cancelled.is_cancelled() {
-        return None;
-    }
-    let pixels = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
-        image.width,
-        image.height,
-        image.rgba.as_slice(),
-    )?;
-    let edge = image.width.max(image.height);
-    let mut bytes = Vec::new();
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 82);
-    if edge > 1280 {
-        // Area sampling only allocates the output, even for a large portrait photo.
-        let scale = |size: u32| ((size * 1280 + edge / 2) / edge).max(1);
-        let small = image::imageops::thumbnail(&pixels, scale(image.width), scale(image.height));
-        drop(image);
-        if cancelled.is_cancelled() {
-            return None;
-        }
-        encoder.encode_image(&small).ok()?;
-    } else {
-        encoder.encode_image(&pixels).ok()?;
-    }
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,13 +671,31 @@ mod tests {
     #[test]
     fn hiding_drops_panel_work_but_allows_folder_transfers_to_finish() {
         let mut controller = ShareController::default();
-        let panel = controller.panel_cancelled.clone();
+        let panel = controller.panel_generation;
         let session = controller.cancelled.clone();
         controller.hide();
-        assert!(panel.is_cancelled());
+        assert_ne!(panel, controller.panel_generation);
         assert!(!session.is_cancelled());
         controller.stop();
         assert!(session.is_cancelled());
+    }
+
+    #[test]
+    fn restarting_clears_hidden_session_send_guards() {
+        let mut controller = ShareController {
+            target_unavailable: true,
+            private_image_copy: true,
+            private_text_change: Some(7),
+            ..Default::default()
+        };
+        controller.hide();
+        assert!(controller.target_unavailable);
+        assert!(controller.private_image_copy);
+        assert_eq!(controller.private_text_change, Some(7));
+        controller.stop();
+        assert!(!controller.target_unavailable);
+        assert!(!controller.private_image_copy);
+        assert_eq!(controller.private_text_change, None);
     }
 
     #[test]
@@ -709,27 +733,11 @@ mod tests {
     }
 
     #[test]
-    fn preview_is_bounded_and_cancellable() {
-        let root = tempfile::tempdir().unwrap();
-        let source = Screenshot::new(vec![255; 2560 * 80 * 4], 2560, 80, 1.0);
-        let path = Input::Pixels(source).save(root.path()).unwrap();
-        let token = CancellationToken::new();
-        let jpeg = preview_jpeg(&path, &token).unwrap();
-        let preview = image::load_from_memory(&jpeg).unwrap();
-        assert_eq!((preview.width(), preview.height()), (1280, 40));
-        token.cancel();
-        assert!(preview_jpeg(&path, &token).is_none());
-    }
-
-    #[test]
-    fn original_and_thumbnail_have_separate_lifetimes() {
+    fn original_image_load_is_cancellable() {
         let root = tempfile::tempdir().unwrap();
         let pixels = [30, 70, 120, 255].repeat(480 * 240);
         let source = Screenshot::new(pixels.clone(), 480, 240, 1.0);
         let path = Input::Pixels(source).save(root.path()).unwrap();
-        let thumbnail = inkcap_platform::share::thumbnail(&path).unwrap();
-        let small = image::load_from_memory(&thumbnail).unwrap();
-        assert_eq!((small.width(), small.height()), (240, 120));
         let token = CancellationToken::new();
         let original = load_image(&path, &token).unwrap();
         assert_eq!((original.width, original.height), (480, 240));

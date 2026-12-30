@@ -104,25 +104,10 @@ button,article a { min-height:44px }
 #list:not(.selecting) .check { display:none }
 .check { width:20px; height:20px; accent-color:var(--blue); flex:none; margin:0 }
 article:has(:checked) { background:var(--soft) }
-.icon { flex:none; overflow:hidden; position:relative }
-.icon img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:var(--bg) }
-article.image .icon,article.image .info { cursor:zoom-in }
+.icon { flex:none }
 .source { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block }
 #notice { bottom:calc(24px + env(safe-area-inset-bottom)) }
-#viewer.gallery {
-  margin:0; padding:0; border:0; border-radius:0; max-width:none; max-height:none;
-  width:100%; height:100%; height:100dvh; background:#090a0d; color:white;
-  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-}
-#viewer.gallery[open] { display:flex; flex-direction:column }
 body:has(dialog[open]) { overflow:hidden }
-#viewer.gallery .bar { padding:6px 10px; flex:none; gap:6px }
-#viewer.gallery :is(button,a) { color:white; padding:8px }
-#stage { flex:1; min-height:0; position:relative; overflow:hidden; touch-action:none; user-select:none; -webkit-user-select:none }
-#preview { display:block; width:100%; height:100%; object-fit:contain; pointer-events:none }
-#imageHint { position:absolute; inset:45% 0 auto; text-align:center }
-#counter { text-align:center; flex:1; font-variant-numeric:tabular-nums }
-#viewer:not(.gallery) #navigation { display:none }
 @media (max-width:540px) {
   main { padding:14px 10px 28px }
   header { margin:0 2px 12px; font-size:18px }
@@ -211,13 +196,9 @@ body:has(dialog[open]) { overflow:hidden }
     <div class="bar"><button type="button" id="cancelName">取消</button><button id="saveName">保存</button></div>
   </form>
 </dialog>
-<dialog id="viewer" aria-label="预览">
-  <div id="stage" hidden><img id="preview" alt="图片预览" decoding="async" draggable="false"><span id="imageHint" role="status"></span></div>
-  <textarea id="full" hidden readonly aria-label="完整文本"></textarea>
-  <div class="bar" id="navigation">
-    <button id="prev">上一张</button><span id="counter"></span><button id="next">下一张</button>
-  </div>
-  <div class="bar"><span id="tip" class="flex"></span><button id="zoom">放大</button><a id="save">下载</a><button id="dismiss">关闭</button></div>
+<dialog id="copyDialog" aria-label="手动复制">
+  <textarea id="full" readonly aria-label="完整文本"></textarea>
+  <div class="bar"><span class="flex">请手动复制</span><a id="save" download="text.txt">下载</a><button id="dismiss">关闭</button></div>
 </dialog>
 <div id="notice" role="status" hidden></div>
 <script>
@@ -226,7 +207,7 @@ const $ = id => document.getElementById(id);
 const pin = $('pin');
 const draft = $('draft');
 const desk = $('desk');
-const viewer = $('viewer');
+const copyDialog = $('copyDialog');
 let noticeTimer;
 function notify(message) {
   clearTimeout(noticeTimer);
@@ -342,8 +323,7 @@ function login(message = '', seconds = 0) {
   setSelection(false);
   $('host').textContent = '';
   $('myName').textContent = '昵称';
-  thumbnails.disconnect();
-  viewer.close();
+  copyDialog.close();
   $('notice').hidden = true;
   $('queue').replaceChildren();
   $('list').replaceChildren();
@@ -544,118 +524,14 @@ function node(tag, className, text) {
   if (text !== undefined) el.textContent = text;
   return el;
 }
-const stage = $('stage');
-const preview = $('preview');
-const pointers = new Map();
-let activeImage;
-let scale = 1;
-let offsetX = 0;
-let offsetY = 0;
-let gesture;
-function downloadUrl(item) {
-  return '/api/download/' + encodeURIComponent(item.id);
-}
-function transform(zoom, x = 0, y = 0) {
-  scale = Math.min(6, Math.max(1, zoom));
-  const maxX = stage.clientWidth * (scale - 1) / 2;
-  const maxY = stage.clientHeight * (scale - 1) / 2;
-  offsetX = Math.max(-maxX, Math.min(maxX, x));
-  offsetY = Math.max(-maxY, Math.min(maxY, y));
-  preview.style.transform = 'translate(' + offsetX + 'px,' + offsetY + 'px) scale(' + scale + ')';
-  $('zoom').textContent = scale === 1 ? '放大' : '还原';
-}
-function images() {
-  return records.filter(item => item.kind === 'image');
-}
-function updateNavigation() {
-  const gallery = images();
-  const index = gallery.findIndex(item => item.id === activeImage);
-  if (index < 0) return viewer.close();
-  $('counter').textContent = (index + 1) + ' / ' + gallery.length;
-  $('prev').disabled = index === 0;
-  $('next').disabled = index === gallery.length - 1;
-}
-function show(item, url, text) {
-  const image = item.kind === 'image';
-  viewer.classList.toggle('gallery', image);
-  $('save').href = url;
-  $('save').download = item.name;
-  $('full').hidden = image;
-  stage.hidden = !image;
-  $('zoom').hidden = !image;
-  if (!viewer.open) viewer.showModal();
-  if (image) {
-    activeImage = item.id;
-    $('tip').textContent = item.name;
-    $('imageHint').textContent = '加载中…';
-    transform(1);
-    updateNavigation();
-    preview.onload = () => $('imageHint').textContent = '';
-    preview.onerror = () => $('imageHint').textContent = '无法预览，请下载原图查看';
-    preview.src = url;
-  } else {
-    $('tip').textContent = '请手动复制';
-    $('full').value = text;
-    $('full').focus();
-    $('full').select();
-  }
-}
-function moveImage(step) {
-  const gallery = images();
-  const item = gallery[gallery.findIndex(entry => entry.id === activeImage) + step];
-  if (item) show(item, downloadUrl(item));
-}
-$('prev').onclick = () => moveImage(-1);
-$('next').onclick = () => moveImage(1);
-$('zoom').onclick = () => transform(scale === 1 ? 2 : 1);
-$('dismiss').onclick = () => viewer.close();
-viewer.onkeydown = event => {
-  if (!activeImage) return;
-  if (event.key === 'ArrowLeft') moveImage(-1);
-  if (event.key === 'ArrowRight') moveImage(1);
-};
-viewer.onclose = () => {
-  if (viewer.open) return;
-  pointers.clear();
-  activeImage = null;
-  preview.removeAttribute('src');
+$('dismiss').onclick = () => copyDialog.close();
+copyDialog.onclose = () => {
+  if (copyDialog.open) return;
   $('full').value = '';
-};
-function distance() {
-  const [a,b] = pointers.values();
-  return Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
-}
-stage.onpointerdown = event => {
-  if (pointers.size >= 2) return;
-  stage.setPointerCapture(event.pointerId);
-  pointers.set(event.pointerId, event);
-  gesture = {
-    x:event.clientX, y:event.clientY, offsetX, offsetY, scale,
-    span:pointers.size === 2 ? distance() : 0
-  };
-};
-stage.onpointermove = event => {
-  if (!pointers.has(event.pointerId)) return;
-  pointers.set(event.pointerId, event);
-  if (pointers.size === 2) {
-    transform(gesture.scale * distance() / gesture.span, offsetX, offsetY);
-  } else if (!gesture.span && scale > 1) {
-    transform(scale, gesture.offsetX + event.clientX - gesture.x, gesture.offsetY + event.clientY - gesture.y);
-  }
-};
-stage.onpointerup = event => {
-  if (!pointers.delete(event.pointerId) || gesture.span || scale !== 1) return;
-  const dx = event.clientX - gesture.x;
-  if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(event.clientY - gesture.y)) moveImage(dx < 0 ? 1 : -1);
-};
-stage.onpointercancel = event => pointers.delete(event.pointerId);
-stage.ondblclick = () => $('zoom').click();
-stage.onwheel = event => {
-  event.preventDefault();
-  transform(scale * (event.deltaY < 0 ? 1.25 : .8), offsetX, offsetY);
+  $('save').removeAttribute('href');
 };
 
-async function copy(item, url) {
+async function copy(url) {
   const current = session;
   try {
     const response = await fetch(url, {signal:current.signal, cache:'no-store'});
@@ -671,25 +547,17 @@ async function copy(item, url) {
       } catch {}
     }
     if (current !== session) return;
-    show(item, url, text);
+    $('save').href = url;
+    $('full').value = text;
+    copyDialog.showModal();
+    $('full').focus();
+    $('full').select();
     if (document.execCommand('copy')) {
-      viewer.close();
+      copyDialog.close();
       notify('已复制');
     }
-  } catch { if (session === current && !viewer.open) notify('读取失败，请重试'); }
+  } catch { if (session === current && !copyDialog.open) notify('读取失败，请重试'); }
 }
-// Unload offscreen thumbnails. Only the modal requests original image bytes.
-const thumbnails = new IntersectionObserver(entries => {
-  for (const entry of entries) {
-    const img = entry.target.querySelector('img');
-    if (entry.isIntersecting && img.isConnected && !desk.hidden) {
-      if (!img.hasAttribute('src')) img.src = img.dataset.url;
-    } else {
-      img.hidden = true;
-      img.removeAttribute('src');
-    }
-  }
-});
 function updateSelection() {
   const ids = [...selected];
   $('zip').textContent = '下载 ZIP（' + ids.length + '）';
@@ -723,7 +591,7 @@ $('all').onclick = () => {
 $('images').onclick = () => selectWhere(item => item.kind === 'image');
 
 function makeRow(item) {
-  const url = downloadUrl(item);
+  const url = '/api/download/' + encodeURIComponent(item.id);
   const row = node('article', item.kind);
   if (item.kind !== 'text') {
     const box = node('input','check');
@@ -739,23 +607,11 @@ function makeRow(item) {
     row.onclick = event => {
       if (event.target.closest('input,a,button')) return;
       if (selectionMode) box.click();
-      else if (item.kind === 'image') show(item, url);
     };
   }
   const icon = node('span','icon');
   const symbol = {text:'letter', image:'photo', file:'paper'}[item.kind];
   icon.innerHTML = '<svg><use href="#' + symbol + '"/></svg>';
-  if (item.kind === 'image') {
-    const img = new Image();
-    img.alt = '';
-    img.hidden = true;
-    img.decoding = 'async';
-    img.dataset.url = '/api/thumbnail/' + encodeURIComponent(item.id);
-    img.onload = () => img.hidden = false;
-    img.onerror = () => img.hidden = true;
-    icon.append(img);
-    thumbnails.observe(icon);
-  }
   const info = node('div','flex info');
   const title = node('div','flex',item.name);
   title.title = item.name;
@@ -767,14 +623,9 @@ function makeRow(item) {
   row.append(icon, info);
   if (item.kind === 'text') {
     const button = node('button','','复制');
-    button.onclick = () => copy(item, url);
+    button.onclick = () => copy(url);
     row.append(button);
   } else {
-    if (item.kind === 'image') {
-      const open = node('button','','预览');
-      open.onclick = () => show(item, url);
-      row.append(open);
-    }
     const link = node('a','','下载');
     link.href = url;
     link.download = item.name;
@@ -786,8 +637,6 @@ function render(items) {
   const ids = new Set(items.map(item => item.id));
   for (const [id, row] of rows) {
     if (!ids.has(id)) {
-      const thumbnail = row.querySelector('img');
-      if (thumbnail) thumbnails.unobserve(thumbnail.parentElement);
       row.remove();
       rows.delete(id);
       selected.delete(id);
@@ -809,7 +658,6 @@ function render(items) {
   $('select').disabled = !items.some(item => item.kind !== 'text');
   if ($('select').disabled) setSelection(false);
   else updateSelection();
-  if (activeImage && viewer.open) updateNavigation();
 }
 
 // Pending, active and failed entries retain File references, never whole file buffers.
@@ -992,7 +840,7 @@ function pump() {
 }
 function addEntry(payload) {
   if (!queue.size) $('notice').hidden = true;
-  const name = payload.file ? payload.file.webkitRelativePath || payload.file.name : payload.text.slice(0,60);
+  const name = payload.file ? payload.file.webkitRelativePath || payload.file.name : '文本';
   const row = node('div','row');
   const info = node('div','flex');
   const title = node('div','flex',name);
@@ -1023,7 +871,7 @@ function addEntry(payload) {
 }
 draft.oninput = () => $('send').disabled = !draft.value.trim();
 document.addEventListener('keydown', event => {
-  if (desk.hidden || identity.open || viewer.open || event.isComposing) return;
+  if (desk.hidden || identity.open || copyDialog.open || event.isComposing) return;
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     $('send').click();
@@ -1039,7 +887,7 @@ $('send').onclick = () => {
   pump();
 };
 function enqueue(files, photo = false, folder = false) {
-  if (desk.hidden || identity.open || viewer.open) return;
+  if (desk.hidden || identity.open || copyDialog.open) return;
   if (files.length + queue.size > 512) return notify('每批最多 512 项，请分批发送');
   const folderId = folder ? randomId() : null;
   for (const file of files) {
@@ -1056,7 +904,7 @@ for (const [button,input] of [['cameraPick','camera'],['photoPick','photos'],['f
 }
 $('folderPick').hidden = !('webkitdirectory' in $('folder'));
 document.addEventListener('paste', event => {
-  if (desk.hidden || viewer.open || identity.open || !event.clipboardData) return;
+  if (desk.hidden || copyDialog.open || identity.open || !event.clipboardData) return;
   const clipboard = event.clipboardData;
   if (clipboard.files.length) {
     event.preventDefault();

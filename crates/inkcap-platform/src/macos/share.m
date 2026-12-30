@@ -1,6 +1,37 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 
+bool inkcap_confirm_incoming(const char *summary, double seconds) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) return false;
+        NSApplication *app = [NSApplication sharedApplication];
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Inkcap 互传 · 是否接收？";
+        alert.informativeText = [NSString stringWithUTF8String:summary];
+        [alert addButtonWithTitle:@"拒绝"];
+        [alert addButtonWithTitle:@"接收"];
+        if (@available(macOS 14.0, *)) {
+            [app activate];
+        } else {
+            [app activateIgnoringOtherApps:YES];
+        }
+
+        // runModal pumps the modal mode. If another panel is above us, retry
+        // when our alert is frontmost so we never stop another modal session.
+        NSTimer *timer = [NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *tick) {
+            if (app.modalWindow == alert.window) {
+                [tick invalidate];
+                [app abortModal];
+            }
+        }];
+        timer.fireDate = [NSDate dateWithTimeIntervalSinceNow:seconds];
+        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSModalPanelRunLoopMode];
+        NSModalResponse response = [alert runModal];
+        [timer invalidate];
+        return response == NSAlertSecondButtonReturn;
+    }
+}
+
 void inkcap_pick_share_files(bool folders, void *context, void (*add)(void *, const char *)) {
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
@@ -13,36 +44,6 @@ void inkcap_pick_share_files(bool folders, void *context, void (*add)(void *, co
                 if (url.fileSystemRepresentation) add(context, url.fileSystemRepresentation);
             }
         }
-    }
-}
-
-// ImageIO can subsample camera photos (including HEIC) before allocating pixels.
-void inkcap_share_thumbnail(const char *path, void *context,
-                            void (*output)(void *, const void *, size_t)) {
-    @autoreleasepool {
-        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
-        NSDictionary *options = @{
-            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-            (id)kCGImageSourceThumbnailMaxPixelSize: @240,
-            (id)kCGImageSourceShouldCache: @NO
-        };
-        CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
-        if (!source) return;
-        NSDictionary *metadata = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
-        double width = [metadata[(id)kCGImagePropertyPixelWidth] doubleValue];
-        double height = [metadata[(id)kCGImagePropertyPixelHeight] doubleValue];
-        CGImageRef image = NULL;
-        if (width > 0 && height > 0 && width * height <= 64000000 && width <= 16384 && height <= 16384) {
-            image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
-        }
-        CFRelease(source);
-        if (!image) return;
-        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-        CGImageRelease(image);
-        NSData *data = [rep representationUsingType:NSBitmapImageFileTypeJPEG
-                                         properties:@{NSImageCompressionFactor: @0.78}];
-        if (data.length) output(context, data.bytes, data.length);
     }
 }
 

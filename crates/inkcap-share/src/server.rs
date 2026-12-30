@@ -1,4 +1,5 @@
 mod extras;
+mod receive;
 use super::*;
 use auth::UploadStatus;
 use futures_util::stream;
@@ -54,7 +55,11 @@ pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
             let timeout = Duration::from_secs(shared.config.idle_timeout_secs.max(1));
             (
                 !state.transfers.is_empty(),
-                timeout.saturating_sub(state.active.elapsed()),
+                state
+                    .direct
+                    .remaining()
+                    .map(Duration::from_secs)
+                    .unwrap_or_else(|| timeout.saturating_sub(state.active.elapsed())),
             )
         };
         tokio::select! {
@@ -94,6 +99,7 @@ pub(super) async fn serve(scratch: Scratch, shared: Arc<Shared>) {
                     endpoint,
                     ip: peer.ip(),
                     transfer: OnceLock::new(),
+                    direct: OnceLock::new(),
                     device: OnceLock::new(),
                     upload_id: OnceLock::new(),
                     sse: AtomicBool::new(false),
@@ -137,6 +143,7 @@ struct Connection {
     endpoint: Arc<Endpoint>,
     generation: CancellationToken,
     ip: IpAddr,
+    direct: OnceLock<direct::Offer>,
     device: OnceLock<RequestDevice>,
     upload_id: OnceLock<String>,
     transfer: OnceLock<(String, OwnedSemaphorePermit, OwnedSemaphorePermit)>,
@@ -158,7 +165,11 @@ impl Drop for Connection {
             }
         }
         if let Some((id, _, _)) = self.transfer.get() {
-            let removed = self.shared.state.lock().unwrap().transfers.remove(id);
+            let removed = {
+                let mut state = self.shared.state.lock().unwrap();
+                state.direct.tasks.remove(id);
+                state.transfers.remove(id)
+            };
             if removed.is_some() {
                 self.shared.activity.notify_one();
                 self.shared
@@ -242,6 +253,12 @@ impl Connection {
         }
         let id = random_id();
         self.transfer.set((id.clone(), admission, running)).unwrap();
+        if self.direct.get().is_some() {
+            state
+                .direct
+                .tasks
+                .insert(id.clone(), self.generation.clone());
+        }
         state.transfers.insert(
             id,
             Transfer {
@@ -288,6 +305,45 @@ impl Connection {
                 HeaderValue::from_static("text/html; charset=utf-8"),
             );
             return Ok(response);
+        }
+        if method == Method::POST && path.starts_with("/api/direct/") {
+            return self.receive_direct(path, headers, body).await;
+        }
+        if method == Method::POST
+            && matches!(path, "/api/upload/file" | "/api/upload/text")
+            && headers.contains_key("x-inkcap-pin")
+        {
+            if headers.contains_key(ORIGIN) || headers.contains_key("sec-fetch-site") {
+                return Err(Status::FORBIDDEN);
+            }
+            let pin = header(headers, "x-inkcap-pin").ok_or(Status::UNAUTHORIZED)?;
+            {
+                let mut state = self.shared.state.lock().unwrap();
+                if !state.available() || self.generation.is_cancelled() {
+                    return Err(Status::GONE);
+                }
+                state.auth.check_pin(self.ip, pin, Instant::now())?;
+            }
+            let text = path.ends_with("/text");
+            let name = if text {
+                "文字".into()
+            } else {
+                let (name, folder) = upload_path(headers)?;
+                if folder.is_some() {
+                    return Err(Status::BAD_REQUEST);
+                }
+                name
+            };
+            self.direct
+                .set(direct::Offer {
+                    target: String::new(),
+                    sender: "iOS 快捷指令".into(),
+                    name,
+                    size: length(headers)?,
+                    text,
+                })
+                .map_err(|_| Status::CONFLICT)?;
+            return self.receive_payload(body, headers, text).await;
         }
         let login = method == Method::POST && matches!(path, "/api/auth/qr" | "/api/auth/pin");
         {
@@ -424,7 +480,11 @@ impl Connection {
             }
             (Method::GET, "/api/items") => {
                 let items = self.shared.state.lock().unwrap().items.clone();
-                let view: Vec<_> = items.iter().map(Arc::as_ref).collect();
+                let view: Vec<_> = items
+                    .iter()
+                    .filter(|item| !item.private)
+                    .map(Arc::as_ref)
+                    .collect();
                 let bytes = serde_json::to_vec(&view).unwrap();
                 let mut response = reply(Status::OK, bytes);
                 response
@@ -435,10 +495,6 @@ impl Connection {
             (Method::GET, "/api/archive") => {
                 self.archive(parts.uri.query().unwrap_or_default()).await
             }
-            (Method::GET, path) if path.starts_with("/api/thumbnail/") => {
-                let id = path.trim_start_matches("/api/thumbnail/");
-                self.thumbnail(id).await
-            }
             (Method::GET, "/api/events") => self.events(cookie),
             (Method::GET, path) => {
                 let id = path
@@ -446,16 +502,7 @@ impl Connection {
                     .ok_or(Status::NOT_FOUND)?;
                 self.download(id, headers).await
             }
-            (Method::POST, "/api/upload/text") => {
-                let total = length(headers)?;
-                if total > MIB {
-                    return Err(Status::PAYLOAD_TOO_LARGE);
-                }
-                self.begin("文本".into(), total, "inbound").await?;
-                let value = String::from_utf8(collect(body, MIB, Some(self)).await?)
-                    .map_err(|_| Status::BAD_REQUEST)?;
-                self.commit(Item::text(value, "inbound"))
-            }
+            (Method::POST, "/api/upload/text") => self.receive_payload(body, headers, true).await,
             (Method::POST, "/api/upload/file") => self.upload(headers, body).await,
             _ => Err(Status::NOT_FOUND),
         }
@@ -475,21 +522,36 @@ impl Connection {
             if !state.capacity(text) {
                 return Err(Status::INSUFFICIENT_STORAGE);
             }
-            let cookie = &self.device.get().ok_or(Status::UNAUTHORIZED)?.cookie;
-            let device = state
-                .auth
-                .cookies
-                .get_mut(cookie)
-                .ok_or(Status::UNAUTHORIZED)?;
-            item.source_name = device.name.clone();
-            item.source_id = device.id.clone();
-            if let Some(id) = self.upload_id.get() {
-                device.uploads.insert(id.clone(), UploadStatus::Complete);
+            if let Some(offer) = self.direct.get() {
+                item.private = true;
+                item.source_name = format!("直传 · {}", offer.sender);
+            } else {
+                let cookie = &self.device.get().ok_or(Status::UNAUTHORIZED)?.cookie;
+                let device = state
+                    .auth
+                    .cookies
+                    .get_mut(cookie)
+                    .ok_or(Status::UNAUTHORIZED)?;
+                item.source_name = device.name.clone();
+                item.source_id = device.id.clone();
+                if let Some(id) = self.upload_id.get() {
+                    device.uploads.insert(id.clone(), UploadStatus::Complete);
+                }
             }
             let id = item.id.clone();
             state.insert(item, &self.shared.temp);
             id
         };
+        if self.direct.get().is_some() {
+            (self.shared.notify)(Event::Received(id));
+            (self.shared.notify)(Event::Changed);
+            let mut response = reply(Status::OK, "接收成功");
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            return Ok(response);
+        }
         self.shared.added(Some(id));
         Ok(reply(Status::NO_CONTENT, ""))
     }
@@ -500,7 +562,10 @@ impl Connection {
         if total > limit {
             return Err(Status::PAYLOAD_TOO_LARGE);
         }
-        let (name, folder) = upload_path(headers)?;
+        let (name, folder) = match self.direct.get() {
+            Some(offer) => (offer.name.clone(), None),
+            None => upload_path(headers)?,
+        };
         let image = match header(headers, "x-file-kind") {
             Some("image") => true,
             Some("file") => false,
@@ -510,12 +575,7 @@ impl Connection {
         self.begin(name.clone(), total, "inbound").await?;
         let temporary =
             folder.is_none() && image && !self.shared.config.save_received_image_to_disk;
-        let folders = self
-            .device
-            .get()
-            .ok_or(Status::UNAUTHORIZED)?
-            .folders
-            .clone();
+        let folders = self.device.get().map(|device| device.folders.clone());
         let dir = if temporary {
             self.shared.temp.clone()
         } else {
@@ -534,12 +594,11 @@ impl Connection {
                     return Err(io::Error::from_raw_os_error(DISK_FULL));
                 }
                 let destination = match folder {
-                    Some((batch, components)) => {
-                        folders
-                            .lock()
-                            .unwrap()
-                            .directory(&base, &batch, &components)?
-                    }
+                    Some((batch, components)) => folders
+                        .ok_or_else(|| io::Error::other("缺少设备"))?
+                        .lock()
+                        .unwrap()
+                        .directory(&base, &batch, &components)?,
                     None => base.clone(),
                 };
                 let (file, part) = fs_util::create_part(&base)?;
@@ -616,6 +675,7 @@ impl Connection {
             .lock()
             .unwrap()
             .item(id)
+            .filter(|item| !item.private)
             .cloned()
             .ok_or(Status::NOT_FOUND)?;
         let size = item.byte_size;

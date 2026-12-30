@@ -804,7 +804,7 @@ fn main() {
                     if config.lan_share != next.lan_share {
                         tray.set_lan_share_state(&history, &next.hotkeys,
                             next.lan_share.enabled, &next.lan_share.hotkey);
-                        share.apply_settings(&next.lan_share);
+                        share.apply_settings(&config.lan_share, &next.lan_share);
                         tray.set_share_running(&history, &next.hotkeys, share.running());
                     }
                     if limit_changed {

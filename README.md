@@ -6,7 +6,7 @@
 
 **macOS 与 Windows 上的轻量截图、标注和录屏工具**
 
-置顶参考图，离线提取文字，录完直接快剪。接入自己的 AI，围绕截图继续提问。Full 版还能扫码与手机互传原图、文字和文件。
+置顶参考图，离线提取文字，录完直接快剪。接入自己的 AI，围绕截图继续提问。Full 版还支持电脑局域网直传，以及扫码与手机互传原图、文字和文件。
 
 [![最新版本](https://img.shields.io/github/v/release/huhua1990/Inkcap?style=flat&color=3478F6)](https://github.com/huhua1990/Inkcap/releases)
 [![macOS 与 Windows 持续集成](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/huhua1990/Inkcap/actions/workflows/ci.yml?query=branch%3Amain)
@@ -26,7 +26,7 @@
 | 复制图片里的文字 | 系统 OCR 在本机识别。需要翻译、提取表格或解释报错时，可以把截图交给自己的 AI 模型。 |
 | 演示一段操作 | 框选录制范围，分别控制系统声音和麦克风，剪去首尾，导出 MP4 或 GIF。 |
 | 找回刚复制的内容 | Full 版可搜索图片、文字和链接，还能用片段填写模板，用快链打开搜索结果。 |
-| 把手机照片放进文档 | 用手机扫码发送原图，在电脑上直接标注、提取文字或复制到文档。需要 Full 版。 |
+| 把手机照片放进文档 | 用电脑直传或手机扫码发送原图与文件，在电脑上直接标注、提取文字或复制到文档。需要 Full 版。 |
 
 Inkcap 使用 Rust 编写，复用系统的文字识别、音视频编码和 WebView 能力。**截图、标注、贴图、OCR 和录屏都能离线使用**。AI 服务按需接入。
 
@@ -34,24 +34,22 @@ Inkcap 使用 Rust 编写，复用系统的文字识别、音视频编码和 Web
 
 **Base** 支持截图、标注、贴图、OCR、AI 和录屏。**Full** 额外提供局域网互传、剪贴板历史、片段和快链。Full 首次启动时默认开启剪贴板监听。
 
-### 正式版 v1.5.2
+### 正式版 v1.6.0
 
-**修复 Windows 录屏 HUD「停止」按钮死锁**：调整停止收尾顺序（先销毁红框、触发事件唤醒监听线程、等待 `join` 完成后再关闭句柄），避免点击 HUD 停止后进程无响应及 MP4 缺少索引。
+**Full 新增局域网电脑直传与设备发现**：同一局域网内打开互传面板即可自动发现附近 Inkcap 设备，支持选设备或拖放文件/文件夹直传；接收端由系统弹窗逐个确认（30 秒超时自动拒绝），直传记录仅保存在接收端，与浏览器共享区隔离。
 
-**Windows 1.5.1 已有修复**：DXGI 黑帧回退 GDI（解决区域截图/录屏选区黑屏）、录屏 HUD 工作区定位与 DPI 缩放、GIF 导出真实时间戳延时与快剪时长、编辑器文字/中文 IME 输入、缩略卡色彩失真、操作反馈气泡黑块及编辑器 RGB 取色复制。
-
-**Full 局域网互传**（v1.5.0 起提供）：手机扫码或在浏览器输入 4 位 PIN 即可加入共享会话，支持拖入文件夹、批量下载 ZIP 和失败重试。电脑自动保存收到的原图，需要时再手动复制。
+**灵活控制可见性与快捷指令**：支持在「设置 → 局域网互传 → 允许发现」配置关闭、仅面板打开时、限时（10 / 30 / 60 分钟）或整个会话期间后台接收；提供 iPhone 分享菜单快捷指令。本版本同时包含 v1.5.1 / v1.5.2 的全部 Windows 修复（截图黑屏、录屏 HUD 定位与停止死锁、GIF 时长、编辑器文字/IME 输入、缩略卡色彩、提示气泡显示与 RGB 取色复制）。
 
 Apple 芯片 Mac 推荐 ARM64，Intel Mac 请选择通用版。Windows 可以直接安装，也可以下载 ZIP 解压使用。
 
 | 系统 | Base 基础版 | Full 全量版 |
 | --- | --- | --- |
-| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/Inkcap-1.5.2-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/Inkcap-1.5.2-full-arm64.dmg) |
-| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/Inkcap-1.5.2-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/Inkcap-1.5.2-full-universal.dmg) |
-| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/Inkcap-1.5.2-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/Inkcap-1.5.2-full-windows-x64-setup.exe) |
-| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/Inkcap-1.5.2-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/Inkcap-1.5.2-full-windows-x64.zip) |
+| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-full-arm64.dmg) |
+| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-full-universal.dmg) |
+| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-full-windows-x64-setup.exe) |
+| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/Inkcap-1.6.0-full-windows-x64.zip) |
 
-[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.5.2) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.5.2/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
+[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.6.0) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.6.0/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
 
 <details>
 <summary><strong>macOS 安装与权限</strong></summary>
@@ -133,13 +131,19 @@ Full 版按 `⇧⌘V` 或 `Ctrl+Shift+V` 打开剪贴板。即使刚刚又复制
 
 ### 局域网互传
 
-在电脑上安装 **Full** 版。手机直接使用浏览器，免装客户端。
+在电脑上安装 **Full** 版。手机可直接使用浏览器。
+
+**支持电脑直传**。两台电脑都打开互传面板，选中附近的 Inkcap 设备，再粘贴、选择文件或拖入文件夹。也可以把文件直接拖到设备上。接收方在系统弹窗中确认，每个文件单独确认，30 秒超时自动拒绝。直传记录只保存在接收端，浏览器只能看到共享区内容。
+
+默认仅在互传面板打开时发现设备。将「允许发现」设为「关闭」可停止搜索和广播，仍可通过扫码或 PIN 共享。需要后台接收时，在「设置 → 局域网互传 → 允许发现」选择 10、30、60 分钟或「整个会话期间」，再点「隐藏」。设置会自动保存，限时从会话启动或更改选项时开始计算，结束会话会停止发现。多网卡时请选择同一子网的地址。iPhone 也可使用 [分享菜单快捷指令](docs/shortcuts/README.md)。
+
+**会话共享**
 
 1. 将设备连到同一个**可信局域网**，从桌面托盘打开「局域网互传」。多网卡时选手机或另一台电脑能访问的 IP。首次使用时，按系统提示允许本地网络访问，Windows 选择专用网络。
-2. 手机扫码加入，每次扫码成功后面板会显示新码。另一台电脑也可以用浏览器打开面板显示的地址，输入 4 位 PIN。多台设备可同时加入，**每台已连接设备都能查看和下载本次会话的全部条目**。HTTP 明文传输，请妥善保管二维码和 PIN。
+2. 手机扫码加入，每次扫码成功后面板会显示新码。另一台电脑也可以用浏览器打开面板显示的地址，输入 4 位 PIN。多台设备可同时加入，**每台已连接设备都能查看和下载本次会话的全部共享区条目**。HTTP 明文传输，请妥善保管二维码和 PIN。
 3. 在手机浏览器选择拍照、相册、文件或文件夹。电脑浏览器可以粘贴截图、拖入文件，用 `⌘Enter` 或 `Ctrl+Enter` 发送文字。单文件默认上限 2 GiB。上传失败可在当前网页重试，单文件下载支持 Range 续传。
 4. 将文件夹拖入桌面互传面板，Inkcap 会在临时目录打包为 ZIP。浏览器上传文件夹时按相对路径逐个保存文件。网页点「多选」可下载所选文件的 ZIP，也可以只选图片。
-5. 桌面端双击预览文字或图片。右键图片可编辑、转 PNG、贴图、OCR 或问 AI。托盘支持直接发送剪贴板，专用快捷键可在设置中录制，默认关闭。
+5. 桌面端收发列表仅显示条目信息。右键图片可编辑、转 PNG、贴图、OCR 或问 AI。托盘支持直接发送剪贴板，专用快捷键可在设置中录制，默认关闭。
 6. 浏览器点昵称可修改显示名。桌面点设备数可单独撤销授权，刷新口令可断开全部设备。移除会话记录会同步更新各端，已保存的文件仍在接收目录。
 7. 选择隐藏可保留会话，通过托盘重新打开。关闭窗口时如有传输，可选择后台传完或立即断开。默认空闲 10 分钟自动结束，仅保持网页打开不会续期。
 

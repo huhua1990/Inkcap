@@ -1,6 +1,8 @@
 //! On-demand LAN sharing over HTTP/1.1.
 mod archive;
 mod auth;
+mod direct;
+mod discovery;
 mod fs_util;
 mod net;
 mod server;
@@ -51,11 +53,17 @@ pub enum Event {
     Changed,
     Progress,
     Received(String),
+    Incoming {
+        summary: String,
+        reply: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
+    },
+    DirectSent,
+    DirectError(String),
     Stopped,
 }
 
 #[derive(Clone)]
-pub struct Session(Arc<Owner>);
+pub struct Session(Arc<Owner>, String);
 struct Owner {
     shared: Arc<Shared>,
 }
@@ -66,11 +74,10 @@ impl Drop for Owner {
     }
 }
 
-type Thumbnailer = fn(&Path) -> Option<Vec<u8>>;
-
 struct Shared {
-    thumbnailer: std::sync::OnceLock<Thumbnailer>,
-    thumbnails: Mutex<VecDeque<(String, hyper::body::Bytes)>>,
+    discovery: discovery::Discovery,
+    discovery_lock: Mutex<()>,
+    prompts: Arc<tokio::sync::Semaphore>,
     uploads: Lane,
     downloads: Lane,
     runtime: tokio::runtime::Handle,
@@ -88,6 +95,7 @@ struct Shared {
 }
 
 struct State {
+    direct: direct::Control,
     auth: Auth,
     generation: CancellationToken,
     endpoint: Arc<Endpoint>,
@@ -113,6 +121,7 @@ struct Transfer {
 #[derive(Clone, Serialize)]
 struct Item {
     id: String,
+    private: bool,
     source_name: String,
     #[serde(skip)]
     source_id: String,
@@ -158,6 +167,7 @@ impl Item {
     ) -> Self {
         Self {
             id: random_id(),
+            private: false,
             source_name: String::new(),
             source_id: String::new(),
             temporary: None,
@@ -175,14 +185,7 @@ impl Item {
 
     fn text(value: String, direction: &'static str) -> Self {
         let size = value.len() as u64;
-        let name = value
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .take(80)
-            .collect();
+        let name = "文本".into();
         Self::new(Source::Text(value), "text", name, size, direction)
     }
 
@@ -225,6 +228,7 @@ impl State {
 
     fn rotate(&mut self, shutdown: &CancellationToken, auth: Auth) {
         self.generation.cancel();
+        self.direct.reset();
         self.generation = shutdown.child_token();
         self.auth = auth;
         self.clients.clear();
@@ -233,7 +237,11 @@ impl State {
     }
 
     fn transfers(&self) -> Vec<Transfer> {
-        self.transfers.values().cloned().collect()
+        self.transfers
+            .iter()
+            .filter(|(id, _)| !self.direct.tasks.contains_key(*id))
+            .map(|(_, t)| t.clone())
+            .collect()
     }
 
     fn item(&self, id: &str) -> Option<&Arc<Item>> {
@@ -244,7 +252,7 @@ impl State {
         self.items.len() < MAX_ITEMS && self.text_bytes + text <= MAX_TEXT_BYTES
     }
 
-    fn insert(&mut self, mut item: Item, temp: &Path) {
+    fn retain_temp(&mut self, item: &mut Item, temp: &Path) {
         if let Source::File(path, _) = &item.source {
             if path.starts_with(temp) {
                 // A resent capture and any in-flight readers share one deletion guard.
@@ -256,6 +264,10 @@ impl State {
                 });
             }
         }
+    }
+
+    fn insert(&mut self, mut item: Item, temp: &Path) {
+        self.retain_temp(&mut item, temp);
         if item.kind == "text" {
             self.text_bytes += item.byte_size;
         }
@@ -304,11 +316,15 @@ impl Shared {
         let items = std::mem::take(&mut state.items);
         drop(state);
         drop(items);
+        self.stop_discovery();
     }
 
     fn remaining(&self, state: &State) -> u64 {
         if state.listener.is_none() {
             return 0;
+        }
+        if let Some(seconds) = state.direct.remaining() {
+            return seconds;
         }
         self.config
             .idle_timeout_secs
@@ -360,6 +376,7 @@ impl Session {
             .map_err(|e| e.to_string())?;
         let shutdown = CancellationToken::new();
         let state = State {
+            direct: direct::Control::new(config.discovery_minutes),
             auth: Auth::new(&endpoint.url, ""),
             generation: shutdown.child_token(),
             interfaces: Arc::new(interfaces),
@@ -374,8 +391,9 @@ impl Session {
             transfers: HashMap::new(),
         };
         let shared = Arc::new(Shared {
-            thumbnailer: Default::default(),
-            thumbnails: Default::default(),
+            discovery: Default::default(),
+            discovery_lock: Mutex::new(()),
+            prompts: Arc::new(tokio::sync::Semaphore::new(5)),
             uploads: Lane::new(),
             downloads: Lane::new(),
             runtime: runtime.clone(),
@@ -396,7 +414,8 @@ impl Session {
             notify: Box::new(notify),
         });
         runtime.spawn(server::serve(scratch, shared.clone()));
-        Ok(Self(Arc::new(Owner { shared })))
+        shared.sync_discovery();
+        Ok(Self(Arc::new(Owner { shared }), String::new()))
     }
 
     fn shared(&self) -> &Shared {
@@ -410,6 +429,7 @@ impl Session {
     pub fn drain(&self) {
         let shared = self.shared();
         shared.state.lock().unwrap().draining = true;
+        shared.stop_discovery();
         shared.stop_if(|state| state.transfers.is_empty());
     }
 
@@ -457,6 +477,7 @@ impl Session {
             state.endpoint = Arc::new(endpoint);
             state.rotate(&shared.shutdown, auth);
         }
+        self.0.shared.sync_discovery();
         shared.rebound.notify_one();
         (shared.notify)(Event::Changed);
         Ok(())
@@ -464,11 +485,15 @@ impl Session {
 
     pub fn progress(&self) -> Value {
         let shared = self.shared();
-        let (remaining, transfers) = {
+        let (remaining, transfers, direct) = {
             let state = shared.state.lock().unwrap();
-            (shared.remaining(&state), state.transfers())
+            (
+                shared.remaining(&state),
+                state.transfers(),
+                state.direct.progress(&state),
+            )
         };
-        json!({"remaining": remaining, "transfers": transfers})
+        json!({"remaining": remaining, "transfers": transfers, "directTransfers":direct})
     }
 
     pub fn snapshot(&self) -> Value {
@@ -493,6 +518,9 @@ impl Session {
             .collect();
         let remaining = shared.remaining(&state);
         let transfers = state.transfers();
+        let direct = state.direct.progress(&state);
+        let minutes = state.direct.minutes;
+        let error = state.direct.error.clone();
         let items = state.items.clone();
         drop(state);
 
@@ -503,6 +531,11 @@ impl Session {
             .collect();
         let mut snapshot = json!({
             "devices": devices,
+            "nearby":shared.discovery.peers(),
+            "target":self.1,
+            "receiveMinutes":minutes,
+            "discoveryError":error,
+            "directTransfers":direct,
             "url": endpoint.url,
             "hostname": endpoint.hostname,
             "ips": interfaces.ips,
@@ -550,7 +583,6 @@ impl Session {
         state.temporary.retain(|_, guard| guard.strong_count() > 0);
         drop(state);
         drop(removed);
-        shared.thumbnails.lock().unwrap().retain(|(id, _)| !ids.contains(id));
         let _ = shared.events.send("item_removed");
         (shared.notify)(Event::Changed);
         Ok(())
@@ -641,6 +673,9 @@ impl Session {
     }
 
     fn add(&self, mut item: Item) -> Result<(), String> {
+        if !self.1.is_empty() {
+            return self.send_direct(item);
+        }
         let shared = self.shared();
         {
             let mut state = shared.state.lock().unwrap();

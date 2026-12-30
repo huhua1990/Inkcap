@@ -1,11 +1,33 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+#[path = "windows/share_confirm.rs"]
+mod share_confirm;
+
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PIXELS: u32 = 16_000_000;
 const MAX_EDGE: u32 = 16_384;
 
-// Full images and thumbnails share the same native decoders across WebView and HTTP jobs.
+// Limit concurrent full-resolution decodes.
 static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Call on the main UI thread. Only explicit acceptance within 30 seconds succeeds.
+/// A second offer during the native modal loop is declined immediately.
+pub fn confirm_incoming(summary: &str) -> bool {
+    static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_guard) = ACTIVE.try_lock() else {
+        return false;
+    };
+    let timeout = std::time::Duration::from_secs(30);
+    let start = std::time::Instant::now();
+    #[cfg(target_os = "macos")]
+    let accepted = mac::confirm(summary, timeout);
+    #[cfg(windows)]
+    let accepted = share_confirm::confirm(summary, timeout);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let accepted = false;
+    accepted && start.elapsed() < timeout
+}
 
 pub fn paste() -> crate::PasteboardSnapshot {
     crate::pasteboard_snapshot(crate::PasteboardLimits {
@@ -33,7 +55,7 @@ pub fn decode_photo(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
     #[cfg(target_os = "macos")]
     return mac::decode(path);
     #[cfg(windows)]
-    return win::decode(path, false);
+    return win::decode(path);
     #[cfg(not(any(windows, target_os = "macos")))]
     None
 }
@@ -43,35 +65,6 @@ fn valid_file(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_BYTES as u64)
 }
 
-#[cfg(any(windows, test))]
-fn thumbnail_size(width: u32, height: u32) -> Option<(u32, u32)> {
-    let edge = width.max(height);
-    if width == 0 || height == 0 || edge > MAX_EDGE || width * height > 64_000_000 {
-        return None;
-    }
-    if edge <= 240 {
-        return Some((width, height));
-    }
-    let scale = |size: u32| ((size * 240 + edge / 2) / edge).max(1);
-    Some((scale(width), scale(height)))
-}
-
-#[cfg(windows)]
-pub fn thumbnail(path: &Path) -> Option<Vec<u8>> {
-    if !valid_file(path) {
-        return None;
-    }
-    let _guard = DECODER.lock().ok()?;
-    let (rgba, width, height) = win::decode(path, true)?;
-    let small = image::RgbaImage::from_raw(width, height, rgba)?;
-    let rgb = image::DynamicImage::ImageRgba8(small).into_rgb8();
-    let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 78)
-        .encode_image(&rgb)
-        .ok()?;
-    Some(jpeg)
-}
-
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::{c_char, c_void, CStr, CString, OsStr};
@@ -79,6 +72,7 @@ mod mac {
     use std::path::{Path, PathBuf};
 
     extern "C" {
+        fn inkcap_confirm_incoming(summary: *const c_char, seconds: f64) -> bool;
         fn inkcap_decode_photo(
             path: *const c_char,
             max_bytes: usize,
@@ -90,11 +84,12 @@ mod mac {
             ctx: *mut c_void,
             add: extern "C" fn(*mut c_void, *const c_char),
         );
-        fn inkcap_share_thumbnail(
-            path: *const c_char,
-            ctx: *mut c_void,
-            output: extern "C" fn(*mut c_void, *const u8, usize),
-        );
+    }
+
+    pub fn confirm(summary: &str, timeout: std::time::Duration) -> bool {
+        CString::new(summary).is_ok_and(|text| unsafe {
+            inkcap_confirm_incoming(text.as_ptr(), timeout.as_secs_f64())
+        })
     }
 
     pub fn decode(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
@@ -133,32 +128,10 @@ mod mac {
         unsafe { inkcap_pick_share_files(folders, std::ptr::from_mut(&mut paths).cast(), add) };
         paths
     }
-
-    pub fn thumbnail(path: &Path) -> Option<Vec<u8>> {
-        if !super::valid_file(path) {
-            return None;
-        }
-        extern "C" fn output(ctx: *mut c_void, data: *const u8, len: usize) {
-            // Copy the encoded thumbnail before the native autorelease pool drains.
-            unsafe {
-                (*ctx.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(data, len));
-            }
-        }
-        let path = CString::new(path.as_os_str().as_bytes()).ok()?;
-        let _guard = super::DECODER.lock().ok()?;
-        let mut bytes = Vec::<u8>::new();
-        unsafe {
-            inkcap_share_thumbnail(path.as_ptr(), std::ptr::from_mut(&mut bytes).cast(), output)
-        };
-        (!bytes.is_empty()).then_some(bytes)
-    }
 }
 
 #[cfg(target_os = "macos")]
 use mac::select_paths;
-#[cfg(target_os = "macos")]
-pub use mac::thumbnail;
-
 pub fn pick_files() -> Vec<PathBuf> {
     select_paths(false)
 }
@@ -226,11 +199,11 @@ mod win {
         }
     }
 
-    pub fn decode(path: &Path, thumbnail: bool) -> Option<(Vec<u8>, u32, u32)> {
+    pub fn decode(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
         let run = || {
             unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
             let _apartment = Apartment;
-            Ok::<_, windows::core::Error>(read_photo(path, thumbnail))
+            Ok::<_, windows::core::Error>(read_photo(path))
         };
         match run() {
             Ok(photo) => photo,
@@ -242,7 +215,7 @@ mod win {
         }
     }
 
-    fn read_photo(path: &Path, thumbnail: bool) -> Option<(Vec<u8>, u32, u32)> {
+    fn read_photo(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
         let path = std::path::absolute(path).ok()?;
         let stream = FileRandomAccessStream::OpenAsync(
             &HSTRING::from(path.as_os_str()),
@@ -256,21 +229,12 @@ mod win {
         }
         let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.join().ok()?;
         let raw = (decoder.PixelWidth().ok()?, decoder.PixelHeight().ok()?);
-        let oriented = (
+        let (width, height) = (
             decoder.OrientedPixelWidth().ok()?,
             decoder.OrientedPixelHeight().ok()?,
         );
+        super::rgba_len(raw.0, raw.1)?;
         let transform = BitmapTransform::new().ok()?;
-        // WinRT scales before applying EXIF rotation. Request only the scaled buffer.
-        let (width, height) = if thumbnail {
-            let (w, h) = super::thumbnail_size(raw.0, raw.1)?;
-            transform.SetScaledWidth(w).ok()?;
-            transform.SetScaledHeight(h).ok()?;
-            super::thumbnail_size(oriented.0, oriented.1)?
-        } else {
-            super::rgba_len(raw.0, raw.1)?;
-            oriented
-        };
         let len = super::rgba_len(width, height)?;
         let provider = decoder
             .GetPixelDataTransformedAsync(
@@ -294,16 +258,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn image_budgets_and_thumbnail_scaling() {
+    fn image_budgets() {
         assert_eq!(rgba_len(4000, 4000), Some(64_000_000));
         assert_eq!(rgba_len(4001, 4000), None);
         assert_eq!(rgba_len(16385, 1), None);
         assert_eq!(rgba_len(0, 1), None);
-        assert_eq!(thumbnail_size(8000, 8000), Some((240, 240)));
-        assert_eq!(thumbnail_size(8001, 8000), None);
-        assert_eq!(thumbnail_size(1, 16384), Some((1, 240)));
-        assert_eq!(thumbnail_size(1200, 800), Some((240, 160)));
-        assert_eq!(thumbnail_size(123, 45), Some((123, 45)));
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -319,7 +278,6 @@ mod tests {
         let path = std::env::temp_dir().join(format!("inkcap-alpha-{}.png", std::process::id()));
         std::fs::write(&path, png).unwrap();
         let photo = decode_photo(&path);
-        let jpeg = thumbnail(&path);
         std::fs::File::options()
             .write(true)
             .open(&path)
@@ -329,7 +287,6 @@ mod tests {
         let oversized = decode_photo(&path);
         std::fs::remove_file(path).unwrap();
         assert_eq!(photo, Some((vec![255, 0, 0, 128], 1, 1)));
-        assert!(jpeg.unwrap().starts_with(&[0xff, 0xd8]));
         assert!(oversized.is_none());
     }
 

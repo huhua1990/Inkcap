@@ -116,6 +116,8 @@ pub struct LanShareConfig {
     pub quick_paste_hotkey: String,
     pub preferred_port: u16,
     pub idle_timeout_secs: u64,
+    /// -2 disables discovery, -1 lasts for the session, 0 follows panel visibility.
+    pub discovery_minutes: i32,
     pub save_dir: String,
     pub max_file_size_mb: u64,
     pub auto_copy_received_text: bool,
@@ -136,6 +138,7 @@ impl Default for LanShareConfig {
             quick_paste_hotkey: String::new(),
             preferred_port: 7890,
             idle_timeout_secs: 600,
+            discovery_minutes: 0,
             save_dir: "~/Downloads/Inkcap-Share".into(),
             max_file_size_mb: 2048,
             auto_copy_received_text: true,
@@ -663,6 +666,7 @@ mod tests {
         assert!(!share.auto_copy_received_image);
         assert_eq!(share.preferred_port, 7890);
         assert_eq!(share.idle_timeout_secs, 600);
+        assert_eq!(share.discovery_minutes, 0);
         assert_eq!(share.max_file_size_mb, 2048);
         assert_eq!(share.save_dir, "~/Downloads/Inkcap-Share");
         let partial: LanShareConfig = toml::from_str("enabled = false").unwrap();

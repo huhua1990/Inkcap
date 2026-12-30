@@ -124,6 +124,7 @@ package_one_variant() {
 
   sed "s/__VERSION__/${VERSION}/g" packaging/macos/Info.plist.template > "$APP_DIR/Contents/Info.plist"
   if [[ "$v" == "full" ]]; then
+    plutil -insert NSBonjourServices -json '["_inkcap-share._tcp"]' "$APP_DIR/Contents/Info.plist"
     plutil -insert NSLocalNetworkUsageDescription -string \
       "Inkcap 仅在你主动开启局域网互传会话时使用本地网络，用于在你的手机或电脑间直传截图、文本与文件。" \
       "$APP_DIR/Contents/Info.plist"

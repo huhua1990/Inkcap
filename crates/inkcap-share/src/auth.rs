@@ -124,7 +124,12 @@ impl Auth {
         self.svg = Arc::from(&svg[svg.find("<svg").unwrap()..]);
     }
 
-    fn check_pin(&mut self, ip: IpAddr, value: &str, now: Instant) -> Result<(), StatusCode> {
+    pub(crate) fn check_pin(
+        &mut self,
+        ip: IpAddr,
+        value: &str,
+        now: Instant,
+    ) -> Result<(), StatusCode> {
         const WINDOW: Duration = Duration::from_secs(60);
         self.attempts
             .retain(|_, entry| now.duration_since(entry.last) < WINDOW);

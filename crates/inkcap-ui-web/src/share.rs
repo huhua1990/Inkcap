@@ -1,6 +1,6 @@
 use super::{send_json, window_native_ptr, UiWebError};
 use serde::{Deserialize, Serialize};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -23,9 +23,15 @@ pub enum ShareIpc {
     CopyUrl {
         value: String,
     },
-    Paste,
-    ChooseFiles,
-    ChooseFolder,
+    Paste {
+        target: String,
+    },
+    ChooseFiles {
+        target: String,
+    },
+    ChooseFolder {
+        target: String,
+    },
     Hide,
     SaveQr,
     Remove {
@@ -40,12 +46,19 @@ pub enum ShareIpc {
     ConvertPng {
         id: String,
     },
-    Preview {
+    TargetPeer {
         id: String,
     },
-    // Paths can only originate in native drop/picker callbacks.
-    #[serde(skip)]
-    Dropped(Vec<PathBuf>),
+    CancelDirect {
+        id: String,
+    },
+    DropTarget {
+        token: u64,
+        id: String,
+        // Paths can only originate in the native drop callback.
+        #[serde(skip)]
+        paths: Vec<PathBuf>,
+    },
     Copy {
         id: String,
     },
@@ -61,10 +74,8 @@ pub enum ShareIpc {
     Reveal {
         id: String,
     },
-    Thumbnail {
-        id: String,
-    },
     Resend {
+        target: String,
         id: String,
     },
 }
@@ -183,28 +194,50 @@ impl SharePanelHandle {
             .map_err(|err| UiWebError::Window(err.to_string()))?;
         let window = Rc::new(window);
         let native = Rc::downgrade(&window);
-        let ipc = Rc::new(on_event);
+        let next_token = Cell::new(0_u64);
+        let pending = Rc::new(RefCell::new(None));
+        let drag_pending = pending.clone();
+        #[cfg(windows)]
+        let drag_window = native.clone();
         let view_ref = Rc::new(OnceCell::<Weak<WebView>>::new());
         let drag_view = view_ref.clone();
-        let drop_handler = ipc.clone();
         let webview = WebViewBuilder::new()
             .with_html(super::unpack_html(include_bytes!(concat!(
                 env!("OUT_DIR"),
                 "/share_panel.deflate"
             ))))
             .with_drag_drop_handler(move |event| {
-                let entering = match &event {
-                    DragDropEvent::Enter { .. } => true,
-                    DragDropEvent::Leave | DragDropEvent::Drop { .. } => false,
-                    _ => return true,
+                let Some(view) = drag_view.get().and_then(Weak::upgrade) else {
+                    return true;
                 };
-                if let Some(view) = drag_view.get().and_then(Weak::upgrade) {
-                    send_json(&view, "window.shareDrag?.(", &entering, 5);
-                }
-                if let DragDropEvent::Drop { paths, .. } = event {
-                    if !paths.is_empty() {
-                        drop_handler(ShareIpc::Dropped(paths));
+                let (position, dropped) = match event {
+                    DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
+                        (position, None)
                     }
+                    DragDropEvent::Drop { paths, position } if !paths.is_empty() => {
+                        (position, Some(paths))
+                    }
+                    _ => {
+                        send_json(&view, "window.shareDrag?.(", &false, 5);
+                        return true;
+                    }
+                };
+                // WebView2 gives client pixels, WKWebView already gives points.
+                #[cfg(windows)]
+                let scale = drag_window
+                    .upgrade()
+                    .map_or(1., |window| window.scale_factor());
+                #[cfg(not(windows))]
+                let scale = 1.;
+                let x = f64::from(position.0) / scale;
+                let y = f64::from(position.1) / scale;
+                if let Some(paths) = dropped {
+                    let token = next_token.get() + 1;
+                    next_token.set(token);
+                    drag_pending.replace(Some((token, paths)));
+                    send_json(&view, "window.shareDrop?.(...", &(token, x, y), 64);
+                } else {
+                    send_json(&view, "window.shareDrag?.(...", &(true, x, y), 64);
                 }
                 true
             })
@@ -216,9 +249,19 @@ impl SharePanelHandle {
                     }
                     return;
                 }
-                if let Ok(event) = serde_json::from_str(request.body()) {
-                    ipc(event);
+                let Ok(mut event) = serde_json::from_str(message) else {
+                    return;
+                };
+                if let ShareIpc::DropTarget { token, paths, .. } = &mut event {
+                    // A delayed or duplicate reply must never consume a later drop.
+                    let Some((_, native_paths)) =
+                        pending.borrow_mut().take_if(|(key, _)| key == token)
+                    else {
+                        return;
+                    };
+                    *paths = native_paths;
                 }
+                on_event(event);
             })
             .build(&window)
             .map_err(|err| UiWebError::WebView(err.to_string()))?;
@@ -262,24 +305,6 @@ impl SharePanelHandle {
             "window.shareError?.(",
             &message,
             message.len(),
-        );
-    }
-
-    pub fn thumbnail(&self, id: &str, url: &str) {
-        send_json(
-            &self.webview,
-            "window.shareThumbnail?.(...",
-            &(id, url),
-            url.len() + 64,
-        );
-    }
-
-    pub fn preview(&self, id: &str, value: &str) {
-        send_json(
-            &self.webview,
-            "window.sharePreview?.(...",
-            &(id, value),
-            value.len() + 64,
         );
     }
 

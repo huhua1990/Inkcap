@@ -675,6 +675,23 @@
             <label class="chk"><input type="checkbox" data-share="enabled" /><span class="box"></span>启用互传，关闭时结束当前会话</label>
           </div>
         </div>
+        <div class="form-row">
+          <label class="fl" for="shareDiscovery">允许发现</label>
+          <div class="fr">
+            <select class="mac-sel" id="shareDiscovery" data-share="discovery_minutes" aria-describedby="shareDiscoveryHelp" style="width:210px">
+              <option value="-2">关闭</option>
+              <option value="0">仅面板打开时</option>
+              <option value="10">10 分钟</option>
+              <option value="30">30 分钟</option>
+              <option value="60">60 分钟</option>
+              <option value="-1">整个会话期间</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row note">
+          <div></div>
+          <div class="help-note" id="shareDiscoveryHelp">允许附近的 Inkcap 设备发现本机并请求直传。关闭后仍可扫码或输入 PIN 加入会话。</div>
+        </div>
         <div id="shareHotkey" class="form-row"></div>
         <div id="sharePasteHotkey" class="form-row"></div>
         <div class="form-row note">
@@ -1186,6 +1203,7 @@
   function loadShareField(field) {
     const key = field.dataset.share;
     const value = cfg.lan_share[key];
+    if (key === "enabled") document.getElementById("shareDiscovery").disabled = !value;
     if (field.type === "checkbox") field.checked = value;
     else field.value = key === "idle_timeout_secs" ? value / 60 : value;
   }
@@ -1195,6 +1213,8 @@
       let value = field.value.trim();
       if (field.type === "checkbox") {
         value = field.checked;
+      } else if (key === "discovery_minutes") {
+        value = Number(value);
       } else if (field.type === "number") {
         value = field.valueAsNumber;
         if (key === "idle_timeout_secs") value *= 60;

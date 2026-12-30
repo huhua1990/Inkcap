@@ -191,7 +191,7 @@ async fn login_events_text_rotation() {
     let items = f.request("GET /api/items", &first, "", "").await;
     let items: Value = serde_json::from_str(items.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(items, s.snapshot()["items"]);
-    assert_eq!(items[0]["name"], "中文");
+    assert!(!items.to_string().contains("中文"));
     assert_eq!(items[1]["direction"], "outbound");
     assert!(f
         .request(&format!("GET /api/download/{id}"), &first, "", "")
@@ -596,7 +596,7 @@ async fn incremental_progress_and_busy_rebind() {
     assert_eq!(session.snapshot()["url"], before["url"]);
     assert_eq!(session.snapshot()["pin"], before["pin"]);
     let value = session.progress();
-    assert_eq!(value.as_object().unwrap().len(), 2);
+    assert_eq!(value["directTransfers"], json!([]));
     assert_eq!(value["transfers"], session.snapshot()["transfers"]);
     assert!(value["remaining"].is_u64());
     tokio::time::pause();
@@ -1009,24 +1009,4 @@ async fn interface_names_refresh_even_when_addresses_stay_the_same() {
     assert_eq!(f.session.snapshot()["interfaces"], json!({}));
 }
 
-#[tokio::test]
-async fn thumbnails_share_a_bounded_cache_until_removal() {
-    let f = Fixture::new();
-    f.session.set_thumbnailer(|path| fs::read(path).ok());
-    let path = f.dir.path().join("photo.png");
-    fs::write(&path, b"preview").unwrap();
-    for _ in 0..33 {
-        f.session.add_file(path.clone()).unwrap();
-        assert!(f.session.thumbnail(&f.id()).is_some());
-    }
-    let id = f.id();
-    assert_eq!(f.session.shared().thumbnails.lock().unwrap().len(), 32);
-    let cookie = f.pin().await;
-    let reply = f
-        .request(&format!("GET /api/thumbnail/{id}"), &cookie, "", "")
-        .await;
-    assert!(reply.ends_with("preview"));
-    f.session.remove(std::slice::from_ref(&id)).unwrap();
-    assert_eq!(f.session.shared().thumbnails.lock().unwrap().len(), 31);
-    assert!(f.session.thumbnail(&id).is_none());
-}
+mod native;

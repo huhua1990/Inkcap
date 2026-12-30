@@ -26,49 +26,6 @@ pub(super) fn remote_page(headers: &HeaderMap) -> Reply {
     Ok(response)
 }
 
-impl Shared {
-    // Called only on blocking workers. Never hold the session state lock during I/O.
-    fn thumbnail(&self, id: &str) -> Option<Bytes> {
-        let item = self
-            .state
-            .lock()
-            .unwrap()
-            .item(id)
-            .filter(|item| item.kind == "image")
-            .cloned()?;
-        let Source::File(path, _) = &item.source else {
-            return None;
-        };
-        archive::open_source(&item).ok()?;
-        let mut cache = self.thumbnails.lock().unwrap();
-        if let Some((_, jpeg)) = cache.iter().find(|(key, _)| key == id) {
-            return Some(jpeg.clone());
-        }
-        drop(cache);
-        let jpeg = Bytes::from(self.thumbnailer.get()?(path)?);
-        // Keep at most 32 small compressed previews (4 MiB), never original pixels.
-        if jpeg.len() <= 128 * 1024 {
-            cache = self.thumbnails.lock().unwrap();
-            if self.state.lock().unwrap().item(id).is_some() {
-                cache.retain(|(key, _)| key != id);
-                cache.push_front((id.to_owned(), jpeg.clone()));
-                cache.truncate(32);
-            }
-        }
-        Some(jpeg)
-    }
-}
-
-impl Session {
-    pub fn thumbnail(&self, id: &str) -> Option<Bytes> {
-        self.shared().thumbnail(id)
-    }
-
-    pub fn set_thumbnailer(&self, render: fn(&Path) -> Option<Vec<u8>>) {
-        let _ = self.shared().thumbnailer.set(render);
-    }
-}
-
 struct ChannelWriter(mpsc::Sender<Bytes>);
 
 impl Write for ChannelWriter {
@@ -85,28 +42,6 @@ impl Write for ChannelWriter {
 }
 
 impl Connection {
-    pub(super) async fn thumbnail(&self, id: &str) -> Reply {
-        static RENDER: Semaphore = Semaphore::const_new(1);
-        let permit = RENDER.acquire().await.map_err(|_| Status::GONE)?;
-        let shared = self.shared.clone();
-        let id = id.to_owned();
-        let bytes = self
-            .shared
-            .tasks
-            .spawn_blocking(move || {
-                let _permit = permit;
-                shared.thumbnail(&id)
-            })
-            .await
-            .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
-            .ok_or(Status::NOT_FOUND)?;
-        let mut response = reply(Status::OK, bytes);
-        response
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
-        Ok(response)
-    }
-
     pub(super) async fn archive(self: &Arc<Self>, query: &str) -> Reply {
         let ids = query.strip_prefix("ids=").ok_or(Status::BAD_REQUEST)?;
         let ids = percent_decode_str(ids)
@@ -122,7 +57,7 @@ impl Connection {
                 }
                 let item = state
                     .item(id)
-                    .filter(|item| item.kind != "text")
+                    .filter(|item| !item.private && item.kind != "text")
                     .ok_or(Status::NOT_FOUND)?;
                 items.push(item.clone());
             }
