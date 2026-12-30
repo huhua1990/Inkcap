@@ -4,7 +4,7 @@ use inkcap_core::{
 };
 use tiny_skia::{Color, FillRule, Paint, PixmapMut, Stroke, Transform};
 
-use crate::canvas::{ellipse_path, rasterize_scene_rgba, rounded_rect_path};
+use crate::canvas::{ellipse_path, freehand_bounds, rasterize_annotation, rasterize_scene_rgba, rounded_rect_path};
 use crate::font::TextRenderer;
 use crate::icons::{draw_icon, IconKind};
 
@@ -100,6 +100,33 @@ pub enum EditorHitTarget {
     WindowMinimize,
     WindowMaximize,
     WindowClose,
+}
+
+impl EditorHitTarget {
+    fn hint(&self) -> &'static str {
+        match self {
+            Self::SelectMode => "选择与移动",
+            Self::Tool(ToolKind::Arrow) => "箭头",
+            Self::Tool(ToolKind::Text) => "添加文字",
+            Self::Tool(ToolKind::Step) => "步骤编号",
+            Self::Tool(ToolKind::Shape) => "矩形与椭圆",
+            Self::Tool(ToolKind::Privacy) => "隐私打码",
+            Self::Tool(ToolKind::Pen) => "画笔与荧光笔",
+            Self::Undo => "撤销",
+            Self::Redo => "重做",
+            Self::Pin => "贴到桌面",
+            Self::Ocr => "识别文字",
+            Self::AiToggle => "询问 AI",
+            Self::Save => "保存图片",
+            Self::CopyDone => "复制并关闭",
+            Self::ColorReadout => "复制色值",
+            Self::ClearAnnotations => "清空标注",
+            Self::WindowMinimize => "最小化",
+            Self::WindowMaximize => "最大化或还原",
+            Self::WindowClose => "关闭",
+            _ => "图片尺寸",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -298,11 +325,13 @@ impl EditorLayout {
             let has_sub = matches!(tool, ToolKind::Shape | ToolKind::Pen | ToolKind::Privacy);
             let sub_btn_w = 60.0;
             let sub_w = if has_sub { sub_btn_w * 2.0 + 4.0 } else { 0.0 };
-            let colors_w = 6.0 * 21.0 + 3.0;
-            let sizes_w = 3.0 * 24.0;
+            let privacy = tool == ToolKind::Privacy;
+            let colors_w = if privacy { 0.0 } else { PRESET_COLORS.len() as f64 * 21.0 + 3.0 };
+            let size_step = if privacy { 44.0 } else { 24.0 };
+            let sizes_w = 3.0 * size_step;
             let clear_w = 54.0;
             let div_sp = 20.0;
-            let total_w = sub_w + (if has_sub { div_sp } else { 0.0 }) + colors_w + div_sp + sizes_w + div_sp + clear_w;
+            let total_w = sub_w + (if has_sub { div_sp } else { 0.0 }) + colors_w + (if privacy { 0.0 } else { div_sp }) + sizes_w + div_sp + clear_w;
             let mut sx = ((win_w - total_w) * 0.5).max(12.0);
             let sy = Self::TOOLBAR_H + (Self::SUBBAR_H - 24.0) * 0.5;
 
@@ -325,17 +354,19 @@ impl EditorLayout {
                 layout.subbar_dividers.push(sx + sub_w + div_sp * 0.5);
                 sx += sub_w + div_sp;
             }
-            for i in 0..PRESET_COLORS.len() {
-                layout.items.push(EditorItem {
-                    rect: Rect::new(sx + (i as f64) * 21.0, sy + 2.0, 18.0, 20.0),
-                    target: EditorHitTarget::Color(i),
-                });
+            if !privacy {
+                for i in 0..PRESET_COLORS.len() {
+                    layout.items.push(EditorItem {
+                        rect: Rect::new(sx + (i as f64) * 21.0, sy + 2.0, 18.0, 20.0),
+                        target: EditorHitTarget::Color(i),
+                    });
+                }
+                layout.subbar_dividers.push(sx + colors_w + div_sp * 0.5);
+                sx += colors_w + div_sp;
             }
-            layout.subbar_dividers.push(sx + colors_w + div_sp * 0.5);
-            sx += colors_w + div_sp;
             for (i, sz) in StrokeSize::ALL.iter().enumerate() {
                 layout.items.push(EditorItem {
-                    rect: Rect::new(sx + (i as f64) * 24.0, sy, 22.0, 24.0),
+                    rect: Rect::new(sx + (i as f64) * size_step, sy, size_step - 2.0, 24.0),
                     target: EditorHitTarget::Size(*sz),
                 });
             }
@@ -363,9 +394,9 @@ impl EditorLayout {
             }
         }
 
-        // Centered checkerboard viewport with configurable zoom (0.25..=4.0)
+        // Fit can be smaller than 25% on tall captures.
         let top = layout.toolbar_height + layout.subbar_height;
-        let display_scale = zoom.clamp(0.25, 4.0);
+        let display_scale = zoom.clamp(0.001, 4.0);
         let draw_w = img_logical_w * display_scale;
         let draw_h = img_logical_h * display_scale;
         let draw_x = (win_w - draw_w) * 0.5;
@@ -413,7 +444,16 @@ pub fn export_editor_rgba(
     text_renderer: &TextRenderer,
 ) -> Vec<u8> {
     let mut out = base_rgba.to_vec();
-    rasterize_scene_rgba(&mut out, img_w, img_h, 0.0, 0.0, scale_factor, scene, None, text_renderer);
+    crate::canvas::rasterize_committed_rgba(
+        &mut out,
+        img_w,
+        img_h,
+        0.0,
+        0.0,
+        scale_factor,
+        scene,
+        text_renderer,
+    );
     out
 }
 
@@ -421,97 +461,441 @@ pub fn render_editor_window(
     state: &EditorRenderState<'_>,
     text: &TextRenderer,
 ) -> (Vec<u8>, EditorLayout) {
-    let theme = EditorTheme::for_dark_mode(state.dark_mode);
-    let s = state.scale_factor as f32;
-    let pw = (state.win_w * state.scale_factor).round().max(1.0) as u32;
-    let ph = (state.win_h * state.scale_factor).round().max(1.0) as u32;
+    let mut cache = EditorRenderCache::default();
+    let (_, layout) = cache.render(state, text, Point::new(0.0, 0.0));
+    (cache.frame, layout)
+}
 
-    let layout = EditorLayout::compute(
-        state.win_w,
-        state.win_h,
-        state.img_logical_w,
-        state.img_logical_h,
-        state.zoom,
-        state.active_tool,
-        state.ai_menu_open,
-        state.presets,
-    );
+#[derive(Clone, Copy, PartialEq)]
+struct Viewport {
+    window: (u32, u32),
+    toolbar: u32,
+    image_x: i32,
+    image_y: i32,
+    image_w: u32,
+    image_h: u32,
+    source: (usize, u32, u32),
+    scale: f64,
+    dark: bool,
+}
 
-    let mut buf = vec![0u8; (pw as usize) * (ph as usize) * 4];
+/// Integer pixel bounds in the scaled image, with exclusive right and bottom.
+#[derive(Clone, Copy)]
+struct Region {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
 
-    // 1. Classic Shottr 8×8pt transparency checkerboard canvas.
-    let tile = (8.0 * state.scale_factor).round().max(4.0) as u32;
-    let top_px = ((layout.toolbar_height + layout.subbar_height) * state.scale_factor).round() as u32;
-    for y in top_px..ph {
-        let ty = (y - top_px) / tile;
-        let row_off = (y * pw) as usize * 4;
-        for x in 0..pw {
-            let tx = x / tile;
-            let col = if (tx + ty) % 2 == 0 {
+impl Region {
+    fn width(self) -> u32 {
+        self.right - self.left
+    }
+
+    fn height(self) -> u32 {
+        self.bottom - self.top
+    }
+
+    fn intersect(self, other: Self) -> Option<Self> {
+        let clipped = Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        (clipped.left < clipped.right && clipped.top < clipped.bottom).then_some(clipped)
+    }
+
+    fn expand(self, pad: u32, view: Viewport) -> Self {
+        Self {
+            left: self.left.saturating_sub(pad),
+            top: self.top.saturating_sub(pad),
+            right: self.right.saturating_add(pad).min(view.image_w),
+            bottom: self.bottom.saturating_add(pad).min(view.image_h),
+        }
+    }
+
+    fn draft_bounds(self, draft: &Annotation, view: Viewport) -> Option<Self> {
+        let (rect, pad) = match draft {
+            Annotation::Rect { rect, size, .. } | Annotation::Ellipse { rect, size, .. } => {
+                (rect.normalized(), size.line_width() as f64)
+            }
+            Annotation::Arrow {
+                start, end, size, ..
+            } => (
+                Rect::from_points(*start, *end),
+                10.0 + size.line_width() as f64 * 2.2,
+            ),
+            Annotation::Blur { rect, .. } | Annotation::Mosaic { rect, .. } => {
+                (rect.normalized(), 0.0)
+            }
+            Annotation::Freehand {
+                points,
+                size,
+                highlighter,
+                ..
+            } => {
+                let width = size.line_width() * if *highlighter { 4.5 } else { 1.0 };
+                (freehand_bounds(points)?, width as f64)
+            }
+            _ => return Some(self),
+        };
+        let bounds = Self {
+            left: (rect.x * view.scale).floor() as u32,
+            top: (rect.y * view.scale).floor() as u32,
+            right: (rect.right() * view.scale).ceil() as u32,
+            bottom: (rect.bottom() * view.scale).ceil() as u32,
+        };
+        self.intersect(bounds.expand((pad * view.scale).ceil() as u32 + 2, view))
+    }
+
+    /// Copy from the image-space source into a packed region or the window.
+    fn copy(self, src: &[u8], source: Self, dst: &mut [u8], stride: u32, dx: i32, dy: i32) {
+        let bytes = self.width() as usize * 4;
+        let mut from = ((self.top - source.top) as usize * source.width() as usize
+            + (self.left - source.left) as usize)
+            * 4;
+        let mut to = ((self.top as i32 + dy) as usize * stride as usize
+            + (self.left as i32 + dx) as usize)
+            * 4;
+        for _ in self.top..self.bottom {
+            dst[to..to + bytes].copy_from_slice(&src[from..from + bytes]);
+            from += source.width() as usize * 4;
+            to += stride as usize * 4;
+        }
+    }
+
+    fn extract(self, src: &[u8], source: Self, dst: &mut Vec<u8>) {
+        dst.resize(self.width() as usize * self.height() as usize * 4, 0);
+        self.copy(
+            src,
+            source,
+            dst,
+            self.width(),
+            -(self.left as i32),
+            -(self.top as i32),
+        );
+    }
+}
+
+/// One cache per immutable screenshot and scene. Reuse across redraws and
+/// reset when replacing the document, since revisions are local to a scene.
+#[derive(Default)]
+pub struct EditorRenderCache {
+    viewport: Option<Viewport>,
+    revision: Option<u64>,
+    scaled: Vec<u8>,
+    committed: Vec<u8>,
+    draft: Vec<u8>,
+    frame: Vec<u8>,
+    previous_draft: Option<Region>,
+    had_overlay: bool,
+}
+
+impl EditorRenderCache {
+    /// Pan is a logical window offset from the centered position. The borrowed
+    /// frame is RGBA at window pixel resolution and lasts until the next render.
+    pub fn render(
+        &mut self,
+        state: &EditorRenderState<'_>,
+        text: &TextRenderer,
+        pan: Point,
+    ) -> (&[u8], EditorLayout) {
+        let mut layout = EditorLayout::compute(
+            state.win_w,
+            state.win_h,
+            state.img_logical_w,
+            state.img_logical_h,
+            state.zoom,
+            state.active_tool,
+            state.ai_menu_open,
+            state.presets,
+        );
+        layout.image_rect = layout.image_rect.translate(pan.x, pan.y);
+        let sf = state.scale_factor;
+        let px = |v: f64| (v * sf).round().max(1.0) as u32;
+        let (pw, ph) = (px(state.win_w), px(state.win_h));
+        let viewport = Viewport {
+            window: (pw, ph),
+            toolbar: px(layout.toolbar_height + layout.subbar_height).min(ph),
+            image_x: (layout.image_rect.x * sf).round() as i32,
+            image_y: (layout.image_rect.y * sf).round() as i32,
+            image_w: px(layout.image_rect.w),
+            image_h: px(layout.image_rect.h),
+            source: (state.base_rgba.as_ptr() as usize, state.img_w, state.img_h),
+            scale: sf * layout.display_scale,
+            dark: state.dark_mode,
+        };
+        let revision = state.scene.revision();
+        let overlay = state.text_input.is_some() || layout.ai_menu_rect.is_some();
+        let theme = EditorTheme::for_dark_mode(state.dark_mode);
+        if self.viewport != Some(viewport)
+            || self.revision != Some(revision)
+            || overlay
+            || self.had_overlay
+            || state.draft.is_some()
+            || self.previous_draft.is_some()
+        {
+            self.paint_viewport(state, text, viewport, revision, theme);
+        }
+        self.had_overlay = overlay;
+        draw_toolbar(&mut self.frame, pw, ph, state, text, &layout, theme);
+        (&self.frame, layout)
+    }
+
+    fn paint_viewport(
+        &mut self,
+        state: &EditorRenderState<'_>,
+        text: &TextRenderer,
+        view: Viewport,
+        revision: u64,
+        theme: EditorTheme,
+    ) {
+        let (pw, ph) = view.window;
+        let (ix, iy) = (view.image_x, view.image_y);
+        let (iw, ih) = (view.image_w, view.image_h);
+        let s = state.scale_factor as f32;
+        self.frame.resize(pw as usize * ph as usize * 4, 0);
+        let buf = &mut self.frame;
+        let image = Region {
+            left: 0,
+            top: 0,
+            right: iw,
+            bottom: ih,
+        };
+        let visible = Region {
+            left: (-ix).max(0) as u32,
+            top: (view.toolbar as i32 - iy).max(0) as u32,
+            right: (pw as i32 - ix).max(0) as u32,
+            bottom: (ph as i32 - iy).max(0) as u32,
+        };
+        let moved = self.viewport != Some(view);
+        let repaint = moved || self.had_overlay;
+        if repaint
+            && (ix > 0
+                || iy > view.toolbar as i32
+                || ix + (iw as i32) < pw as i32
+                || iy + (ih as i32) < ph as i32)
+        {
+            paint_backdrop(buf, view, s, theme);
+        }
+        let Some(visible) = visible.intersect(image) else {
+            self.viewport = None;
+            self.previous_draft = None;
+            return;
+        };
+        // The extra pixels keep the filter kernel intact at viewport edges.
+        let halo = ((StrokeSize::Large.mosaic_block() as f64 * view.scale).ceil() as u32).max(64);
+        let work = visible.expand(halo, view);
+        let native = (iw, ih) == (state.img_w, state.img_h);
+        if moved {
+            if native {
+                self.scaled = Vec::new();
+            } else {
+                self.scaled
+                    .resize(work.width() as usize * work.height() as usize * 4, 0);
+                scale_visible(
+                    &mut self.scaled,
+                    state,
+                    view,
+                    work.left,
+                    work.top,
+                    work.width(),
+                );
+            }
+            self.viewport = Some(view);
+            self.revision = None;
+        }
+        let (base, source) = if native {
+            (state.base_rgba, image)
+        } else {
+            (self.scaled.as_slice(), work)
+        };
+        let changed = self.revision != Some(revision);
+        if changed {
+            if state.scene.is_empty() {
+                self.committed = Vec::new();
+            } else {
+                work.extract(base, source, &mut self.committed);
+                rasterize_scene_rgba(
+                    &mut self.committed,
+                    work.width(),
+                    work.height(),
+                    work.left as f64 / view.scale,
+                    work.top as f64 / view.scale,
+                    view.scale,
+                    state.scene,
+                    None,
+                    text,
+                );
+            }
+            self.revision = Some(revision);
+        }
+        let (pixels, source) = if self.committed.is_empty() {
+            (base, source)
+        } else {
+            (self.committed.as_slice(), work)
+        };
+        // The rest of the frame, including the checkerboard, survives between
+        // pointer events. Restore the old draft before painting the next one.
+        let restore = if changed || repaint {
+            Some(visible)
+        } else {
+            self.previous_draft
+        };
+        if let Some(region) = restore {
+            region.copy(pixels, source, buf, pw, ix, iy);
+        }
+        self.previous_draft = None;
+        if let Some(draft) = state.draft {
+            if let Some(dirty) = visible.draft_bounds(draft, view) {
+                let patch = match draft {
+                    Annotation::Blur { .. } | Annotation::Mosaic { .. } => dirty.expand(halo, view),
+                    _ => dirty,
+                };
+                patch.extract(pixels, source, &mut self.draft);
+                rasterize_annotation(
+                    &mut self.draft,
+                    patch.width(),
+                    patch.height(),
+                    patch.left as f64 / view.scale,
+                    patch.top as f64 / view.scale,
+                    view.scale,
+                    draft,
+                    false,
+                    text,
+                );
+                dirty.copy(&self.draft, patch, buf, pw, ix, iy);
+                self.previous_draft = Some(dirty);
+            }
+        } else {
+            self.draft = Vec::new();
+        }
+        // Inline text preview while typing
+        if let Some((pos, t)) = state.text_input {
+            let tx = ix as f32 + (pos.x * view.scale) as f32;
+            let ty = iy as f32 + (pos.y * view.scale) as f32;
+            let shown = if t.is_empty() { "输入文字…" } else { t };
+            let w = (text.measure_width(shown, 15.0 * s) + 16.0 * s).max(86.0 * s);
+            fill_rounded(
+                buf,
+                pw,
+                ph,
+                tx - 4.0 * s,
+                ty - 2.0 * s,
+                w,
+                26.0 * s,
+                5.0 * s,
+                theme.card_bg,
+            );
+            stroke_rounded(
+                buf,
+                pw,
+                ph,
+                tx - 4.0 * s,
+                ty - 2.0 * s,
+                w,
+                26.0 * s,
+                5.0 * s,
+                s,
+                theme.accent,
+            );
+            text.draw_text_vcentered_rgba(
+                buf,
+                pw,
+                ph,
+                tx + 4.0 * s,
+                ty + 11.0 * s,
+                shown,
+                15.0 * s,
+                state.styles.text.color,
+            );
+        }
+    }
+}
+
+fn paint_backdrop(buf: &mut [u8], view: Viewport, s: f32, theme: EditorTheme) {
+    let (pw, ph) = view.window;
+    let tile = (8.0 * s).round().max(4.0) as usize;
+    let stride = pw as usize * 4;
+    let start = view.toolbar as usize * stride;
+    let period = tile * 2 * stride;
+    for (y, row) in buf[start..]
+        .chunks_exact_mut(stride)
+        .take(tile * 2)
+        .enumerate()
+    {
+        for (x, run) in row.chunks_mut(tile * 4).enumerate() {
+            let color = if (x + y / tile) % 2 == 0 {
                 theme.checker_a
             } else {
                 theme.checker_b
             };
-            let idx = row_off + (x as usize) * 4;
-            buf[idx..idx + 4].copy_from_slice(&col);
+            for pixel in run.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&color);
+            }
         }
     }
-
-    // 2. Soft shadow + cropped screenshot + live vector annotations.
-    let ix = (layout.image_rect.x * state.scale_factor).round() as i32;
-    let iy = (layout.image_rect.y * state.scale_factor).round() as i32;
-    let iw = (layout.image_rect.w * state.scale_factor).round().max(1.0) as u32;
-    let ih = (layout.image_rect.h * state.scale_factor).round().max(1.0) as u32;
-
-    fill_rounded(&mut buf, pw, ph, ix as f32 - 3.0 * s, iy as f32 + 8.0 * s, iw as f32 + 6.0 * s, ih as f32 + 2.0 * s, 4.0 * s, [0, 0, 0, theme.shadow_alpha / 2]);
-    fill_rounded(&mut buf, pw, ph, ix as f32, iy as f32 + 2.0 * s, iw as f32, ih as f32, 2.0 * s, [0, 0, 0, theme.shadow_alpha]);
-
-    let mut annotated = state.base_rgba.to_vec();
-    rasterize_scene_rgba(
-        &mut annotated,
-        state.img_w,
-        state.img_h,
-        0.0,
-        0.0,
-        state.scale_factor,
-        state.scene,
-        state.draft,
-        text,
-    );
-    blit_scaled_rgba(&mut buf, pw, ph, &annotated, state.img_w, state.img_h, ix, iy, iw, ih);
-
-    // Inline text preview while typing
-    if let Some((pos, t)) = state.text_input {
-        let tx = ix as f32 + (pos.x * layout.display_scale * state.scale_factor) as f32;
-        let ty = iy as f32 + (pos.y * layout.display_scale * state.scale_factor) as f32;
-        let shown = if t.is_empty() { "输入文字…" } else { t };
-        let w = (text.measure_width(shown, 15.0 * s) + 16.0 * s).max(86.0 * s);
-        fill_rounded(&mut buf, pw, ph, tx - 4.0 * s, ty - 2.0 * s, w, 26.0 * s, 5.0 * s, theme.card_bg);
-        stroke_rounded(&mut buf, pw, ph, tx - 4.0 * s, ty - 2.0 * s, w, 26.0 * s, 5.0 * s, s, theme.accent);
-        text.draw_text_vcentered_rgba(&mut buf, pw, ph, tx + 4.0 * s, ty + 11.0 * s, shown, 15.0 * s, state.styles.text.color);
+    for dest in (start + period..buf.len()).step_by(period) {
+        let bytes = period.min(buf.len() - dest);
+        buf.copy_within(start..start + bytes, dest);
     }
+    let (x, y) = (view.image_x as f32, view.image_y as f32);
+    let (w, h) = (view.image_w as f32, view.image_h as f32);
+    // Only the outer strips of the shadow are visible behind the image.
+    let shadow = [0, 0, 0, theme.shadow_alpha / 2];
+    for edge in [x - 3.0 * s, x + w] {
+        fill_rounded(buf, pw, ph, edge, y + 8.0 * s, 3.0 * s, h, 1.5 * s, shadow);
+    }
+    fill_rounded(buf, pw, ph, x, y + h, w, 10.0 * s, 2.0 * s, shadow);
+    fill_rounded(
+        buf,
+        pw,
+        ph,
+        x,
+        y + h,
+        w,
+        2.0 * s,
+        s,
+        [0, 0, 0, theme.shadow_alpha],
+    );
+    stroke_rounded(buf, pw, ph, x, y, w, h, 0.0, 1.0, theme.hairline);
+}
 
-    stroke_rounded(&mut buf, pw, ph, ix as f32, iy as f32, iw as f32, ih as f32, 0.0, 1.0, theme.hairline);
-
+fn draw_toolbar(
+    buf: &mut [u8],
+    pw: u32,
+    ph: u32,
+    state: &EditorRenderState<'_>,
+    text: &TextRenderer,
+    layout: &EditorLayout,
+    theme: EditorTheme,
+) {
+    let s = state.scale_factor as f32;
     // 3. Shottr 50px Pure White / Dark Unified Top Toolbar
     let tb_px_h = (layout.toolbar_height * state.scale_factor).round() as u32;
-    fill_rect_rgba(&mut buf, pw, ph, 0, 0, pw, tb_px_h, theme.toolbar_bg);
-    fill_rect_rgba(&mut buf, pw, ph, 0, tb_px_h.saturating_sub(1), pw, 1, theme.hairline);
+    fill_rect_rgba(buf, pw, ph, 0, 0, pw, tb_px_h, theme.toolbar_bg);
+    fill_rect_rgba(buf, pw, ph, 0, tb_px_h.saturating_sub(1), pw, 1, theme.hairline);
 
     // Vertical hairline dividers inside toolbar
     for dx in &layout.export_dividers {
-        fill_rounded(&mut buf, pw, ph, (*dx * state.scale_factor) as f32, 16.0 * s, s.max(1.0), 18.0 * s, 0.0, theme.hairline);
+        fill_rounded(buf, pw, ph, (*dx * state.scale_factor) as f32, 16.0 * s, s.max(1.0), 18.0 * s, 0.0, theme.hairline);
     }
     for dx in &layout.tools_dividers {
-        fill_rounded(&mut buf, pw, ph, (*dx * state.scale_factor) as f32, 15.0 * s, s.max(1.0), 20.0 * s, 0.0, theme.hairline);
+        fill_rounded(buf, pw, ph, (*dx * state.scale_factor) as f32, 15.0 * s, s.max(1.0), 20.0 * s, 0.0, theme.hairline);
     }
 
-    // 4. Right-aligned 3-column Shottr status readouts (Color ring / Image size / Zoom)
+    let hover = layout.hit_test(state.cursor);
+    if hover == Some(EditorHitTarget::ColorReadout) {
+        fill_rounded(buf, pw, ph, ((layout.color_ring_pos.x - 15.0) * state.scale_factor) as f32,
+            7.0 * s, 104.0 * s, 36.0 * s, 6.0 * s, theme.hover_bg);
+    }
     if layout.show_color_readout {
         let col = state.hovered_color.unwrap_or([248, 249, 250, 255]);
         let ring_cx = (layout.color_ring_pos.x * state.scale_factor) as f32;
         let ring_cy = (layout.color_ring_pos.y * state.scale_factor) as f32;
-        if let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf, pw, ph) {
+        if let Some(mut pixmap) = PixmapMut::from_bytes(buf, pw, ph) {
             if let Some(c) = ellipse_path(ring_cx, ring_cy, 10.0 * s, 10.0 * s) {
                 let mut fill = Paint::default();
                 fill.set_color(Color::from_rgba8(col[0], col[1], col[2], 255));
@@ -525,43 +909,44 @@ pub fn render_editor_window(
         }
         let hex_str = format!("#{:02X}{:02X}{:02X}", col[0], col[1], col[2]);
         let color_tx = ((layout.color_ring_pos.x + 15.0) * state.scale_factor) as f32;
-        text.draw_text_vcentered_rgba(&mut buf, pw, ph, color_tx, 18.0 * s, &hex_str, 11.0 * s, theme.text);
-        text.draw_text_vcentered_rgba(&mut buf, pw, ph, color_tx, 32.5 * s, "Tab to copy", 9.6 * s, theme.muted);
+        text.draw_text_vcentered_rgba(buf, pw, ph, color_tx, 18.0 * s, &hex_str, 11.0 * s, theme.text);
+        text.draw_text_vcentered_rgba(buf, pw, ph, color_tx, 32.5 * s, "Tab 复制色值", 9.6 * s, theme.muted);
     }
 
-    let pt_w = state.img_logical_w.round() as u32;
-    let pt_h = state.img_logical_h.round() as u32;
-    let size_str = format!("{pt_w}×{pt_h}pt");
+    let size_str = format!("{}×{} px", state.img_w, state.img_h);
+    let hint = hover.as_ref().map_or("图片尺寸", EditorHitTarget::hint);
     let sx = (layout.size_readout_x * state.scale_factor) as f32;
-    text.draw_text_vcentered_rgba(&mut buf, pw, ph, sx, 18.0 * s, &size_str, 11.2 * s, theme.text);
-    text.draw_text_vcentered_rgba(&mut buf, pw, ph, sx, 32.5 * s, "Image size", 9.8 * s, theme.muted);
+    text.draw_text_vcentered_rgba(buf, pw, ph, sx, 18.0 * s, &size_str, 11.2 * s, theme.text);
+    text.draw_text_vcentered_rgba(buf, pw, ph, sx, 32.5 * s, hint, 9.8 * s, if hint == "图片尺寸" { theme.muted } else { theme.accent });
 
     let zoom_str = format!("{}%", (layout.display_scale * 100.0).round() as u32);
     let zx = (layout.zoom_readout_x * state.scale_factor) as f32;
-    text.draw_text_vcentered_rgba(&mut buf, pw, ph, zx, 18.0 * s, &zoom_str, 11.2 * s, theme.text);
-    text.draw_text_vcentered_rgba(&mut buf, pw, ph, zx, 32.5 * s, "Zoom", 9.8 * s, theme.muted);
+    text.draw_text_vcentered_rgba(buf, pw, ph, zx, 18.0 * s, &zoom_str, 11.2 * s, theme.text);
+    text.draw_text_vcentered_rgba(buf, pw, ph, zx, 32.5 * s, "缩放", 9.8 * s, theme.muted);
 
     // 5. Optional 36px contextual parameter strip
     if layout.subbar_height > 0.0 {
         let sb_y = tb_px_h;
-        let sb_h = (layout.subbar_height * state.scale_factor).round() as u32;
-        fill_rect_rgba(&mut buf, pw, ph, 0, sb_y, pw, sb_h, theme.subbar_bg);
-        fill_rect_rgba(&mut buf, pw, ph, 0, (sb_y + sb_h).saturating_sub(1), pw, 1, theme.hairline);
+        let sb_h = ((layout.toolbar_height + layout.subbar_height) * state.scale_factor).round() as u32 - sb_y;
+        fill_rect_rgba(buf, pw, ph, 0, sb_y, pw, sb_h, theme.subbar_bg);
+        fill_rect_rgba(buf, pw, ph, 0, (sb_y + sb_h).saturating_sub(1), pw, 1, theme.hairline);
         for dx in &layout.subbar_dividers {
-            fill_rounded(&mut buf, pw, ph, (*dx * state.scale_factor) as f32, ((layout.toolbar_height + 10.0) * state.scale_factor) as f32, s.max(1.0), 16.0 * s, 0.0, theme.hairline);
+            fill_rounded(buf, pw, ph, (*dx * state.scale_factor) as f32, ((layout.toolbar_height + 10.0) * state.scale_factor) as f32, s.max(1.0), 16.0 * s, 0.0, theme.hairline);
         }
-    }
-
-    // 6. AI preset dropdown background
-    if let Some(am) = layout.ai_menu_rect {
-        fill_rounded(&mut buf, pw, ph, (am.x * state.scale_factor) as f32, (am.y * state.scale_factor) as f32 + 5.0 * s, (am.w * state.scale_factor) as f32, (am.h * state.scale_factor) as f32, 10.0 * s, [0, 0, 0, theme.shadow_alpha]);
-        fill_rounded(&mut buf, pw, ph, (am.x * state.scale_factor) as f32, (am.y * state.scale_factor) as f32, (am.w * state.scale_factor) as f32, (am.h * state.scale_factor) as f32, 10.0 * s, theme.menu_bg);
-        stroke_rounded(&mut buf, pw, ph, (am.x * state.scale_factor) as f32, (am.y * state.scale_factor) as f32, (am.w * state.scale_factor) as f32, (am.h * state.scale_factor) as f32, 10.0 * s, s, theme.hairline);
     }
 
     // 7. Draw all crisp Shottr monochrome icons
     let icon_sz = 15.5 * s;
+    let mut menu_drawn = false;
     for item in &layout.items {
+        if !menu_drawn && matches!(item.target, EditorHitTarget::AiPreset(_)) {
+            menu_drawn = true;
+            if let Some(am) = layout.ai_menu_rect {
+                fill_rounded(buf, pw, ph, (am.x * state.scale_factor) as f32, (am.y * state.scale_factor) as f32 + 5.0 * s, (am.w * state.scale_factor) as f32, (am.h * state.scale_factor) as f32, 10.0 * s, [0, 0, 0, theme.shadow_alpha]);
+                fill_rounded(buf, pw, ph, (am.x * state.scale_factor) as f32, (am.y * state.scale_factor) as f32, (am.w * state.scale_factor) as f32, (am.h * state.scale_factor) as f32, 10.0 * s, theme.menu_bg);
+                stroke_rounded(buf, pw, ph, (am.x * state.scale_factor) as f32, (am.y * state.scale_factor) as f32, (am.w * state.scale_factor) as f32, (am.h * state.scale_factor) as f32, 10.0 * s, s, theme.hairline);
+            }
+        }
         let r = item.rect;
         let ix = (r.x * state.scale_factor) as f32;
         let iy = (r.y * state.scale_factor) as f32;
@@ -569,90 +954,96 @@ pub fn render_editor_window(
         let ih = (r.h * state.scale_factor) as f32;
         let cx = ix + iw * 0.5;
         let cy = iy + ih * 0.5;
-        let hovered = r.contains(state.cursor);
+        let hovered = hover.as_ref() == Some(&item.target);
+        if hovered && matches!(item.target, EditorHitTarget::SubPen(_) | EditorHitTarget::SubShape(_)
+            | EditorHitTarget::SubPrivacy(_) | EditorHitTarget::Color(_) | EditorHitTarget::Size(_))
+        {
+            fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.hover_bg);
+        }
 
         match &item.target {
             EditorHitTarget::SelectMode => {
                 let active = state.active_tool.is_none();
                 if active {
-                    fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.active_pill);
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.active_pill);
                 } else if hovered {
-                    fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
-                draw_icon(&mut buf, pw, ph, cx, cy, icon_sz, IconKind::SelectPointer, theme.icon_fg);
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::SelectPointer, theme.icon_fg);
             }
             EditorHitTarget::Tool(tool) => {
                 let active = state.active_tool == Some(*tool);
                 if active {
-                    fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.active_pill);
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.active_pill);
                 } else if hovered {
-                    fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
                 let icon = match tool {
                     ToolKind::Pen => IconKind::PencilEdit,
                     other => IconKind::from(*other),
                 };
-                draw_icon(&mut buf, pw, ph, cx, cy, icon_sz, icon, theme.icon_fg);
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, icon, theme.icon_fg);
             }
             EditorHitTarget::Undo => {
-                if hovered && state.scene.can_undo() {
-                    fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
+                let can_undo = state.scene.can_undo() || state.text_input.is_some_and(|(_, t)| !t.trim().is_empty());
+                if hovered && can_undo {
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
-                let col = if state.scene.can_undo() { theme.icon_fg } else { [theme.muted[0], theme.muted[1], theme.muted[2], 100] };
-                draw_icon(&mut buf, pw, ph, cx, cy, 14.5 * s, IconKind::Undo, col);
+                let col = if can_undo { theme.icon_fg } else { [theme.muted[0], theme.muted[1], theme.muted[2], 100] };
+                draw_icon(buf, pw, ph, cx, cy, 14.5 * s, IconKind::Undo, col);
             }
             EditorHitTarget::Redo => {
                 if hovered && state.scene.can_redo() {
-                    fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
                 let col = if state.scene.can_redo() { theme.icon_fg } else { [theme.muted[0], theme.muted[1], theme.muted[2], 100] };
-                draw_icon(&mut buf, pw, ph, cx, cy, 14.5 * s, IconKind::Redo, col);
+                draw_icon(buf, pw, ph, cx, cy, 14.5 * s, IconKind::Redo, col);
             }
             EditorHitTarget::CopyDone => {
-                if hovered { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
-                draw_icon(&mut buf, pw, ph, cx, cy, icon_sz, IconKind::Copy, theme.icon_fg);
+                if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::Copy, theme.icon_fg);
             }
             EditorHitTarget::Save => {
-                if hovered { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
-                draw_icon(&mut buf, pw, ph, cx, cy, icon_sz, IconKind::FloppySave, theme.icon_fg);
+                if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::FloppySave, theme.icon_fg);
             }
             EditorHitTarget::Pin => {
-                if hovered { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
-                draw_icon(&mut buf, pw, ph, cx, cy, icon_sz, IconKind::Pin, theme.icon_fg);
+                if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::Pin, theme.icon_fg);
             }
             EditorHitTarget::Ocr => {
-                if hovered { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
-                draw_icon(&mut buf, pw, ph, cx, cy, icon_sz, IconKind::OcrAFrame, theme.icon_fg);
+                if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::OcrAFrame, theme.icon_fg);
             }
             EditorHitTarget::AiToggle => {
                 if hovered || state.ai_menu_open {
-                    fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
-                draw_icon(&mut buf, pw, ph, cx, cy, 17.0 * s, IconKind::SparkleAi, theme.ai_fg);
+                draw_icon(buf, pw, ph, cx, cy, 17.0 * s, IconKind::SparkleAi, theme.ai_fg);
             }
             EditorHitTarget::ColorReadout => {}
             EditorHitTarget::SubShape(sub) => {
                 let active = state.styles.shape_sub == *sub;
-                if active { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
+                if active { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
                 let (icon, lbl) = if *sub == ShapeSubTool::Rect { (IconKind::Rect, "矩形") } else { (IconKind::Ellipse, "椭圆") };
-                draw_icon_text(&mut buf, pw, ph, ix, cy, 8.0 * s, 12.0 * s, 4.5 * s, icon, lbl, 11.0 * s, if active { theme.text } else { theme.muted }, text);
+                draw_icon_text(buf, pw, ph, ix, cy, 8.0 * s, 12.0 * s, 4.5 * s, icon, lbl, 11.0 * s, if active { theme.text } else { theme.muted }, text);
             }
             EditorHitTarget::SubPen(sub) => {
                 let active = state.styles.pen_sub == *sub;
-                if active { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
+                if active { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
                 let (icon, lbl) = if *sub == PenSubTool::FreePen { (IconKind::PencilEdit, "画笔") } else { (IconKind::Highlighter, "荧光") };
-                draw_icon_text(&mut buf, pw, ph, ix, cy, 8.0 * s, 12.0 * s, 4.5 * s, icon, lbl, 11.0 * s, if active { theme.text } else { theme.muted }, text);
+                draw_icon_text(buf, pw, ph, ix, cy, 8.0 * s, 12.0 * s, 4.5 * s, icon, lbl, 11.0 * s, if active { theme.text } else { theme.muted }, text);
             }
             EditorHitTarget::SubPrivacy(sub) => {
                 let active = state.styles.privacy_sub == *sub;
-                if active { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
+                if active { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
                 let (icon, lbl) = if *sub == PrivacySubTool::Mosaic { (IconKind::Mosaic, "马赛克") } else { (IconKind::Blur, "模糊") };
-                draw_icon_text(&mut buf, pw, ph, ix, cy, 6.0 * s, 11.5 * s, 3.5 * s, icon, lbl, 10.5 * s, if active { theme.text } else { theme.muted }, text);
+                draw_icon_text(buf, pw, ph, ix, cy, 6.0 * s, 11.5 * s, 3.5 * s, icon, lbl, 10.5 * s, if active { theme.text } else { theme.muted }, text);
             }
             EditorHitTarget::Color(idx) => {
                 let color = PRESET_COLORS[*idx];
                 let selected = state.active_tool.map_or(false, |t| state.styles.style_for(t).color == color);
-                if let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf, pw, ph) {
+                if let Some(mut pixmap) = PixmapMut::from_bytes(buf, pw, ph) {
                     if let Some(c) = ellipse_path(cx, cy, 6.2 * s, 6.2 * s) {
                         let mut paint = Paint::default();
                         paint.set_color(Color::from_rgba8(color[0], color[1], color[2], 255));
@@ -675,13 +1066,23 @@ pub fn render_editor_window(
             }
             EditorHitTarget::Size(sz) => {
                 let selected = state.active_tool.map_or(false, |t| state.styles.style_for(t).size == *sz);
-                if selected { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.active_pill); }
+                if selected { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.active_pill); }
+                if state.active_tool == Some(ToolKind::Privacy) {
+                    let label = match sz {
+                        StrokeSize::Small => "轻度",
+                        StrokeSize::Medium => "中度",
+                        StrokeSize::Large => "强力",
+                    };
+                    let fg = if selected { theme.accent } else { theme.text };
+                    text.draw_text_centered_rgba(buf, pw, ph, cx, cy, label, 11.0 * s, fg);
+                    continue;
+                }
                 let rad = match sz {
                     StrokeSize::Small => 2.3 * s,
                     StrokeSize::Medium => 3.8 * s,
                     StrokeSize::Large => 5.4 * s,
                 };
-                if let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf, pw, ph) {
+                if let Some(mut pixmap) = PixmapMut::from_bytes(buf, pw, ph) {
                     if let Some(c) = ellipse_path(cx, cy, rad, rad) {
                         let mut paint = Paint::default();
                         paint.set_color(Color::from_rgba8(theme.text[0], theme.text[1], theme.text[2], 255));
@@ -691,40 +1092,40 @@ pub fn render_editor_window(
                 }
             }
             EditorHitTarget::ClearAnnotations => {
-                if hovered { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.hover_bg); }
+                if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.hover_bg); }
                 let col = if hovered { [255, 59, 48, 255] } else { theme.muted };
-                draw_icon_text(&mut buf, pw, ph, ix, cy, 7.0 * s, 11.5 * s, 4.0 * s, IconKind::Trash, "清空", 11.0 * s, col, text);
+                draw_icon_text(buf, pw, ph, ix, cy, 7.0 * s, 11.5 * s, 4.0 * s, IconKind::Trash, "清空", 11.0 * s, col, text);
             }
             EditorHitTarget::AiPreset(id) => {
                 if let Some(preset) = state.presets.iter().find(|p| &p.id == id) {
-                    if hovered { fill_rounded(&mut buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.accent); }
+                    if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.accent); }
                     let fg = if hovered { [255, 255, 255, 255] } else { theme.text };
-                    draw_icon_text(&mut buf, pw, ph, ix, cy, 9.0 * s, 11.0 * s, 7.0 * s, IconKind::SparkleAi, &preset.title, 11.5 * s, fg, text);
+                    draw_icon_text(buf, pw, ph, ix, cy, 9.0 * s, 11.0 * s, 7.0 * s, IconKind::SparkleAi, &preset.title, 11.5 * s, fg, text);
                 }
             }
             EditorHitTarget::WindowMinimize => {
                 if hovered {
-                    fill_rect_rgba(&mut buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, theme.hover_bg);
+                    fill_rect_rgba(buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, theme.hover_bg);
                 }
                 let line_w = 10.0 * s;
                 let line_h = (1.25 * s).max(1.0);
-                fill_rounded(&mut buf, pw, ph, cx - line_w * 0.5, cy - line_h * 0.5, line_w, line_h, 0.5 * s, theme.icon_fg);
+                fill_rounded(buf, pw, ph, cx - line_w * 0.5, cy - line_h * 0.5, line_w, line_h, 0.5 * s, theme.icon_fg);
             }
             EditorHitTarget::WindowMaximize => {
                 if hovered {
-                    fill_rect_rgba(&mut buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, theme.hover_bg);
+                    fill_rect_rgba(buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, theme.hover_bg);
                 }
                 let box_sz = 9.5 * s;
-                stroke_rounded(&mut buf, pw, ph, cx - box_sz * 0.5, cy - box_sz * 0.5, box_sz, box_sz, 1.0 * s, (1.2 * s).max(1.0), theme.icon_fg);
+                stroke_rounded(buf, pw, ph, cx - box_sz * 0.5, cy - box_sz * 0.5, box_sz, box_sz, 1.0 * s, (1.2 * s).max(1.0), theme.icon_fg);
             }
             EditorHitTarget::WindowClose => {
                 let fg = if hovered {
-                    fill_rect_rgba(&mut buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, [232, 17, 35, 255]);
+                    fill_rect_rgba(buf, pw, ph, ix as u32, iy as u32, iw as u32, ih as u32, [232, 17, 35, 255]);
                     [255, 255, 255, 255]
                 } else {
                     theme.icon_fg
                 };
-                if let Some(mut pixmap) = PixmapMut::from_bytes(&mut buf, pw, ph) {
+                if let Some(mut pixmap) = PixmapMut::from_bytes(buf, pw, ph) {
                     let mut pb = tiny_skia::PathBuilder::new();
                     let d = 4.6 * s;
                     pb.move_to(cx - d, cy - d);
@@ -742,8 +1143,6 @@ pub fn render_editor_window(
             }
         }
     }
-
-    (buf, layout)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -766,33 +1165,47 @@ fn draw_icon_text(
     text.draw_text_vcentered_rgba(buf, pw, ph, rx + pad_l + icon_sz + gap, cy, label, font_px, col);
 }
 
-fn blit_scaled_rgba(
+/// Average source footprints when shrinking and retain sharp pixel boundaries when magnifying.
+fn scale_visible(
     dst: &mut [u8],
-    dst_w: u32,
-    dst_h: u32,
-    src: &[u8],
-    src_w: u32,
-    src_h: u32,
-    dx: i32,
-    dy: i32,
-    dw: u32,
-    dh: u32,
+    state: &EditorRenderState<'_>,
+    view: Viewport,
+    x0: u32,
+    y0: u32,
+    width: u32,
 ) {
-    for row in 0..dh {
-        let py = dy + row as i32;
-        if py < 0 || py >= dst_h as i32 {
-            continue;
-        }
-        let sy = ((row as u64 * src_h as u64) / dh.max(1) as u64).min(src_h.saturating_sub(1) as u64) as u32;
-        for col in 0..dw {
-            let px = dx + col as i32;
-            if px < 0 || px >= dst_w as i32 {
+    let (sw, sh) = (state.img_w, state.img_h);
+    let (dw, dh) = (view.image_w, view.image_h);
+    let stride = sw as usize * 4;
+    let row_bytes = width as usize * 4;
+    let span = |p: u32, src: u32, dest: u32| {
+        let at = |i: u32| (i as u64 * src as u64 / dest as u64) as usize;
+        let start = at(p);
+        start..at(p + 1).max(start + 1)
+    };
+    let columns: Vec<_> = (x0..x0 + width).map(|x| span(x, sw, dw)).collect();
+    for (y, row) in dst.chunks_exact_mut(row_bytes).enumerate() {
+        let rows = span(y0 + y as u32, sh, dh);
+        for (pixel, cols) in row.chunks_exact_mut(4).zip(&columns) {
+            let count = (rows.len() * cols.len()) as u32;
+            if count == 1 {
+                let offset = rows.start * stride + cols.start * 4;
+                pixel.copy_from_slice(&state.base_rgba[offset..offset + 4]);
                 continue;
             }
-            let sx = ((col as u64 * src_w as u64) / dw.max(1) as u64).min(src_w.saturating_sub(1) as u64) as u32;
-            let sidx = (sy * src_w + sx) as usize * 4;
-            let didx = (py as u32 * dst_w + px as u32) as usize * 4;
-            dst[didx..didx + 4].copy_from_slice(&src[sidx..sidx + 4]);
+            let mut sum = [count / 2; 4];
+            for sy in rows.clone() {
+                let start = sy * stride;
+                let src = &state.base_rgba[start + cols.start * 4..start + cols.end * 4];
+                for sample in src.chunks_exact(4) {
+                    for c in 0..4 {
+                        sum[c] += sample[c] as u32;
+                    }
+                }
+            }
+            for c in 0..4 {
+                pixel[c] = (sum[c] / count) as u8;
+            }
         }
     }
 }
@@ -825,5 +1238,141 @@ fn stroke_rounded(buf: &mut [u8], pw: u32, ph: u32, x: f32, y: f32, w: f32, h: f
         paint.set_color(Color::from_rgba8(col[0], col[1], col[2], col[3]));
         paint.anti_alias = true;
         pixmap.stroke_path(&path, &paint, &Stroke { width, ..Stroke::default() }, Transform::identity(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state<'a>(
+        base: &'a [u8],
+        scene: &'a SceneGraph,
+        styles: &'a ToolStyleMemory,
+    ) -> EditorRenderState<'a> {
+        EditorRenderState {
+            win_w: 860.0,
+            win_h: 260.0,
+            scale_factor: 1.0,
+            base_rgba: base,
+            img_w: 1280,
+            img_h: 480,
+            img_logical_w: 1280.0,
+            img_logical_h: 480.0,
+            zoom: 1.0,
+            hovered_color: None,
+            scene,
+            draft: None,
+            active_tool: None,
+            styles,
+            ai_menu_open: false,
+            presets: &[],
+            text_input: None,
+            cursor: Point::new(-1.0, -1.0),
+            dark_mode: false,
+        }
+    }
+
+    #[test]
+    fn cached_draft_restores_pixels_after_move_cancel_and_undo() {
+        let text = TextRenderer::load_system();
+        let styles = ToolStyleMemory::default();
+        let base = vec![255; 1280 * 480 * 4];
+        let mut scene = SceneGraph::new();
+        let mut cache = EditorRenderCache::default();
+        let pan = Point::new(0.0, 0.0);
+        let rect = |x| Annotation::Rect {
+            rect: Rect::new(x, 180.0, 60.0, 30.0),
+            color: PRESET_COLORS[0],
+            size: StrokeSize::Medium,
+            radius: 2.0,
+        };
+        let mut view = state(&base, &scene, &styles);
+        let before = cache.render(&view, &text, pan).0.to_vec();
+        let drafts = [195.0, 500.0, 805.0].map(rect);
+        for draft in &drafts {
+            view.draft = Some(draft);
+            let actual = cache.render(&view, &text, pan).0;
+            assert!(actual != before);
+            assert!(actual == render_editor_window(&view, &text).0);
+            view.draft = None;
+        }
+        assert!(cache.draft.len() < 100 * 60 * 4);
+        assert!(cache.render(&view, &text, pan).0 == before);
+        assert!(cache.scaled.is_empty());
+        scene.push(rect(500.0));
+        let view = state(&base, &scene, &styles);
+        let committed = cache.render(&view, &text, pan).0.to_vec();
+        assert!(committed != before);
+        assert!(!cache.committed.is_empty());
+        assert!(scene.undo());
+        assert!(scene.can_redo());
+        let view = state(&base, &scene, &styles);
+        let (restored, layout) = cache.render(&view, &text, pan);
+        // Undo enables Redo, so only the canvas matches the initial frame.
+        let canvas = (layout.toolbar_height * view.win_w) as usize * 4;
+        assert!(restored[canvas..] == before[canvas..]);
+        assert!(restored == render_editor_window(&view, &text).0);
+    }
+
+    #[test]
+    fn clipped_privacy_matches_full_image_at_native_scale() {
+        let text = TextRenderer::load_system();
+        let styles = ToolStyleMemory::default();
+        let base: Vec<_> = (0..1280 * 480)
+            .flat_map(|i| [i as u8, (i / 1280) as u8, 3, 255])
+            .collect();
+        let rect = Rect::new(11.0, 17.0, 770.0, 206.0);
+        for mask in [
+            Annotation::Blur { rect, radius: 16 },
+            Annotation::Mosaic { rect, block: 16 },
+        ] {
+            let mut scene = SceneGraph::new();
+            scene.push(mask);
+            scene.selected_index = None;
+            let expected = export_editor_rgba(&base, 1280, 480, 1.0, &scene, &text);
+            let view = state(&base, &scene, &styles);
+            let mut cache = EditorRenderCache::default();
+            for dx in [-30.0, 7.0] {
+                let (frame, layout) = cache.render(&view, &text, Point::new(dx, 0.0));
+                for y in 50..260 {
+                    let start = y * 860 * 4;
+                    let source = ((y + (-layout.image_rect.y) as usize) * 1280
+                        + (-layout.image_rect.x) as usize)
+                        * 4;
+                    assert!(frame[start..start + 860 * 4] == expected[source..source + 860 * 4]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retina_preview_averages_pixels_and_keeps_logical_annotation_positions() {
+        let text = TextRenderer::load_system();
+        let styles = ToolStyleMemory::default();
+        let base = [0, 0, 0, 255, 255, 255, 255, 255].repeat(1280 * 480 / 2);
+        let mut scene = SceneGraph::new();
+        scene.push(Annotation::Rect {
+            rect: Rect::new(60.0, 72.0, 80.0, 50.0),
+            color: PRESET_COLORS[0],
+            size: StrokeSize::Medium,
+            radius: 2.0,
+        });
+        let mut view = state(&base, &scene, &styles);
+        view.img_logical_w = 640.0;
+        view.img_logical_h = 240.0;
+        view.active_tool = Some(ToolKind::Privacy);
+        let (frame, layout) = render_editor_window(&view, &text);
+        assert!(!layout
+            .items
+            .iter()
+            .any(|i| matches!(i.target, EditorHitTarget::Color(_))));
+        let pixel = |x: usize, y: usize| {
+            let index =
+                ((y + layout.image_rect.y as usize) * 860 + x + layout.image_rect.x as usize) * 4;
+            &frame[index..index + 4]
+        };
+        assert_eq!(pixel(40, 90), &[128, 128, 128, 255]);
+        assert_eq!(pixel(60, 90), PRESET_COLORS[0]);
     }
 }

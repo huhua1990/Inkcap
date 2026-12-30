@@ -1,69 +1,103 @@
-use std::fs;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
 
-use fontdue::{Font, FontSettings};
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::Font;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::Font;
 
-/// Lightweight system font wrapper for annotation text, step numbers, and HUD labels.
-pub struct TextRenderer {
-    font: Option<Font>,
+// GDI memory DCs belong to their creating thread. Keep native handles local
+// and share only Rust-owned advances and coverage masks across threads.
+thread_local! {
+    static SYSTEM_FONT: Option<Font> = Font::load();
 }
 
-impl Default for TextRenderer {
-    fn default() -> Self {
-        Self::load_system()
+const MAX_GLYPHS: usize = 1024;
+const MAX_MASK_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct Mask {
+    left: i32,
+    top: i32,
+    width: usize,
+    coverage: Vec<u8>,
+}
+
+#[derive(Default)]
+struct GlyphCache {
+    // Advances in em units are independent of display scale and editor zoom.
+    advances: HashMap<char, f32>,
+    masks: HashMap<(char, u32), Mask>,
+    order: VecDeque<(char, u32)>,
+    bytes: usize,
+}
+
+impl GlyphCache {
+    fn advance(&mut self, font: &Font, ch: char, px: f32) -> f32 {
+        if let Some(advance) = self.advances.get(&ch) {
+            return advance * px;
+        }
+        if self.advances.len() == MAX_GLYPHS {
+            self.advances.clear();
+        }
+        let advance = font.advance(ch);
+        self.advances.insert(ch, advance);
+        advance * px
     }
+
+    fn insert_mask(&mut self, key: (char, u32), mask: Mask) -> &Mask {
+        let bytes = mask.coverage.capacity();
+        // Both backends check this size before allocating. Evict in insertion
+        // order so repeated draws need only a lookup, even at the limit.
+        debug_assert!(bytes <= MAX_MASK_BYTES);
+        while self.masks.len() >= MAX_GLYPHS || self.bytes + bytes > MAX_MASK_BYTES {
+            let oldest = self.order.pop_front().unwrap();
+            self.bytes -= self.masks.remove(&oldest).unwrap().coverage.capacity();
+        }
+        self.bytes += bytes;
+        self.order.push_back(key);
+        self.masks.insert(key, mask);
+        &self.masks[&key]
+    }
+}
+
+/// Lightweight system font wrapper for annotation text, step numbers, and HUD labels.
+#[derive(Default)]
+pub struct TextRenderer {
+    cache: Mutex<GlyphCache>,
 }
 
 impl TextRenderer {
     pub fn load_system() -> Self {
-        let candidates = [
-            "/System/Library/Fonts/PingFang.ttc",
-            "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            "/System/Library/Fonts/STHeiti Light.ttc",
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-            "/System/Library/Fonts/HelveticaNeue.ttc",
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-            "C:\\Windows\\Fonts\\msyh.ttc",
-            "C:\\Windows\\Fonts\\segoeui.ttf",
-        ];
-
-        for path in candidates {
-            if let Ok(bytes) = fs::read(path) {
-                let settings = FontSettings {
-                    collection_index: 0,
-                    scale: 40.0,
-                    ..FontSettings::default()
-                };
-                if let Ok(font) = Font::from_bytes(bytes, settings) {
-                    return Self { font: Some(font) };
-                }
-            }
-        }
-        Self { font: None }
+        Self::default()
     }
 
     pub fn has_font(&self) -> bool {
-        self.font.is_some()
+        SYSTEM_FONT.with(Option::is_some)
     }
 
     pub fn measure_width(&self, text: &str, px: f32) -> f32 {
-        let Some(font) = &self.font else {
-            return (text.chars().count() as f32) * px * 0.56;
-        };
-        text.chars()
-            .map(|ch| font.metrics(ch, px).advance_width)
-            .sum()
+        SYSTEM_FONT.with(|font| {
+            let Some(font) = font else {
+                return (text.chars().count() as f32) * px * 0.56;
+            };
+            let mut cache = self.cache.lock().unwrap();
+            text.chars()
+                .filter(|&ch| ch != '\n')
+                .map(|ch| cache.advance(font, ch, px))
+                .sum()
+        })
     }
 
     /// Compute exact baseline Y given a desired visual vertical center `cy`.
     fn baseline_for_center(&self, cy: f32, px: f32) -> f32 {
-        if let Some(font) = &self.font {
-            if let Some(lm) = font.horizontal_line_metrics(px) {
-                // Cap/CJK visual center sits slightly above (ascent + descent) / 2.
-                return cy + (lm.ascent + lm.descent) * 0.5 - px * 0.04;
-            }
-        }
-        cy + px * 0.34
+        // Cap/CJK visual center sits slightly above the line's metric center.
+        let center = SYSTEM_FONT.with(|font| font.as_ref().map_or(0.38, Font::line_center));
+        cy + px * (center - 0.04)
     }
 
     /// Alpha-blend UTF-8 text into an RGBA pixel buffer, anchored at top-left `(x, y)`.
@@ -127,40 +161,66 @@ impl TextRenderer {
         px: f32,
         color: [u8; 4],
     ) {
-        let Some(font) = &self.font else {
+        if !(px > 0.0 && px.is_finite()) {
             return;
-        };
-        let mut cursor_x = x;
+        }
+        SYSTEM_FONT.with(|font| {
+            let Some(font) = font else { return };
+            let mut cache = self.cache.lock().unwrap();
+            let mut cursor_x = x;
+            for ch in text.chars().filter(|&ch| ch != '\n') {
+                let advance = cache.advance(font, ch, px);
+                let key = (ch, px.to_bits());
+                let mask = match cache.masks.get(&key) {
+                    Some(mask) => mask,
+                    None => cache.insert_mask(key, font.rasterize(ch, px).unwrap_or_default()),
+                };
+                let gx = (cursor_x + mask.left as f32).round() as i32;
+                let gy = (baseline - mask.top as f32).round() as i32;
+                cursor_x += advance;
 
-        for ch in text.chars() {
-            if ch == '\n' {
-                continue;
-            }
-            let (metrics, bitmap) = font.rasterize(ch, px);
-            let gx = (cursor_x + metrics.xmin as f32).round() as i32;
-            let gy = (baseline - metrics.height as f32 - metrics.ymin as f32).round() as i32;
-
-            for row in 0..metrics.height {
-                let dy = gy + row as i32;
-                if dy < 0 || dy >= buf_h as i32 {
+                if mask.width == 0 || gx >= buf_w as i32 || gy >= buf_h as i32 {
                     continue;
                 }
-                for col in 0..metrics.width {
-                    let dx = gx + col as i32;
-                    if dx < 0 || dx >= buf_w as i32 {
+                for (row, pixels) in mask.coverage.chunks_exact(mask.width).enumerate() {
+                    let dy = gy + row as i32;
+                    if dy < 0 || dy >= buf_h as i32 {
                         continue;
                     }
-                    let cov = bitmap[row * metrics.width + col];
-                    if cov == 0 {
-                        continue;
+                    for (col, &cov) in pixels.iter().enumerate() {
+                        let dx = gx + col as i32;
+                        if cov == 0 || dx < 0 || dx >= buf_w as i32 {
+                            continue;
+                        }
+                        let alpha = (cov as f32 / 255.0) * (color[3] as f32 / 255.0);
+                        let idx = (dy as usize * buf_w as usize + dx as usize) * 4;
+                        blend_pixel(&mut buf[idx..idx + 4], color, alpha);
                     }
-                    let alpha = (cov as f32 / 255.0) * (color[3] as f32 / 255.0);
-                    let idx = ((dy as u32) * buf_w + (dx as u32)) as usize * 4;
-                    blend_pixel(&mut buf[idx..idx + 4], color, alpha);
                 }
             }
-            cursor_x += metrics.advance_width;
-        }
+        });
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+struct Font;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+impl Font {
+    fn load() -> Option<Self> {
+        None
+    }
+
+    fn line_center(&self) -> f32 {
+        0.38
+    }
+
+    fn advance(&self, _: char) -> f32 {
+        0.56
+    }
+
+    fn rasterize(&self, _: char, _: f32) -> Option<Mask> {
+        None
     }
 }
 
@@ -171,4 +231,67 @@ pub fn blend_pixel(dst: &mut [u8], src: [u8; 4], alpha: f32) {
     dst[1] = ((src[1] as f32) * alpha + (dst[1] as f32) * inv).clamp(0.0, 255.0) as u8;
     dst[2] = ((src[2] as f32) * alpha + (dst[2] as f32) * inv).clamp(0.0, 255.0) as u8;
     dst[3] = 255;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_bounds_both_empty_and_large_masks() {
+        let mut cache = GlyphCache::default();
+        for size in 0..=MAX_GLYPHS {
+            cache.insert_mask((' ', (size as f32).to_bits()), Mask::default());
+        }
+        assert_eq!(cache.masks.len(), MAX_GLYPHS);
+        assert!(!cache.masks.contains_key(&(' ', 0)));
+
+        for ch in ['A', 'B', 'C'] {
+            let mask = Mask {
+                width: 1024,
+                coverage: vec![255; MAX_MASK_BYTES / 2],
+                ..Mask::default()
+            };
+            cache.insert_mask((ch, 1024_f32.to_bits()), mask);
+        }
+        assert_eq!(cache.bytes, MAX_MASK_BYTES);
+        assert_eq!(cache.masks.len(), 2);
+        assert_eq!(cache.order.len(), 2);
+        assert!(!cache.masks.contains_key(&('A', 1024_f32.to_bits())));
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn measuring_is_lazy_and_drawing_reuses_masks_at_fractional_sizes() {
+        let renderer = TextRenderer::load_system();
+        assert!(renderer.has_font());
+        let width = renderer.measure_width("OCR 复制", 11.25);
+        assert!(width > 0.0);
+        assert_eq!(renderer.measure_width("OCR 复制", 22.5), width * 2.0);
+        assert!(renderer.cache.lock().unwrap().masks.is_empty());
+
+        let mut buf = vec![0; 128 * 40 * 4];
+        for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+            renderer.draw_text_centered_rgba(
+                &mut buf,
+                128,
+                40,
+                64.0,
+                20.0,
+                "OCR 复制",
+                22.5,
+                color,
+            );
+            assert!(buf.chunks_exact(4).any(|pixel| pixel == color));
+        }
+        let cache = renderer.cache.lock().unwrap();
+        assert_eq!(cache.order.len(), 6);
+        assert!(cache.bytes > 0);
+        #[cfg(target_os = "macos")]
+        {
+            let mask = |ch| &cache.masks[&(ch, 22.5_f32.to_bits())].coverage;
+            assert_ne!(mask('复'), mask('制'));
+            assert!((cache.advances[&'复'] + cache.advances[&'制'] - 2.0).abs() < 0.01);
+        }
+    }
 }

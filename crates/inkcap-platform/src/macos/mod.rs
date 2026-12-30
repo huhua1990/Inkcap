@@ -26,6 +26,9 @@ extern "C" {
     fn inkcap_macos_is_dark_mode() -> bool;
     fn inkcap_macos_preflight_screen_capture() -> bool;
     fn inkcap_macos_request_screen_capture() -> bool;
+    fn inkcap_macos_pasteboard_change_count() -> i64;
+    fn inkcap_macos_cursor_display() -> u32;
+    fn inkcap_macos_active_window(logical_width: *mut f64) -> u32;
     fn inkcap_macos_vision_ocr(
         rgba: *const u8,
         width: usize,
@@ -44,27 +47,39 @@ pub fn ensure_edit_menu(activate_app: bool) {
     unsafe { inkcap_macos_ensure_edit_menu(activate_app) };
 }
 
-pub fn configure_overlay_window(ns_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_overlay_window(ns_window_ptr: *mut c_void) {
     unsafe { inkcap_macos_configure_overlay_window(ns_window_ptr) };
 }
 
-pub fn configure_pin_window(ns_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_pin_window(ns_window_ptr: *mut c_void) {
     unsafe { inkcap_macos_configure_pin_window(ns_window_ptr) };
 }
 
-pub fn set_window_alpha(ns_window_ptr: *mut c_void, alpha: f64) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn set_window_alpha(ns_window_ptr: *mut c_void, alpha: f64) {
     unsafe { inkcap_macos_set_window_alpha(ns_window_ptr, alpha) };
 }
 
-pub fn configure_editor_window(ns_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_editor_window(ns_window_ptr: *mut c_void) {
     unsafe { inkcap_macos_configure_editor_window(ns_window_ptr) };
 }
 
-pub fn configure_thumbnail_window(ns_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_thumbnail_window(ns_window_ptr: *mut c_void) {
     unsafe { inkcap_macos_configure_thumbnail_window(ns_window_ptr) };
 }
 
-pub fn set_window_topmost(ns_window_ptr: *mut c_void, topmost: bool) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn set_window_topmost(ns_window_ptr: *mut c_void, topmost: bool) {
     unsafe { inkcap_macos_set_window_topmost(ns_window_ptr, topmost) };
 }
 
@@ -110,6 +125,10 @@ pub fn request_screen_capture_permission() -> bool {
     unsafe { inkcap_macos_request_screen_capture() }
 }
 
+pub(crate) fn pasteboard_change_count() -> i64 {
+    unsafe { inkcap_macos_pasteboard_change_count() }
+}
+
 fn take_c_string(ptr: *mut c_char) -> String {
     if ptr.is_null() {
         return String::new();
@@ -124,45 +143,91 @@ fn take_c_string(ptr: *mut c_char) -> String {
 #[derive(Default, Clone, Copy)]
 pub struct MacPlatform;
 
+fn capture_error(error: xcap::XCapError) -> PlatformError {
+    PlatformError::Capture(error.to_string())
+}
+
+fn monitor_under_cursor() -> Result<Monitor, PlatformError> {
+    let id = unsafe { inkcap_macos_cursor_display() };
+    let monitors = Monitor::all().map_err(capture_error)?;
+    monitors
+        .iter()
+        .find(|m| m.id().ok() == Some(id))
+        .or_else(|| monitors.iter().find(|m| m.is_primary().unwrap_or(false)))
+        .cloned()
+        .ok_or_else(|| PlatformError::Capture("no displays detected".into()))
+}
+
+fn capture_monitor(monitor: &Monitor) -> Result<DisplayFrame, PlatformError> {
+    let id = monitor.id().map_err(capture_error)?;
+    let name = monitor.name().unwrap_or_else(|_| format!("Display {id}"));
+    let logical_rect = Rect::new(
+        monitor.x().map_err(capture_error)? as f64,
+        monitor.y().map_err(capture_error)? as f64,
+        monitor.width().map_err(capture_error)? as f64,
+        monitor.height().map_err(capture_error)? as f64,
+    );
+    let scale_factor = monitor.scale_factor().map_err(capture_error)? as f64;
+    let image = monitor.capture_image().map_err(capture_error)?;
+    let (physical_width, physical_height) = image.dimensions();
+    let buffer = MmapFrameBuffer::from_rgba(physical_width, physical_height, scale_factor, &image)
+        .map_err(PlatformError::Capture)?;
+    Ok(DisplayFrame {
+        id,
+        name,
+        logical_rect,
+        physical_width,
+        physical_height,
+        scale_factor,
+        buffer,
+    })
+}
+
 impl ScreenCapturer for MacPlatform {
     fn capture_all_displays(&self) -> Result<Vec<DisplayFrame>, PlatformError> {
-        let monitors = Monitor::all().map_err(|e| PlatformError::Capture(e.to_string()))?;
-        let mut frames = Vec::with_capacity(monitors.len());
-
-        for monitor in monitors {
-            let id = monitor.id().unwrap_or(0);
-            let name = monitor.name().unwrap_or_else(|_| format!("Display {id}"));
-            let mx = monitor.x().unwrap_or(0) as f64;
-            let my = monitor.y().unwrap_or(0) as f64;
-            let mw = monitor.width().unwrap_or(0) as f64;
-            let mh = monitor.height().unwrap_or(0) as f64;
-            let scale = monitor.scale_factor().unwrap_or(1.0) as f64;
-
-            let img = monitor
-                .capture_image()
-                .map_err(|e| PlatformError::Capture(e.to_string()))?;
-            let pw = img.width();
-            let ph = img.height();
-            let raw = img.into_raw();
-            let buffer = MmapFrameBuffer::from_rgba(pw, ph, scale, &raw)
-                .map_err(PlatformError::Capture)?;
-            drop(raw);
-
-            frames.push(DisplayFrame {
-                id,
-                name,
-                logical_rect: Rect::new(mx, my, mw, mh),
-                physical_width: pw,
-                physical_height: ph,
-                scale_factor: scale,
-                buffer,
-            });
+        let monitors = Monitor::all().map_err(capture_error)?;
+        if monitors.is_empty() {
+            return Err(PlatformError::Capture("no displays detected".into()));
         }
+        monitors.iter().map(capture_monitor).collect()
+    }
 
-        if frames.is_empty() {
-            return Err(PlatformError::Capture("no displays detected".to_string()));
+    fn capture_display_under_cursor(&self) -> Result<DisplayFrame, PlatformError> {
+        capture_monitor(&monitor_under_cursor()?)
+    }
+
+    fn capture_fullscreen_rgba(&self) -> Result<(Vec<u8>, u32, u32, f64), PlatformError> {
+        let monitor = monitor_under_cursor()?;
+        let scale = monitor.scale_factor().map_err(capture_error)? as f64;
+        let image = monitor.capture_image().map_err(capture_error)?;
+        let (width, height) = image.dimensions();
+        Ok((image.into_raw(), width, height, scale))
+    }
+
+    fn capture_display_by_id(&self, display_id: u32) -> Result<DisplayFrame, PlatformError> {
+        let monitor = Monitor::all()
+            .map_err(capture_error)?
+            .into_iter()
+            .find(|m| m.id().ok() == Some(display_id))
+            .ok_or_else(|| PlatformError::Capture(format!("display {display_id} unavailable")))?;
+        capture_monitor(&monitor)
+    }
+
+    fn capture_active_window(&self) -> Result<(Vec<u8>, u32, u32, f64), PlatformError> {
+        let mut logical_width = 0.0;
+        let id = unsafe { inkcap_macos_active_window(&mut logical_width) };
+        if id == 0 {
+            return Err(PlatformError::WindowEnum("no active window".into()));
         }
-        Ok(frames)
+        let window = Window::all()
+            .map_err(|e| PlatformError::WindowEnum(e.to_string()))?
+            .into_iter()
+            .find(|window| window.id().ok() == Some(id))
+            .ok_or_else(|| PlatformError::Capture(format!("window {id} unavailable")))?;
+        let image = window.capture_image().map_err(capture_error)?;
+        let (width, height) = image.dimensions();
+        let scale = width as f64 / logical_width;
+        Ok((image.into_raw(), width, height, scale))
     }
 }
 
@@ -214,10 +279,7 @@ impl NativeOcr for MacPlatform {
         primary_lang: &str,
         remove_line_breaks: bool,
     ) -> Result<String, PlatformError> {
-        let expected = (width as usize) * (height as usize) * 4;
-        if rgba.len() < expected {
-            return Err(PlatformError::Ocr("rgba buffer smaller than dimensions".into()));
-        }
+        let rgba = crate::ocr_input(rgba, width, height)?;
         let lang_c = CString::new(primary_lang).unwrap_or_else(|_| CString::new("auto").unwrap());
         let mut err_ptr: *mut c_char = std::ptr::null_mut();
         let text_ptr = unsafe {

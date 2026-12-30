@@ -265,6 +265,10 @@ impl CaptureStateMachine {
                 }
                 CaptureAction::Redraw
             }
+            DragKind::MovingAnnotation { .. } => {
+                self.scene.finish_move();
+                CaptureAction::Redraw
+            }
             _ => CaptureAction::Redraw,
         }
     }

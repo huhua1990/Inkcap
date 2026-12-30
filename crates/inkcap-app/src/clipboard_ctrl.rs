@@ -1,12 +1,13 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chrono::Local;
 use inkcap_clipboard::{
     expand_snippet_content, render_quicklink, ClipboardEntryView, ClipboardKind, ClipboardLimits,
-    ClipboardStore, KeywordMatcher, PreparedClipboardImage, Snippet,
+    ClipboardImageLoader, ClipboardStore, KeywordMatcher, PreparedClipboardImage, Snippet,
 };
 use inkcap_core::ClipboardConfig;
 use inkcap_platform::{
@@ -32,10 +33,125 @@ pub enum CapturedContent {
     Image(Box<PreparedClipboardImage>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreviewKind {
+    Thumbnail,
+    Full,
+}
+
+#[derive(Debug)]
+struct PreviewJob {
+    loader: ClipboardImageLoader,
+    kind: PreviewKind,
+}
+
+#[derive(Debug)]
+pub struct ClipboardPreview {
+    job: Arc<PreviewJob>,
+    url: Option<String>,
+}
+
+// Keep only IDs in the backlog. Dispatch the next read after the previous
+// event is consumed, so large data URLs cannot accumulate in Tao's queue.
+struct PanelPreviews {
+    worker: mpsc::SyncSender<Arc<PreviewJob>>,
+    pending: VecDeque<(String, PreviewKind)>,
+    active: Option<Arc<PreviewJob>>,
+    interrupted: bool,
+}
+
+impl PanelPreviews {
+    fn start(deliver: impl Fn(ClipboardPreview) + Send + 'static) -> std::io::Result<Self> {
+        let (worker, requests) = mpsc::sync_channel::<Arc<PreviewJob>>(1);
+        thread::Builder::new()
+            .name("clipboard-previews".into())
+            .spawn(move || {
+                for job in requests {
+                    let url = match job.kind {
+                        PreviewKind::Thumbnail => job.loader.read_thumb_data_url(),
+                        PreviewKind::Full => job.loader.read_image_data_url(),
+                    };
+                    deliver(ClipboardPreview { job, url });
+                }
+            })?;
+        Ok(Self {
+            worker,
+            pending: VecDeque::new(),
+            active: None,
+            interrupted: false,
+        })
+    }
+
+    fn enqueue(&mut self, id: String, kind: PreviewKind) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|job| job.loader.id() == id && job.kind == kind)
+        {
+            return;
+        }
+        let request = (id, kind);
+        if self.pending.contains(&request) {
+            return;
+        }
+        match kind {
+            PreviewKind::Thumbnail => self.pending.push_back(request),
+            PreviewKind::Full => {
+                let pos = self
+                    .pending
+                    .partition_point(|(_, k)| *k == PreviewKind::Full);
+                self.pending.insert(pos, request);
+            }
+        }
+    }
+
+    fn dispatch(&mut self, store: &ClipboardStore) {
+        if self.active.is_some() {
+            return;
+        }
+        while let Some((id, kind)) = self.pending.pop_front() {
+            let Some(loader) = store.image_loader(&id) else {
+                continue;
+            };
+            let job = Arc::new(PreviewJob { loader, kind });
+            if self.worker.try_send(job.clone()).is_ok() {
+                self.active = Some(job);
+            }
+            break;
+        }
+    }
+
+    fn complete(&mut self, job: &Arc<PreviewJob>, store: &ClipboardStore) -> bool {
+        // An event from a destroyed panel must not release the current job.
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, job))
+        {
+            return false;
+        }
+        self.active = None;
+        let interrupted = std::mem::take(&mut self.interrupted);
+        if interrupted || !store.is_current_image(&job.loader) {
+            // A retained WebView still has the ID marked pending. Reissue
+            // after show or a keep-pinned clear if that image still exists.
+            if store
+                .get_entry(job.loader.id())
+                .is_some_and(|e| e.kind == ClipboardKind::Image)
+            {
+                self.enqueue(job.loader.id().to_owned(), job.kind);
+            }
+            return false;
+        }
+        true
+    }
+}
+
 pub struct ClipboardController {
     generation: Arc<AtomicI64>,
     store: Option<ClipboardStore>,
     panel: Option<ClipboardPanelHandle>,
+    previews: Option<PanelPreviews>,
     panel_hidden_at: Option<Instant>,
     paused: Arc<AtomicBool>,
     watcher_stop: Option<Arc<AtomicBool>>,
@@ -55,6 +171,7 @@ impl Default for ClipboardController {
             generation: Arc::new(AtomicI64::new(0)),
             store: None,
             panel: None,
+            previews: None,
             panel_hidden_at: None,
             paused: Arc::new(AtomicBool::new(false)),
             watcher_stop: None,
@@ -144,7 +261,6 @@ impl ClipboardController {
     }
 
     pub fn shutdown(&mut self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
         if self.key_monitor_active {
             stop_global_key_monitor();
             self.key_monitor_active = false;
@@ -156,11 +272,16 @@ impl ClipboardController {
             th.thread().unpark();
             let _ = th.join();
         }
+        // The old watcher can no longer tag a capture with the next session's generation.
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.panel = None;
+        self.previews = None;
         self.panel_hidden_at = None;
         self.previous_app_pid = None;
         if let Some(mut store) = self.store.take() {
-            let _ = store.flush();
+            if let Err(e) = store.flush() {
+                error!("ClipboardStore shutdown flush failed: {e}");
+            }
         }
         if let Ok(mut guard) = self.matcher_state.lock() {
             guard.0.clear();
@@ -253,7 +374,8 @@ impl ClipboardController {
     pub fn next_wake_deadline(&self, cfg: &ClipboardConfig) -> Option<Instant> {
         let mut next: Option<Instant> = None;
         if let Some(dirty_at) = self.dirty_since {
-            let flush_at = dirty_at + Duration::from_millis(400);
+            let flush_at = (dirty_at + Duration::from_millis(400))
+                .min(self.last_flush + Duration::from_secs(2));
             next = Some(next.map_or(flush_at, |n| n.min(flush_at)));
         }
         if let Some(hidden_at) = self.panel_hidden_at {
@@ -269,21 +391,27 @@ impl ClipboardController {
             if now.duration_since(dirty_at) >= Duration::from_millis(350)
                 || now.duration_since(self.last_flush) >= Duration::from_secs(2)
             {
-                self.flush_now();
+                self.flush_indexes(false);
             }
         }
         if let Some(hidden_at) = self.panel_hidden_at {
             let ttl = Duration::from_secs(cfg.panel_idle_ttl_secs);
             if now >= hidden_at + ttl {
                 self.panel = None;
+                self.previews = None;
                 self.panel_hidden_at = None;
             }
         }
     }
 
-    pub fn flush_now(&mut self) {
+    fn flush_indexes(&mut self, wait: bool) {
         if let Some(store) = self.store.as_mut() {
-            if let Err(e) = store.flush() {
+            let result = if wait {
+                store.flush()
+            } else {
+                store.flush_async()
+            };
+            if let Err(e) = result {
                 warn!("ClipboardStore flush failed: {e}");
                 self.last_flush = Instant::now();
                 self.dirty_since = Some(self.last_flush);
@@ -323,6 +451,7 @@ impl ClipboardController {
             panel.show_and_focus();
             self.panel_hidden_at = None;
             self.push_panel_state();
+            self.dispatch_preview();
             return;
         }
 
@@ -338,8 +467,15 @@ impl ClipboardController {
             let _ = p.send_event(AppEvent::ClipboardIpc(ipc));
         }) {
             Ok(panel) => {
-                inkcap_platform::configure_clipboard_panel_window(panel.native_window_ptr());
+                // SAFETY: The window is owned by this UI thread and remains live for the call.
+                unsafe { inkcap_platform::configure_clipboard_panel_window(panel.native_window_ptr()) };
                 self.panel = Some(panel);
+                let proxy = proxy.clone();
+                self.previews = PanelPreviews::start(move |preview| {
+                    let _ = proxy.send_event(AppEvent::ClipboardPreviewReady(preview));
+                })
+                .map_err(|e| error!("Failed to start clipboard preview worker: {e}"))
+                .ok();
                 self.panel_hidden_at = None;
             }
             Err(e) => error!("Failed to open clipboard panel: {e}"),
@@ -349,12 +485,16 @@ impl ClipboardController {
     pub fn hide_panel(&mut self, cfg: &ClipboardConfig) {
         if cfg.panel_idle_ttl_secs == 0 {
             self.panel = None;
+            self.previews = None;
             self.panel_hidden_at = None;
             return;
         }
         if let Some(panel) = self.panel.as_mut() {
             if panel.is_visible() {
                 panel.hide();
+                if let Some(previews) = &mut self.previews {
+                    previews.interrupted = previews.active.is_some();
+                }
                 self.panel_hidden_at = Some(Instant::now());
             }
         }
@@ -410,13 +550,19 @@ impl ClipboardController {
         if let Some(store) = self.store.as_mut() {
             store.clear_history(keep_pinned);
             self.dirty_since = Some(Instant::now());
-            self.flush_now();
+            self.flush_indexes(true);
         }
         self.push_history_change(None);
     }
 
-    pub fn read_image_rgba(&self, id: &str) -> Option<(Vec<u8>, u32, u32)> {
-        self.store.as_ref()?.read_image_rgba(id).ok()
+    pub fn image_loader(&self, id: &str) -> Option<ClipboardImageLoader> {
+        self.store.as_ref()?.image_loader(id)
+    }
+
+    pub fn is_current_image(&self, loader: &ClipboardImageLoader) -> bool {
+        self.store
+            .as_ref()
+            .is_some_and(|store| store.is_current_image(loader))
     }
 
     pub fn read_entry_text(&self, id: &str) -> Option<String> {
@@ -427,7 +573,7 @@ impl ClipboardController {
         self.store
             .as_ref()
             .and_then(|s| s.get_entry(id))
-            .map_or(false, |e| e.kind == ClipboardKind::Image)
+            .is_some_and(|e| e.kind == ClipboardKind::Image)
     }
 
     pub fn write_entry_to_clipboard(&self, id: &str, edited_text: Option<&str>) -> bool {
@@ -660,25 +806,66 @@ impl ClipboardController {
                 inkcap_platform::open_accessibility_settings();
             }
             ClipboardPanelIpc::RequestThumbnail { id } => {
-                if let (Some(store), Some(panel)) = (&self.store, &self.panel) {
-                    if self.entry_kind_is_image(&id) {
-                        panel.push_thumbnail(&id, store.read_thumb_data_url(&id).as_deref());
-                    }
-                }
+                self.request_preview(id, PreviewKind::Thumbnail);
             }
             ClipboardPanelIpc::RequestImagePreview { id } => {
-                if let (Some(store), Some(panel)) = (&self.store, &self.panel) {
-                    if self.entry_kind_is_image(&id) {
-                        panel.push_image_preview(&id, &store.read_image_data_url(&id).unwrap_or_default());
-                    }
-                }
+                self.request_preview(id, PreviewKind::Full);
             }
         }
         ClipboardIpcFollowup::None
     }
 
-    fn push_history_change(&self, id: Option<&str>) {
+    fn request_preview(&mut self, id: String, kind: PreviewKind) {
+        if !self.entry_kind_is_image(&id) {
+            return;
+        }
+        if let Some(previews) = &mut self.previews {
+            previews.enqueue(id, kind);
+            self.dispatch_preview();
+        } else if let Some(panel) = self.panel.as_ref() {
+            // Release the WebView's pending request if the worker failed to start.
+            match kind {
+                PreviewKind::Thumbnail => panel.push_thumbnail(&id, None),
+                PreviewKind::Full => panel.push_image_preview(&id, ""),
+            }
+        }
+    }
+
+    fn dispatch_preview(&mut self) {
+        if self.panel_hidden_at.is_none() {
+            if let (Some(previews), Some(store)) = (&mut self.previews, &self.store) {
+                previews.dispatch(store);
+            }
+        }
+    }
+
+    pub fn on_preview_ready(&mut self, preview: ClipboardPreview) {
+        let (Some(previews), Some(store), Some(panel)) =
+            (&mut self.previews, &self.store, &self.panel)
+        else {
+            return;
+        };
+        if previews.complete(&preview.job, store) && panel.is_visible() {
+            let id = preview.job.loader.id();
+            match preview.job.kind {
+                PreviewKind::Thumbnail => panel.push_thumbnail(id, preview.url.as_deref()),
+                PreviewKind::Full => {
+                    panel.push_image_preview(id, preview.url.as_deref().unwrap_or_default())
+                }
+            }
+        }
+        self.dispatch_preview();
+    }
+
+    fn push_history_change(&mut self, id: Option<&str>) {
         let (Some(store), Some(panel)) = (&self.store, &self.panel) else { return };
+        if let Some(previews) = &mut self.previews {
+            previews.pending.retain(|(id, _)| {
+                store
+                    .get_entry(id)
+                    .is_some_and(|entry| entry.kind == ClipboardKind::Image)
+            });
+        }
         if !panel.is_visible() {
             return;
         }
@@ -760,6 +947,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preview_queue_deduplicates_and_rejects_stale_results() {
+        let root = std::env::temp_dir().join(format!("inkcap-preview-{}", std::process::id()));
+        let mut store = ClipboardStore::open_in_dir(root.clone()).unwrap();
+        let png = inkcap_render::encode_png(&[42; 16], 2, 2).unwrap();
+        let entry = store
+            .record_image_png(png, None, None, ClipboardLimits::default())
+            .unwrap()
+            .unwrap();
+        let id = entry.id;
+        store.toggle_pin(&id);
+        let (tx, rx) = mpsc::channel();
+        let mut previews = PanelPreviews::start(move |preview| tx.send(preview).unwrap()).unwrap();
+        let receive = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        for _ in 0..3 {
+            previews.enqueue(id.clone(), PreviewKind::Thumbnail);
+            previews.enqueue(id.clone(), PreviewKind::Full);
+        }
+        assert_eq!(previews.pending.len(), 2);
+        previews.dispatch(&store);
+        previews.enqueue(id.clone(), PreviewKind::Full);
+        previews.dispatch(&store);
+        let old = receive();
+        assert_eq!(old.job.kind, PreviewKind::Full);
+        assert_eq!(old.url, store.read_image_data_url(&id));
+        assert_eq!(previews.pending.len(), 1);
+
+        store.clear_history(true);
+        assert!(!previews.complete(&old.job, &store));
+        previews.dispatch(&store);
+        let fresh = receive();
+        assert!(!previews.complete(&old.job, &store));
+        assert!(previews.complete(&fresh.job, &store));
+        previews.dispatch(&store);
+        let hidden = receive();
+        assert_eq!(hidden.job.kind, PreviewKind::Thumbnail);
+        assert_eq!(hidden.url, store.read_thumb_data_url(&id));
+        previews.interrupted = true;
+        assert!(!previews.complete(&hidden.job, &store));
+        previews.dispatch(&store);
+        let removed = receive();
+        store.delete_entry(&id);
+        assert!(!previews.complete(&removed.job, &store));
+        assert!(previews.pending.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn clear_discards_in_flight_images_and_accepts_new_captures() {
         let root = std::env::temp_dir().join(format!("inkcap-pending-{}", std::process::id()));
         let cfg = ClipboardConfig::default();
@@ -787,9 +1021,24 @@ mod tests {
         assert_eq!(store.history().len(), 2);
         assert_eq!(store.history()[0].text.as_deref(), Some("new"));
         assert_eq!(store.read_image_png(&store.history()[1].id).unwrap(), png);
+        let loader = controller.image_loader(&store.history()[1].id).unwrap();
+        assert!(controller.is_current_image(&loader));
+        assert_eq!(loader.read_image_rgba().unwrap(), (vec![42; 16], 2, 2));
         for folder in ["blobs", "thumbs"] {
             assert_eq!(std::fs::read_dir(root.join(folder)).unwrap().count(), 1);
         }
+        controller.flush_indexes(false);
+        controller.on_captured(CapturedContent::Text("last".into()), 1, None, &cfg);
+        controller.shutdown();
+        assert!(!controller.is_current_image(&loader));
+        controller.store = Some(ClipboardStore::open_in_dir(root.clone()).unwrap());
+        assert!(!controller.is_current_image(&loader));
+        assert_eq!(
+            controller.store.as_ref().unwrap().history()[0]
+                .text
+                .as_deref(),
+            Some("last")
+        );
         controller.shutdown();
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -4,6 +4,7 @@
 mod clipboard_ctrl;
 mod editor_window;
 mod hotkeys;
+mod image_jobs;
 mod overlay_session;
 mod pin_manager;
 mod thumbnail_window;
@@ -12,11 +13,12 @@ mod tray;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::process::{Child, Command};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
-use inkcap_ai::{build_provider, prepare_vision_image, AiRequest, AiStreamEvent};
+use inkcap_ai::{build_provider, AiRequest, AiStreamEvent, PreparedImage};
 use inkcap_core::{
     AfterCropMode, AppConfig, CaptureAction, MemoryHistory, Point, RecordingCodec,
     RecordingQuality, Rect, WindowRect,
@@ -25,7 +27,7 @@ use inkcap_platform::{
     acquire_single_instance, configure_standard_dark_titlebar, ensure_edit_menu,
     has_screen_capture_permission, open_keyboard_shortcuts_settings, pick_folder_dialog,
     request_screen_capture_permission, signal_recorder_stop, sync_launch_at_login,
-    ClipboardContent, ClipboardService, DefaultPlatform, NativeOcr, ScreenCapturer, SecretStore,
+    ClipboardContent, ClipboardService, DefaultPlatform, ScreenCapturer, SecretStore,
     WindowEnumerator,
 };
 use inkcap_render::{
@@ -35,7 +37,7 @@ use inkcap_render::{
 #[cfg(feature = "clipboard")]
 use inkcap_platform::FrontmostApp;
 #[cfg(feature = "clipboard")]
-use inkcap_ui_web::{ClipboardPanelIpc};
+use inkcap_ui_web::ClipboardPanelIpc;
 use inkcap_ui_web::{
     AiPopoverHandle, AiPopoverInit, AiPopoverIpc, AiPresetLite, SettingsIpc, SettingsWindowHandle,
 };
@@ -43,6 +45,7 @@ use muda::MenuEvent;
 use tao::event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::keyboard::{Key, ModifiersState};
+use tao::window::WindowId;
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -51,6 +54,7 @@ use tracing::{error, info, warn};
 use crate::clipboard_ctrl::{ClipboardController, ClipboardIpcFollowup};
 use crate::editor_window::{EditorAction, ShottrEditorSession};
 use crate::hotkeys::{HotkeyAction, HotkeyController};
+use crate::image_jobs::{ImageAction, ImageJobs, ImageResult, ImageSource, SaveTarget, Screenshot};
 use crate::overlay_session::OverlaySession;
 use crate::pin_manager::{
     PinManager, PIN_CTX_AI, PIN_CTX_CLOSE, PIN_CTX_COPY, PIN_CTX_OCR, PIN_CTX_RESET, PIN_CTX_SAVE,
@@ -72,10 +76,19 @@ enum AppEvent {
     CaptureFullscreen,
     RepeatArea,
     CaptureActiveWindow,
-    WindowsEnumerated(Vec<WindowRect>),
+    WindowsEnumerated(WindowId, Vec<WindowRect>),
     AiStream { request: CancellationToken, event: AiStreamEvent },
-    AiIpc(AiPopoverIpc),
-    SettingsIpc(SettingsIpc),
+    Saved(Result<std::path::PathBuf, String>),
+    ImageReady {
+        request: CancellationToken,
+        change_count: Option<i64>,
+        history_id: Option<u64>,
+        #[cfg(feature = "clipboard")]
+        loader: Option<inkcap_clipboard::ClipboardImageLoader>,
+        result: Result<ImageResult, String>,
+    },
+    AiIpc(CancellationToken, AiPopoverIpc),
+    SettingsIpc(Box<SettingsIpc>),
     #[cfg(feature = "clipboard")]
     ToggleClipboardPanel,
     #[cfg(feature = "clipboard")]
@@ -87,6 +100,8 @@ enum AppEvent {
     #[cfg(feature = "clipboard")]
     ClipboardIpc(ClipboardPanelIpc),
     #[cfg(feature = "clipboard")]
+    ClipboardPreviewReady(clipboard_ctrl::ClipboardPreview),
+    #[cfg(feature = "clipboard")]
     ExpandSnippet {
         snippet_id: String,
         keyword_char_len: usize,
@@ -94,7 +109,8 @@ enum AppEvent {
 }
 
 struct AiContextState {
-    image_bytes: Vec<u8>,
+    session: CancellationToken,
+    image_bytes: Arc<Vec<u8>>,
     mime_type: &'static str,
     cancel: Option<CancellationToken>,
     #[cfg(feature = "clipboard")]
@@ -113,6 +129,7 @@ impl AiContextState {
 
 impl Drop for AiContextState {
     fn drop(&mut self) {
+        self.session.cancel();
         if let Some(request) = self.cancel.take() {
             request.cancel();
         }
@@ -145,7 +162,7 @@ fn main() {
     let text_renderer = TextRenderer::load_system();
 
     let mut config = AppConfig::load_or_default();
-    let should_sync_login = std::env::current_exe().ok().map_or(false, |p| {
+    let should_sync_login = std::env::current_exe().ok().is_some_and(|p| {
         let s = p.to_string_lossy();
         if cfg!(target_os = "macos") {
             s.contains(".app/Contents/MacOS/")
@@ -190,11 +207,12 @@ fn main() {
     let mut ai_popover: Option<AiPopoverHandle> = None;
     let mut ai_state: Option<AiContextState> = None;
     let mut settings_win: Option<SettingsWindowHandle> = None;
-    let mut last_selection: Option<Rect> = None;
+    let mut last_selection: Option<(u32, Rect)> = None;
     let mut rec_child: Option<Child> = None;
     let mut modifiers = ModifiersState::default();
     let mut last_click_at = Instant::now() - Duration::from_secs(1);
-    let mut save_seq: u32 = 1;
+    let mut jobs = ImageJobs::new(rt.handle().clone(), proxy.clone());
+    let mut quitting = false;
 
     let menu_rx = MenuEvent::receiver();
     let hotkey_rx = GlobalHotKeyEvent::receiver();
@@ -202,6 +220,10 @@ fn main() {
     info!("Inkcap started in menu-bar accessory mode");
 
     event_loop.run(move |event, elwt, control_flow| {
+        if quitting {
+            *control_flow = jobs.saves.shutdown(event);
+            return;
+        }
         // Reap finished recording subprocess cleanly so tray label reverts to idle.
         if let Some(child) = rec_child.as_mut() {
             if let Ok(Some(_)) = child.try_wait() {
@@ -224,7 +246,7 @@ fn main() {
         }
         *control_flow = if let Some(exp) = next_wait {
             if Instant::now() >= exp {
-                if thumbnail.as_ref().and_then(|t| t.expires_at).map_or(false, |t| Instant::now() >= t) {
+                if thumbnail.as_ref().and_then(|t| t.expires_at).is_some_and(|t| Instant::now() >= t) {
                     thumbnail = None;
                 }
                 ControlFlow::Wait
@@ -337,6 +359,7 @@ fn main() {
                     let _ = proxy.send_event(AppEvent::ToggleRecord);
                 }
                 MENU_CLEAR_HISTORY => {
+                    jobs.saves.forget_history();
                     history.clear();
                     tray.refresh_menu(&history, &config.hotkeys);
                 }
@@ -355,7 +378,7 @@ fn main() {
                             #[cfg(feature = "clipboard")]
                             Some(&cb_meta),
                             move |ipc| {
-                                let _ = p.send_event(AppEvent::SettingsIpc(ipc));
+                                let _ = p.send_event(AppEvent::SettingsIpc(Box::new(ipc)));
                             },
                         ) {
                             Ok(h) => {
@@ -375,22 +398,17 @@ fn main() {
                     ai_popover = None;
                     settings_win = None;
                     history.clear();
-                    *control_flow = ControlFlow::Exit;
+                    quitting = true;
+                    *control_flow = jobs.saves.shutdown(event);
+                    return;
                 }
                 other => {
-                    if let Some(rest) = other.strip_prefix(MENU_HIST_COPY_PREFIX) {
-                        if let Ok(hid) = rest.parse::<u64>() {
-                            if let Some(entry) = history.get(hid) {
-                                let _ = platform.write_image(&entry.rgba, entry.width, entry.height);
-                            }
-                        }
-                    } else if let Some(rest) = other.strip_prefix(MENU_HIST_PIN_PREFIX) {
-                        if let Ok(hid) = rest.parse::<u64>() {
-                            if let Some(entry) = history.get(hid) {
-                                let lw = (entry.width as f64 * 0.5).clamp(120.0, 720.0);
-                                let lh = (entry.height as f64 * 0.5).clamp(80.0, 540.0);
-                                let _ = pins.add_pin(elwt, entry.rgba.clone(), entry.width, entry.height, lw, lh, false, None);
-                            }
+                    let history_action = other.strip_prefix(MENU_HIST_COPY_PREFIX)
+                        .map(|id| (id, ImageAction::Copy))
+                        .or_else(|| other.strip_prefix(MENU_HIST_PIN_PREFIX).map(|id| (id, ImageAction::Pin)));
+                    if let Some((id, action)) = history_action {
+                        if let Some(entry) = id.parse().ok().and_then(|id| history.get(id)).cloned() {
+                            jobs.load(&config, action, ImageSource::History(entry));
                         }
                     } else if let Some(pin_id) = pins.active_menu_pin {
                         handle_pin_context_action(
@@ -399,12 +417,7 @@ fn main() {
                             &mut pins,
                             &platform,
                             &config,
-                            &mut save_seq,
-                            &rt,
-                            &proxy,
-                            elwt,
-                            &mut ai_popover,
-                            &mut ai_state,
+                            &mut jobs,
                         );
                     }
                 }
@@ -417,6 +430,13 @@ fn main() {
                 ensure_edit_menu(false);
             }
             Event::RedrawRequested(window_id) => {
+                if let Some(ed) = editor.as_mut().filter(|ed| ed.window_id() == window_id) {
+                    ed.redraw(&config.ai.presets, &text_renderer);
+                } else if let Some(th) = thumbnail.as_mut().filter(|th| th.window_id() == window_id) {
+                    th.redraw();
+                } else if let Some(index) = pins.index_for_window(window_id) {
+                    pins.items[index].render();
+                }
                 if let Some(ov) = &mut overlay {
                     if let Some(idx) = ov.index_for_window(window_id) {
                         ov.displays[idx].redraw(
@@ -460,14 +480,8 @@ fn main() {
                             &text_renderer,
                         ) {
                             Ok(session) => {
+                                enumerate_windows(&session, &rt, &proxy);
                                 overlay = Some(session);
-                                let p = proxy.clone();
-                                std::thread::spawn(move || {
-                                    let plat = DefaultPlatform::default();
-                                    if let Ok(wins) = plat.list_visible_windows() {
-                                        let _ = p.send_event(AppEvent::WindowsEnumerated(wins));
-                                    }
-                                });
                             }
                             Err(e) => error!("record overlay open failed: {e}"),
                         }
@@ -497,14 +511,8 @@ fn main() {
                             &text_renderer,
                         ) {
                             Ok(session) => {
+                                enumerate_windows(&session, &rt, &proxy);
                                 overlay = Some(session);
-                                let p = proxy.clone();
-                                std::thread::spawn(move || {
-                                    let plat = DefaultPlatform::default();
-                                    if let Ok(wins) = plat.list_visible_windows() {
-                                        let _ = p.send_event(AppEvent::WindowsEnumerated(wins));
-                                    }
-                                });
                             }
                             Err(e) => error!("overlay open failed: {e}"),
                         }
@@ -512,122 +520,145 @@ fn main() {
                     Err(e) => error!("screen capture failed: {e}"),
                 }
             }
-            Event::UserEvent(AppEvent::CaptureFullscreen) => {
+            Event::UserEvent(action @ (AppEvent::CaptureFullscreen | AppEvent::RepeatArea | AppEvent::CaptureActiveWindow)) => {
                 if !ensure_capture_permission() {
                     return;
                 }
-                if let Ok(mut frames) = platform.capture_all_displays() {
-                    if let Some(frame) = frames.pop() {
-                        let rgba = frame.buffer.as_slice().to_vec();
-                        let (w, h, sf) = (frame.physical_width, frame.physical_height, frame.scale_factor);
-                        drop(frame);
-                        present_captured(
-                            rgba,
-                            w,
-                            h,
-                            sf,
-                            &config,
-                            &platform,
-                            &mut history,
-                            &tray,
-                            &mut save_seq,
-                            elwt,
-                            &text_renderer,
-                            &mut thumbnail,
-                            &mut editor,
-                            None,
-                        );
+                let captured = match action {
+                    AppEvent::CaptureFullscreen => platform.capture_fullscreen_rgba(),
+                    AppEvent::RepeatArea => {
+                        let Some((id, selection)) = last_selection else {
+                            let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: false });
+                            return;
+                        };
+                        let Ok(frame) = platform.capture_display_by_id(id) else {
+                            last_selection = None;
+                            let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: false });
+                            return;
+                        };
+                        let bounds = Rect::new(0.0, 0.0, frame.logical_rect.w, frame.logical_rect.h);
+                        let (rgba, w, h) = frame.crop_logical_rgba(selection.clamp_within(bounds));
+                        Ok((rgba, w, h, frame.scale_factor))
                     }
-                }
-            }
-            Event::UserEvent(AppEvent::RepeatArea) => {
-                let Some(sel) = last_selection else {
-                    let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: false });
-                    return;
+                    AppEvent::CaptureActiveWindow => platform.capture_active_window(),
+                    _ => unreachable!(),
                 };
-                if !ensure_capture_permission() {
+                match captured {
+                    Ok((rgba, w, h, sf)) => present_captured(
+                        rgba, w, h, sf, &config, &platform, &mut history, &tray, &mut jobs,
+                        elwt, &text_renderer, &mut thumbnail, &mut editor, None,
+                    ),
+                    Err(e) => error!("Screen capture failed: {e}"),
+                }
+            }
+            Event::UserEvent(AppEvent::Saved(result)) => {
+                let (save, success) = jobs.saves.complete(result);
+                let Screenshot { rgba, width, height, scale } = save.image;
+                let history_title = match save.target {
+                    SaveTarget::Editor(id, title) => {
+                        if editor.as_ref().is_some_and(|ed| ed.window_id() == id) {
+                            if !success {
+                                return;
+                            }
+                            editor = None;
+                        }
+                        Some(title)
+                    }
+                    SaveTarget::Overlay(id) => {
+                        if overlay.as_ref().is_some_and(|ov| ov.index_for_window(id).is_some()) {
+                            if !success {
+                                return;
+                            }
+                            overlay = None;
+                        }
+                        Some("已保存截图")
+                    }
+                    SaveTarget::Thumbnail(id) => {
+                        if success && thumbnail.as_ref().is_some_and(|th| th.window_id() == id) {
+                            thumbnail = None;
+                        }
+                        None
+                    }
+                    SaveTarget::Automatic => None,
+                    SaveTarget::Pin => return,
+                };
+                if !save.keep_history {
                     return;
                 }
-                if let Ok(mut frames) = platform.capture_all_displays() {
-                    if let Some(frame) = frames.pop() {
-                        let (rgba, w, h) = frame.crop_logical_rgba(sel);
-                        let sf = frame.scale_factor;
-                        drop(frame);
-                        present_captured(
-                            rgba,
-                            w,
-                            h,
-                            sf,
-                            &config,
-                            &platform,
-                            &mut history,
-                            &tray,
-                            &mut save_seq,
-                            elwt,
-                            &text_renderer,
-                            &mut thumbnail,
-                            &mut editor,
-                            None,
-                        );
+                // A later capture can replace the source window while encoding.
+                // Keep displaced edits available for retry without closing the new window.
+                if let Some(title) = history_title {
+                    let title = if success { title } else { "待保存截图" };
+                    history.push_with_scale(title, width, height, rgba.clone(), scale);
+                    tray.refresh_menu(&history, &config.hotkeys);
+                }
+                if !success {
+                    if let Some(th) = thumbnail.as_mut().filter(|th| Arc::ptr_eq(&th.rgba, &rgba)) {
+                        th.expires_at = None;
+                    } else if editor.is_none() && thumbnail.is_none() && overlay.is_none() {
+                        match ThumbnailSession::open(elwt, rgba, width, height, scale, 0) {
+                            Ok(th) => thumbnail = Some(th),
+                            Err(e) => error!("Could not reopen thumbnail: {e}"),
+                        }
                     }
                 }
             }
-            Event::UserEvent(AppEvent::CaptureActiveWindow) => {
-                if !ensure_capture_permission() {
-                    return;
-                }
-                if let (Ok(wins), Ok(mut frames)) =
-                    (platform.list_visible_windows(), platform.capture_all_displays())
+            Event::UserEvent(AppEvent::ImageReady {
+                request, change_count, history_id, result,
+                #[cfg(feature = "clipboard")]
+                loader,
+            }) => {
+                if request.is_cancelled()
+                    || change_count.is_some_and(|count| count != inkcap_platform::pasteboard_change_count())
+                    || history_id.is_some_and(|id| history.get(id).is_none())
                 {
-                    if let (Some(win), Some(frame)) = (wins.first(), frames.pop()) {
-                        let local = Rect::new(
-                            win.rect.x - frame.logical_rect.x,
-                            win.rect.y - frame.logical_rect.y,
-                            win.rect.w,
-                            win.rect.h,
-                        );
-                        let (rgba, w, h) = frame.crop_logical_rgba(local);
-                        let sf = frame.scale_factor;
-                        drop(frame);
-                        present_captured(
-                            rgba,
-                            w,
-                            h,
-                            sf,
-                            &config,
-                            &platform,
-                            &mut history,
-                            &tray,
-                            &mut save_seq,
-                            elwt,
-                            &text_renderer,
-                            &mut thumbnail,
-                            &mut editor,
-                            None,
-                        );
+                    return;
+                }
+                #[cfg(feature = "clipboard")]
+                if loader.is_some_and(|loader| !clipboard_ctrl.is_current_image(&loader)) {
+                    return;
+                }
+                match result {
+                    Ok(ImageResult::Copy(image)) => {
+                        let _ = platform.write_image(&image.rgba, image.width, image.height);
                     }
+                    Ok(ImageResult::Ocr(text)) => {
+                        let _ = platform.write_text(&text);
+                        info!("OCR copied {} chars", text.chars().count());
+                    }
+                    Ok(ImageResult::Vision(prepared, preset)) => {
+                        open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
+                            AiInput::Image(prepared), preset);
+                    }
+                    Ok(ImageResult::Pin(image)) => {
+                        let lw = (image.width as f64 * 0.5).clamp(120.0, 720.0);
+                        let lh = (image.height as f64 * 0.5).clamp(80.0, 540.0);
+                        let _ = pins.add_pin(elwt, image, lw, lh, None);
+                    }
+                    Err(reason) => inkcap_platform::show_error(&format!("图片处理失败：{reason}")),
                 }
             }
-            Event::UserEvent(AppEvent::WindowsEnumerated(wins)) => {
-                if let Some(ov) = &mut overlay {
+            Event::UserEvent(AppEvent::WindowsEnumerated(id, wins)) => {
+                if let Some(ov) = overlay.as_mut().filter(|ov| ov.index_for_window(id).is_some()) {
                     ov.apply_window_list(wins);
                 }
             }
-            Event::UserEvent(AppEvent::AiStream { request, event }) => {
-                // Even events queued before a switch share the old request's token.
-                if !request.is_cancelled() {
-                    if let Some(pop) = &ai_popover {
-                        pop.push_stream_event(&event);
-                    }
+            // Events queued before a switch still carry the old request's token.
+            Event::UserEvent(AppEvent::AiStream { request, event }) if !request.is_cancelled() => {
+                if let Some(pop) = &ai_popover {
+                    pop.push_stream_event(&event);
                 }
             }
-            Event::UserEvent(AppEvent::AiIpc(msg)) => match msg {
+            Event::UserEvent(AppEvent::AiIpc(session, _)) if session.is_cancelled() => {}
+            Event::UserEvent(AppEvent::AiIpc(_, msg)) => match msg {
                 AiPopoverIpc::Close => {
+                    jobs.cancel_vision();
                     cancel_ai(&mut ai_state);
                     ai_popover = None;
                     ai_state = None;
                 }
                 AiPopoverIpc::Stop => {
+                    jobs.cancel_vision();
                     cancel_ai(&mut ai_state);
                     if let Some(pop) = &ai_popover {
                         pop.push_stream_event(&AiStreamEvent::Done { usage: None });
@@ -638,8 +669,8 @@ fn main() {
                 }
                 AiPopoverIpc::SelectPreset { preset_id } => {
                     #[cfg(feature = "clipboard")]
-                    if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.clone()) {
-                        let (sys, usr) = clipboard_text_preset_prompt(&preset_id, &ctx_text);
+                    if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.as_deref()) {
+                        let (sys, usr) = clipboard_text_preset_prompt(&preset_id, ctx_text);
                         spawn_ai_request(&config, &platform, &rt, &proxy, &ai_popover, &mut ai_state, sys, usr);
                         return;
                     }
@@ -668,7 +699,7 @@ fn main() {
                     );
                 }
             },
-            Event::UserEvent(AppEvent::SettingsIpc(msg)) => match msg {
+            Event::UserEvent(AppEvent::SettingsIpc(msg)) => match *msg {
                 SettingsIpc::SaveConfig { config: new_cfg } => {
                     let login_changed = new_cfg.general.launch_at_login != config.general.launch_at_login;
                     history.set_limit(new_cfg.general.memory_history_limit);
@@ -677,6 +708,11 @@ fn main() {
                         #[cfg(feature = "clipboard")]
                         &new_cfg.clipboard,
                     );
+                    if config.active_provider().map(|p| (&p.id, &p.base_url))
+                        != new_cfg.active_provider().map(|p| (&p.id, &p.base_url))
+                    {
+                        jobs.cancel_vision();
+                    }
                     config = new_cfg;
                     let _ = config.save();
                     #[cfg(feature = "clipboard")]
@@ -727,6 +763,11 @@ fn main() {
                             error!("keychain save failed: {e}");
                         }
                     }
+                    if config.active_provider().map(|p| (&p.id, &p.base_url))
+                        != new_cfg.active_provider().map(|p| (&p.id, &p.base_url))
+                    {
+                        jobs.cancel_vision();
+                    }
                     config = new_cfg;
                     let _ = config.save();
                 }
@@ -764,6 +805,10 @@ fn main() {
                 clipboard_ctrl.expand_snippet_by_id(&snippet_id, keyword_char_len, false);
             }
             #[cfg(feature = "clipboard")]
+            Event::UserEvent(AppEvent::ClipboardPreviewReady(preview)) => {
+                clipboard_ctrl.on_preview_ready(preview);
+            }
+            #[cfg(feature = "clipboard")]
             Event::UserEvent(AppEvent::ClipboardIpc(ipc)) => {
                 match clipboard_ctrl.handle_ipc(ipc, &config.clipboard) {
                     ClipboardIpcFollowup::None => {}
@@ -778,73 +823,43 @@ fn main() {
                     }
                     ClipboardIpcFollowup::SendToAi(id) => {
                         if clipboard_ctrl.entry_kind_is_image(&id) {
-                            if let Some((rgba, w, h)) = clipboard_ctrl.read_image_rgba(&id) {
-                                let preset_id = config
-                                    .ai
-                                    .presets
-                                    .first()
-                                    .map(|p| p.id.clone())
-                                    .unwrap_or_else(|| "error".to_string());
-                                open_ai_for_image(
-                                    &config,
-                                    &platform,
-                                    &rt,
-                                    &proxy,
-                                    elwt,
-                                    &mut ai_popover,
-                                    &mut ai_state,
-                                    &rgba,
-                                    w,
-                                    h,
-                                    &preset_id,
-                                );
+                            if let Some(loader) = clipboard_ctrl.image_loader(&id) {
+                                let Some(preset) = config.ai.presets.first() else { return };
+                                jobs.load(&config, ImageAction::Vision(preset.id.clone()), ImageSource::Clipboard(loader));
                             }
                         } else if let Some(text) = clipboard_ctrl.read_entry_text(&id) {
-                            open_ai_for_text(
-                                &config,
-                                &platform,
-                                &rt,
-                                &proxy,
-                                elwt,
-                                &mut ai_popover,
-                                &mut ai_state,
-                                text,
-                                "polish",
-                            );
+                            jobs.cancel_vision();
+                            open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
+                                AiInput::Text(text), "polish".into());
                         }
                     }
                     ClipboardIpcFollowup::RunOcr(id) => {
-                        if let Some((rgba, w, h)) = clipboard_ctrl.read_image_rgba(&id) {
-                            match platform.recognize_text_with_options(
-                                &rgba,
-                                w,
-                                h,
-                                &config.general.ocr_language,
-                                config.general.ocr_remove_line_breaks,
-                            ) {
-                                Ok(text) => {
-                                    let _ = platform.write_text(&text);
-                                    info!("Clipboard OCR copied {} chars", text.chars().count());
-                                }
-                                Err(e) => error!("Clipboard OCR failed: {e}"),
-                            }
+                        if let Some(loader) = clipboard_ctrl.image_loader(&id) {
+                            jobs.load(&config, ImageAction::Ocr, ImageSource::Clipboard(loader));
                         }
                     }
                     ClipboardIpcFollowup::PinToScreen(id) => {
                         if clipboard_ctrl.entry_kind_is_image(&id) {
-                            if let Some((rgba, w, h)) = clipboard_ctrl.read_image_rgba(&id) {
-                                let lw = (w as f64 * 0.5).clamp(120.0, 720.0);
-                                let lh = (h as f64 * 0.5).clamp(80.0, 540.0);
-                                let _ = pins.add_pin(elwt, rgba, w, h, lw, lh, false, None);
+                            if let Some(loader) = clipboard_ctrl.image_loader(&id) {
+                                jobs.load(&config, ImageAction::Pin, ImageSource::Clipboard(loader));
                             }
                         } else if let Some(text) = clipboard_ctrl.read_entry_text(&id) {
                             let (rgba, w, h) = render_pin_text_card(&text, 480, &text_renderer);
-                            let _ = pins.add_pin(elwt, rgba, w, h, w as f64, h as f64, true, Some(text));
+                            let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, 1.0), w as f64, h as f64, Some(text));
                         }
                     }
                 }
             }
             Event::WindowEvent { window_id, event, .. } => {
+                if let WindowEvent::ModifiersChanged(m) = event {
+                    modifiers = m;
+                    return;
+                }
+                if jobs.saves.saving_window(window_id)
+                    || (jobs.saves.saving_overlay() && overlay.as_ref().is_some_and(|ov| ov.index_for_window(window_id).is_some()))
+                {
+                    return;
+                }
                 #[cfg(feature = "clipboard")]
                 if clipboard_ctrl.panel_window_id() == Some(window_id) {
                     if matches!(event, WindowEvent::Focused(false) | WindowEvent::CloseRequested) {
@@ -862,6 +877,7 @@ fn main() {
                         return;
                     }
                     if ai_popover.as_ref().map(|p| p.window_id()) == Some(window_id) {
+                        jobs.cancel_vision();
                         cancel_ai(&mut ai_state);
                         ai_popover = None;
                         ai_state = None;
@@ -871,11 +887,6 @@ fn main() {
                         settings_win = None;
                         return;
                     }
-                }
-
-                if let WindowEvent::ModifiersChanged(m) = event {
-                    modifiers = m;
-                    return;
                 }
 
                 // A. Stage ① Overlay
@@ -932,7 +943,7 @@ fn main() {
                                                 let sf = ov.displays[ov.active_display]
                                                     .frame
                                                     .scale_factor;
-                                                last_selection = Some(sel);
+                                                last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
                                                 overlay = None;
                                                 present_captured(
                                                     rgba,
@@ -943,7 +954,7 @@ fn main() {
                                                     &platform,
                                                     &mut history,
                                                     &tray,
-                                                    &mut save_seq,
+                                                    &mut jobs,
                                                     elwt,
                                                     &text_renderer,
                                                     &mut thumbnail,
@@ -976,15 +987,7 @@ fn main() {
                         match action {
                             CaptureAction::None => {}
                             CaptureAction::Redraw => {
-                                let purpose = ov.purpose;
-                                if let Some(disp) = ov.displays.get_mut(idx) {
-                                    disp.redraw(
-                                        purpose,
-                                        config.general.color_copy_format,
-                                        config.general.show_magnifier,
-                                        &text_renderer,
-                                    );
-                                }
+                                ov.displays[idx].window.request_redraw();
                             }
                             CaptureAction::ToggleRecSysAudio
                             | CaptureAction::ToggleRecMic
@@ -998,15 +1001,7 @@ fn main() {
                                         CaptureAction::ToggleRecRetina => opts.retina_2x = !opts.retina_2x,
                                         _ => {}
                                     }
-                                    let purpose = ov.purpose;
-                                    if let Some(disp) = ov.displays.get_mut(idx) {
-                                        disp.redraw(
-                                            purpose,
-                                            config.general.color_copy_format,
-                                            config.general.show_magnifier,
-                                            &text_renderer,
-                                        );
-                                    }
+                                    ov.displays[idx].window.request_redraw();
                                 }
                             }
                             CaptureAction::StartRecording { fullscreen } => {
@@ -1069,7 +1064,7 @@ fn main() {
                             CaptureAction::EnterEditor => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
                                     let sf = ov.displays[ov.active_display].frame.scale_factor;
-                                    last_selection = Some(sel);
+                                    last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
                                     overlay = None;
                                     present_captured(
                                         rgba,
@@ -1080,7 +1075,7 @@ fn main() {
                                         &platform,
                                         &mut history,
                                         &tray,
-                                        &mut save_seq,
+                                        &mut jobs,
                                         elwt,
                                         &text_renderer,
                                         &mut thumbnail,
@@ -1093,9 +1088,9 @@ fn main() {
                             }
                             CaptureAction::CopyAndExit => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
-                                    last_selection = Some(sel);
+                                    last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
                                     let _ = platform.write_image(&rgba, w, h);
-                                    history.push("截图", w, h, rgba);
+                                    history.push_with_scale("截图", w, h, rgba, ov.displays[idx].frame.scale_factor);
                                     tray.refresh_menu(&history, &config.hotkeys);
                                 }
                                 overlay = None;
@@ -1103,47 +1098,30 @@ fn main() {
                             CaptureAction::SaveAndExit => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
                                     let sf = ov.displays[ov.active_display].frame.scale_factor;
-                                    last_selection = Some(sel);
-                                    if !save_screenshot(&config, &rgba, w, h, sf, &mut save_seq) {
-                                        return;
-                                    }
-                                    history.push("已保存截图", w, h, rgba);
-                                    tray.refresh_menu(&history, &config.hotkeys);
+                                    last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
+                                    jobs.saves.enqueue(&config, Screenshot::new(rgba, w, h, sf), SaveTarget::Overlay(window_id));
                                 }
-                                overlay = None;
                             }
                             CaptureAction::PinSelection => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
-                                    last_selection = Some(sel);
-                                    let _ = pins.add_pin(elwt, rgba, w, h, sel.w, sel.h, false, None);
+                                    last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
+                                    let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, ov.displays[idx].frame.scale_factor), sel.w, sel.h, None);
                                 }
                                 overlay = None;
                             }
                             CaptureAction::RunOcr => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
-                                    last_selection = Some(sel);
-                                    match platform.recognize_text_with_options(
-                                        &rgba,
-                                        w,
-                                        h,
-                                        &config.general.ocr_language,
-                                        config.general.ocr_remove_line_breaks,
-                                    ) {
-                                        Ok(text) => {
-                                            let _ = platform.write_text(&text);
-                                            info!("Vision OCR copied {} chars", text.chars().count());
-                                        }
-                                        Err(e) => error!("OCR failed: {e}"),
-                                    }
+                                    last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
+                                    jobs.process(&config, ImageAction::Ocr, Screenshot::new(rgba, w, h, ov.displays[idx].frame.scale_factor));
                                 }
                                 overlay = None;
                                 overlay_ocr_only = false;
                             }
                             CaptureAction::OpenAiPreset(preset_id) => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
-                                    last_selection = Some(sel);
+                                    last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
                                     overlay = None;
-                                    open_ai_for_image(&config, &platform, &rt, &proxy, elwt, &mut ai_popover, &mut ai_state, &rgba, w, h, &preset_id);
+                                    jobs.process(&config, ImageAction::Vision(preset_id), Screenshot::new(rgba, w, h, 1.0));
                                 } else {
                                     overlay = None;
                                 }
@@ -1162,13 +1140,22 @@ fn main() {
                     if th.window_id() == window_id {
                         match event {
                             WindowEvent::CursorMoved { position, .. } => {
-                                th.cursor = Point::new(position.x / th.scale_factor, position.y / th.scale_factor);
-                                th.redraw();
+                                let sf = th.window.scale_factor();
+                                let pt = Point::new(position.x / sf, position.y / sf);
+                                if th.layout.hit_test(pt) != th.layout.hit_test(th.cursor) {
+                                    th.window.request_redraw();
+                                }
+                                th.cursor = pt;
                             }
+                            WindowEvent::CursorLeft { .. } => {
+                                th.cursor = Point::new(-1.0, -1.0);
+                                th.window.request_redraw();
+                            }
+                            WindowEvent::ScaleFactorChanged { .. } => th.window.request_redraw(),
                             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                                 let pt = th.cursor;
                                 if let Some(hit) = th.on_left_down(pt) {
-                                    let (rgba, w, h, sf) = (th.rgba.clone(), th.img_w, th.img_h, th.scale_factor);
+                                    let (rgba, w, h, sf) = (th.rgba.clone(), th.img_w, th.img_h, th.image_scale);
                                     match hit {
                                         ThumbnailHit::Close => thumbnail = None,
                                         ThumbnailHit::Edit => {
@@ -1192,34 +1179,22 @@ fn main() {
                                             thumbnail = None;
                                         }
                                         ThumbnailHit::Save => {
-                                            if save_screenshot(&config, &rgba, w, h, sf, &mut save_seq) {
-                                                thumbnail = None;
-                                            } else {
-                                                th.expires_at = None;
-                                            }
+                                            th.expires_at = None;
+                                            jobs.saves.enqueue(&config, Screenshot::new(rgba, w, h, sf), SaveTarget::Thumbnail(window_id));
                                         }
                                         ThumbnailHit::Ocr => {
-                                            if let Ok(text) = platform.recognize_text_with_options(
-                                                &rgba,
-                                                w,
-                                                h,
-                                                &config.general.ocr_language,
-                                                config.general.ocr_remove_line_breaks,
-                                            ) {
-                                                let _ = platform.write_text(&text);
-                                                info!("Thumbnail OCR copied {} chars", text.chars().count());
-                                            }
+                                            jobs.process(&config, ImageAction::Ocr, Screenshot::new(rgba, w, h, sf));
                                         }
                                         ThumbnailHit::Pin => {
                                             let lw = (w as f64 / sf).clamp(120.0, 720.0);
                                             let lh = (h as f64 / sf).clamp(80.0, 540.0);
-                                            let _ = pins.add_pin(elwt, rgba, w, h, lw, lh, false, None);
+                                            let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, sf), lw, lh, None);
                                             thumbnail = None;
                                         }
                                         ThumbnailHit::Ai => {
                                             thumbnail = None;
                                             let preset_id = config.ai.presets.first().map(|p| p.id.clone()).unwrap_or_else(|| "error".to_string());
-                                            open_ai_for_image(&config, &platform, &rt, &proxy, elwt, &mut ai_popover, &mut ai_state, &rgba, w, h, &preset_id);
+                                            jobs.process(&config, ImageAction::Vision(preset_id), Screenshot::new(rgba, w, h, 1.0));
                                         }
                                         ThumbnailHit::DragBar => {}
                                     }
@@ -1239,7 +1214,7 @@ fn main() {
                 // C. Shottr 1:1 Unified Top-Toolbar Editor (Screenshot 7)
                 if let Some(ed) = &mut editor {
                     if ed.window_id() == window_id {
-                        let sf = ed.scale_factor;
+                        let sf = ed.window.scale_factor();
                         let action = match event {
                             WindowEvent::CursorMoved { position, .. } => {
                                 ed.on_pointer_move(Point::new(position.x / sf, position.y / sf))
@@ -1270,13 +1245,15 @@ fn main() {
                             {
                                 ed.on_key(&key_ev.logical_key, modifiers)
                             }
-                            WindowEvent::Resized(_) => EditorAction::Redraw,
+                            WindowEvent::KeyboardInput { event: key_ev, .. } => ed.on_key_up(&key_ev.logical_key),
+                            WindowEvent::Focused(false) => ed.on_focus_lost(),
+                            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => EditorAction::Redraw,
                             _ => EditorAction::None,
                         };
 
                         match action {
                             EditorAction::None => {}
-                            EditorAction::Redraw => ed.redraw(&config.ai.presets, &text_renderer),
+                            EditorAction::Redraw => ed.window.request_redraw(),
                             EditorAction::CopyColor(hex) => {
                                 let _ = platform.write_text(&hex);
                                 info!("Copied color from editor: {hex}");
@@ -1284,45 +1261,29 @@ fn main() {
                             EditorAction::CopyAndClose => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
                                 let _ = platform.write_image(&rgba, w, h);
-                                history.push("编辑截图", w, h, rgba);
+                                history.push_with_scale("编辑截图", w, h, rgba, ed.image_scale);
                                 tray.refresh_menu(&history, &config.hotkeys);
                                 editor = None;
                             }
                             EditorAction::SaveAndClose => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                if !save_screenshot(&config, &rgba, w, h, ed.scale_factor, &mut save_seq) {
-                                    return;
-                                }
-                                history.push("已保存截图", w, h, rgba);
-                                tray.refresh_menu(&history, &config.hotkeys);
-                                editor = None;
+                                jobs.saves.enqueue(&config, Screenshot::new(rgba, w, h, ed.image_scale),
+                                    SaveTarget::Editor(window_id, "已保存截图"));
                             }
                             EditorAction::PinAndClose => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                let lw = (w as f64 / ed.scale_factor).clamp(120.0, 760.0);
-                                let lh = (h as f64 / ed.scale_factor).clamp(80.0, 560.0);
-                                let _ = pins.add_pin(elwt, rgba, w, h, lw, lh, false, None);
+                                let lw = (w as f64 / ed.image_scale).clamp(120.0, 760.0);
+                                let lh = (h as f64 / ed.image_scale).clamp(80.0, 560.0);
+                                let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, ed.image_scale), lw, lh, None);
                                 editor = None;
                             }
                             EditorAction::RunOcr => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                match platform.recognize_text_with_options(
-                                    &rgba,
-                                    w,
-                                    h,
-                                    &config.general.ocr_language,
-                                    config.general.ocr_remove_line_breaks,
-                                ) {
-                                    Ok(text) => {
-                                        let _ = platform.write_text(&text);
-                                        info!("Vision OCR copied {} chars", text.chars().count());
-                                    }
-                                    Err(e) => error!("OCR failed: {e}"),
-                                }
+                                jobs.process(&config, ImageAction::Ocr, Screenshot::new(rgba, w, h, ed.image_scale));
                             }
                             EditorAction::OpenAiPreset(preset_id) => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                open_ai_for_image(&config, &platform, &rt, &proxy, elwt, &mut ai_popover, &mut ai_state, &rgba, w, h, &preset_id);
+                                jobs.process(&config, ImageAction::Vision(preset_id), Screenshot::new(rgba, w, h, 1.0));
                             }
                             EditorAction::Minimize => {
                                 ed.window.set_minimized(true);
@@ -1337,12 +1298,12 @@ fn main() {
                                     if config.general.esc_copy_image {
                                         let _ = platform.write_image(&rgba, w, h);
                                     }
-                                    if config.general.esc_save_image
-                                        && !save_screenshot(&config, &rgba, w, h, ed.scale_factor, &mut save_seq)
-                                    {
+                                    if config.general.esc_save_image {
+                                        jobs.saves.enqueue(&config, Screenshot::new(rgba, w, h, ed.image_scale),
+                                            SaveTarget::Editor(window_id, "编辑截图"));
                                         return;
                                     }
-                                    history.push("编辑截图", w, h, rgba);
+                                    history.push_with_scale("编辑截图", w, h, rgba, ed.image_scale);
                                     tray.refresh_menu(&history, &config.hotkeys);
                                 }
                                 editor = None;
@@ -1377,7 +1338,7 @@ fn main() {
                                 }
                             }
                         }
-                        WindowEvent::Resized(_) => pins.items[pidx].render(),
+                        WindowEvent::Resized(_) => pins.items[pidx].window.request_redraw(),
                         WindowEvent::KeyboardInput { event: key_ev, .. }
                             if key_ev.state == ElementState::Pressed && key_ev.logical_key == Key::Escape =>
                         {
@@ -1389,6 +1350,21 @@ fn main() {
                 }
             }
             _ => {}
+        }
+    });
+}
+
+fn enumerate_windows(
+    session: &OverlaySession,
+    rt: &Runtime,
+    proxy: &EventLoopProxy<AppEvent>,
+) {
+    let Some(display) = session.displays.first() else { return };
+    let id = display.window.id();
+    let proxy = proxy.clone();
+    rt.spawn_blocking(move || {
+        if let Ok(windows) = DefaultPlatform::default().list_visible_windows() {
+            let _ = proxy.send_event(AppEvent::WindowsEnumerated(id, windows));
         }
     });
 }
@@ -1414,7 +1390,7 @@ fn present_captured<T: 'static>(
     platform: &DefaultPlatform,
     history: &mut MemoryHistory,
     tray: &TrayController,
-    save_seq: &mut u32,
+    jobs: &mut ImageJobs,
     elwt: &tao::event_loop::EventLoopWindowTarget<T>,
     text_renderer: &TextRenderer,
     thumbnail: &mut Option<ThumbnailSession>,
@@ -1424,9 +1400,10 @@ fn present_captured<T: 'static>(
     if config.general.after_copy {
         let _ = platform.write_image(&rgba, w, h);
     }
+    let rgba = Arc::new(rgba);
     let save_failed = config.general.after_save
-        && !save_screenshot(config, &rgba, w, h, sf, save_seq);
-    history.push("截图", w, h, rgba.clone());
+        && !jobs.saves.enqueue(config, Screenshot::new(rgba.clone(), w, h, sf), SaveTarget::Automatic);
+    history.push_with_scale("截图", w, h, rgba.clone(), sf);
     tray.refresh_menu(history, &config.hotkeys);
 
     if !config.general.after_show && !save_failed {
@@ -1553,29 +1530,24 @@ fn pin_from_clipboard<T: 'static>(
         Ok(ClipboardContent::Image { width, height, rgba }) => {
             let lw = (width as f64 * 0.5).clamp(120.0, 720.0);
             let lh = (height as f64 * 0.5).clamp(80.0, 540.0);
-            let _ = pins.add_pin(elwt, rgba, width, height, lw, lh, false, None);
+            let _ = pins.add_pin(elwt, Screenshot::new(rgba, width, height, 1.0), lw, lh, None);
         }
         Ok(ClipboardContent::Text(text)) => {
             let (rgba, w, h) = render_pin_text_card(&text, 480, text_renderer);
-            let _ = pins.add_pin(elwt, rgba, w, h, w as f64, h as f64, true, Some(text));
+            let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, 1.0), w as f64, h as f64, Some(text));
         }
         _ => info!("Clipboard empty — nothing to pin"),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_pin_context_action<T: 'static>(
+fn handle_pin_context_action(
     menu_id: &str,
     pin_id: u64,
     pins: &mut PinManager,
     platform: &DefaultPlatform,
     config: &AppConfig,
-    save_seq: &mut u32,
-    rt: &Runtime,
-    proxy: &EventLoopProxy<AppEvent>,
-    elwt: &tao::event_loop::EventLoopWindowTarget<T>,
-    ai_popover: &mut Option<AiPopoverHandle>,
-    ai_state: &mut Option<AiContextState>,
+    jobs: &mut ImageJobs,
 ) {
     match menu_id {
         PIN_CTX_COPY => {
@@ -1587,29 +1559,20 @@ fn handle_pin_context_action<T: 'static>(
                 }
             }
         }
-        PIN_CTX_SAVE => {
+        PIN_CTX_SAVE | PIN_CTX_OCR | PIN_CTX_AI => {
             if let Some(pin) = pins.find_by_id(pin_id) {
-                save_screenshot(config, &pin.rgba, pin.width, pin.height, 2.0, save_seq);
-            }
-        }
-        PIN_CTX_OCR => {
-            if let Some(pin) = pins.find_by_id(pin_id) {
-                if let Ok(text) = platform.recognize_text_with_options(
-                    &pin.rgba,
-                    pin.width,
-                    pin.height,
-                    &config.general.ocr_language,
-                    config.general.ocr_remove_line_breaks,
-                ) {
-                    let _ = platform.write_text(&text);
+                let image = Screenshot::new(pin.rgba.clone(), pin.width, pin.height, pin.image_scale);
+                match menu_id {
+                    PIN_CTX_SAVE => {
+                        jobs.saves.enqueue(config, image, SaveTarget::Pin);
+                    }
+                    PIN_CTX_OCR => jobs.process(config, ImageAction::Ocr, image),
+                    _ => {
+                        if let Some(preset) = config.ai.presets.first() {
+                            jobs.process(config, ImageAction::Vision(preset.id.clone()), image);
+                        }
+                    }
                 }
-            }
-        }
-        PIN_CTX_AI => {
-            if let Some(pin) = pins.find_by_id(pin_id) {
-                let (rgba, w, h) = (pin.rgba.clone(), pin.width, pin.height);
-                let preset_id = config.ai.presets.first().map(|p| p.id.clone()).unwrap_or_else(|| "error".to_string());
-                open_ai_for_image(config, platform, rt, proxy, elwt, ai_popover, ai_state, &rgba, w, h, &preset_id);
             }
         }
         PIN_CTX_RESET => {
@@ -1631,69 +1594,69 @@ fn cancel_ai(ai_state: &mut Option<AiContextState>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn open_ai_for_image<T: 'static>(
+enum AiInput {
+    Image(PreparedImage),
+    #[cfg(feature = "clipboard")]
+    Text(String),
+}
+
+fn open_ai<T: 'static>(
     config: &AppConfig,
-    platform: &DefaultPlatform,
-    rt: &Runtime,
     proxy: &EventLoopProxy<AppEvent>,
     elwt: &tao::event_loop::EventLoopWindowTarget<T>,
     ai_popover: &mut Option<AiPopoverHandle>,
     ai_state: &mut Option<AiContextState>,
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    preset_id: &str,
+    input: AiInput,
+    preset_id: String,
 ) {
-    let prepared = match prepare_vision_image(
-        rgba,
-        width,
-        height,
-        config.ai.max_image_edge,
-        config.ai.image_quality,
-        config.ai.image_format == "png",
-    ) {
-        Ok(img) => img,
-        Err(e) => {
-            error!("AI image preprocess failed: {e}");
-            return;
+    let Some(provider) = config.active_provider() else { return };
+    let session = CancellationToken::new();
+    let mut state = AiContextState {
+        session: session.clone(),
+        image_bytes: Arc::default(),
+        mime_type: "text/plain",
+        cancel: None,
+        #[cfg(feature = "clipboard")]
+        text_context: None,
+    };
+    let presets = match input {
+        AiInput::Image(image) => {
+            state.image_bytes = Arc::new(image.bytes);
+            state.mime_type = image.mime_type;
+            config.ai.presets.iter().map(|preset| AiPresetLite {
+                id: preset.id.clone(),
+                title: preset.title.clone(),
+            }).collect()
+        }
+        #[cfg(feature = "clipboard")]
+        AiInput::Text(text) => {
+            state.text_context = Some(text);
+            vec![
+                AiPresetLite { id: "polish".into(), title: "润色精简".into() },
+                AiPresetLite { id: "translate".into(), title: "中英互译".into() },
+                AiPresetLite { id: "summarize".into(), title: "总结要点".into() },
+                AiPresetLite { id: "structure".into(), title: "结构化整理".into() },
+                AiPresetLite { id: "explain".into(), title: "解释代码/报错".into() },
+            ]
         }
     };
-    let Some(provider_cfg) = config.active_provider() else { return; };
     let init = AiPopoverInit {
-        is_local: provider_cfg.is_local,
-        provider_label: provider_cfg.label.clone(),
-        model: provider_cfg.model.clone(),
-        active_preset: preset_id.to_string(),
-        presets: config
-            .ai
-            .presets
-            .iter()
-            .map(|p| AiPresetLite {
-                id: p.id.clone(),
-                title: p.title.clone(),
-            })
-            .collect(),
+        is_local: provider.is_local,
+        provider_label: provider.label.clone(),
+        model: provider.model.clone(),
+        active_preset: preset_id,
+        is_text: state.mime_type == "text/plain",
+        presets,
     };
-
     ensure_edit_menu(true);
-    let p = proxy.clone();
+    let proxy = proxy.clone();
     match AiPopoverHandle::open(elwt, &init, move |ipc| {
-        let _ = p.send_event(AppEvent::AiIpc(ipc));
+        let _ = proxy.send_event(AppEvent::AiIpc(session.clone(), ipc));
     }) {
         Ok(handle) => {
             configure_standard_dark_titlebar(handle.native_window_ptr());
             *ai_popover = Some(handle);
-            *ai_state = Some(AiContextState {
-                image_bytes: prepared.bytes,
-                mime_type: prepared.mime_type,
-                cancel: None,
-                #[cfg(feature = "clipboard")]
-                text_context: None,
-            });
-            if let Some(preset) = config.ai.presets.iter().find(|pr| pr.id == preset_id) {
-                spawn_ai_request(config, platform, rt, proxy, ai_popover, ai_state, preset.system_prompt.clone(), preset.user_prompt.clone());
-            }
+            *ai_state = Some(state);
         }
         Err(e) => error!("AI popover failed: {e}"),
     }
@@ -1724,56 +1687,6 @@ fn clipboard_text_preset_prompt(preset_id: &str, text: &str) -> (String, String)
         ),
     };
     (sys.to_string(), format!("{instruction}\n\n```\n{text}\n```"))
-}
-
-#[cfg(feature = "clipboard")]
-#[allow(clippy::too_many_arguments)]
-fn open_ai_for_text<T: 'static>(
-    config: &AppConfig,
-    platform: &DefaultPlatform,
-    rt: &Runtime,
-    proxy: &EventLoopProxy<AppEvent>,
-    elwt: &tao::event_loop::EventLoopWindowTarget<T>,
-    ai_popover: &mut Option<AiPopoverHandle>,
-    ai_state: &mut Option<AiContextState>,
-    text: String,
-    preset_id: &str,
-) {
-    let Some(provider_cfg) = config.active_provider() else { return; };
-    let presets = vec![
-        AiPresetLite { id: "polish".into(), title: "润色精简".into() },
-        AiPresetLite { id: "translate".into(), title: "中英互译".into() },
-        AiPresetLite { id: "summarize".into(), title: "总结要点".into() },
-        AiPresetLite { id: "structure".into(), title: "结构化整理".into() },
-        AiPresetLite { id: "explain".into(), title: "解释代码/报错".into() },
-    ];
-    let init = AiPopoverInit {
-        is_local: provider_cfg.is_local,
-        provider_label: provider_cfg.label.clone(),
-        model: provider_cfg.model.clone(),
-        active_preset: preset_id.to_string(),
-        presets,
-    };
-
-    ensure_edit_menu(true);
-    let p = proxy.clone();
-    match AiPopoverHandle::open(elwt, &init, move |ipc| {
-        let _ = p.send_event(AppEvent::AiIpc(ipc));
-    }) {
-        Ok(handle) => {
-            configure_standard_dark_titlebar(handle.native_window_ptr());
-            *ai_popover = Some(handle);
-            let (sys, usr) = clipboard_text_preset_prompt(preset_id, &text);
-            *ai_state = Some(AiContextState {
-                image_bytes: Vec::new(),
-                mime_type: "text/plain",
-                cancel: None,
-                text_context: Some(text),
-            });
-            spawn_ai_request(config, platform, rt, proxy, ai_popover, ai_state, sys, usr);
-        }
-        Err(e) => error!("AI popover failed: {e}"),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1808,27 +1721,29 @@ fn spawn_ai_request(
             return;
         }
     };
-    let req = AiRequest {
-        image_bytes: state.image_bytes.clone(),
-        mime_type: state.mime_type,
-        system_prompt,
-        user_prompt,
-    };
+    let image = state.image_bytes.clone();
+    let mime_type = state.mime_type;
     let p = proxy.clone();
     rt.spawn(async move {
+        if request.is_cancelled() {
+            return;
+        }
+        let req = AiRequest {
+            image_bytes: image.as_ref().clone(),
+            mime_type,
+            system_prompt,
+            user_prompt,
+        };
         let response = tokio::select! {
             biased;
             _ = request.cancelled() => return,
             response = provider.stream_vision(req, request.clone()) => response,
         };
         match response {
-            Ok(mut stream) => {
-                while let Some(event) = stream.next().await {
-                    if request.is_cancelled() {
-                        break;
-                    }
+            Ok(stream) => {
+                forward_ai_stream(stream, &request, |event| {
                     let _ = p.send_event(AppEvent::AiStream { request: request.clone(), event });
-                }
+                }).await;
             }
             Err(e) => {
                 let _ = p.send_event(AppEvent::AiStream {
@@ -1840,27 +1755,37 @@ fn spawn_ai_request(
     });
 }
 
-fn save_screenshot(
-    config: &AppConfig,
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    scale: f64,
-    seq: &mut u32,
-) -> bool {
-    match save_rgba_file(config, rgba, width, height, scale, *seq) {
-        Ok(path) => {
-            *seq += 1;
-            info!("Saved screenshot to {}", path.display());
-            true
-        }
-        Err(reason) => {
-            error!("Screenshot save failed: {reason}");
-            inkcap_platform::show_error(&format!(
-                "截图保存失败，请检查保存目录后重试。\n{}\n{reason}",
-                config.expanded_save_dir().display()
-            ));
-            false
+async fn forward_ai_stream(
+    mut stream: inkcap_ai::AiEventStream,
+    request: &CancellationToken,
+    mut emit: impl FnMut(AiStreamEvent),
+) {
+    let mut pending = String::new();
+    let mut deadline = tokio::time::Instant::now();
+    loop {
+        let event = tokio::select! {
+            biased;
+            _ = request.cancelled() => return,
+            _ = tokio::time::sleep_until(deadline), if !pending.is_empty() => {
+                emit(AiStreamEvent::DeltaText { text: std::mem::take(&mut pending) });
+                continue;
+            }
+            event = stream.next() => event,
+        };
+        match event {
+            Some(AiStreamEvent::DeltaText { text }) => {
+                if pending.is_empty() {
+                    deadline = tokio::time::Instant::now() + Duration::from_millis(20);
+                }
+                pending.push_str(&text);
+            }
+            terminal => {
+                if !pending.is_empty() {
+                    emit(AiStreamEvent::DeltaText { text: pending });
+                }
+                emit(terminal.unwrap_or(AiStreamEvent::Done { usage: None }));
+                return;
+            }
         }
     }
 }
@@ -1995,10 +1920,27 @@ fn spawn_recorder_subprocess(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn ai_stream_flushes_before_terminal_events_and_drops_cancelled_output() {
+        for terminal in [AiStreamEvent::Done { usage: None }, AiStreamEvent::Error { message: "failed".into() }] {
+            let deltas = ["片", "段"].map(|text| AiStreamEvent::DeltaText { text: text.into() });
+            let stream = futures_util::stream::iter(deltas.into_iter().chain([terminal.clone()]));
+            let mut output = Vec::new();
+            forward_ai_stream(Box::pin(stream), &CancellationToken::new(), |e| output.push(e)).await;
+            assert!(matches!(&output[..], [AiStreamEvent::DeltaText { text }, end]
+                if text == "片段" && std::mem::discriminant(end) == std::mem::discriminant(&terminal)));
+        }
+        let token = CancellationToken::new();
+        token.cancel();
+        let stream = futures_util::stream::iter([AiStreamEvent::Done { usage: None }]);
+        forward_ai_stream(Box::pin(stream), &token, |_| panic!("cancelled event delivered")).await;
+    }
+
     #[test]
     fn switching_and_closing_invalidates_queued_ai_events() {
         let mut state = AiContextState {
-            image_bytes: Vec::new(),
+            session: CancellationToken::new(),
+            image_bytes: Arc::default(),
             mime_type: "text/plain",
             cancel: None,
             #[cfg(feature = "clipboard")]
@@ -2008,8 +1950,10 @@ mod tests {
         let current = state.start_request();
         assert!(queued.is_cancelled());
         assert!(!current.is_cancelled());
+        let popup = state.session.clone();
         drop(state);
         assert!(current.is_cancelled());
+        assert!(popup.is_cancelled());
     }
 
     #[test]

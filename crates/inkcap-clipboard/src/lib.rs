@@ -1,4 +1,5 @@
 pub mod classify;
+mod index_writer;
 pub mod model;
 pub mod quicklink;
 pub mod snippet;
@@ -10,7 +11,9 @@ pub use model::{
 };
 pub use quicklink::{percent_encode_component, render_quicklink};
 pub use snippet::{expand_snippet_content, ExpandedSnippet, KeywordMatcher};
-pub use store::{ClipboardStore, ClipboardStoreError, PreparedClipboardImage};
+pub use store::{
+    ClipboardImageLoader, ClipboardStore, ClipboardStoreError, PreparedClipboardImage,
+};
 
 #[cfg(test)]
 mod tests {
@@ -194,6 +197,118 @@ mod tests {
     }
 
     #[test]
+    fn queued_indexes_coalesce_independently_and_flush_in_order() {
+        let dir = temp_dir("queued_indexes");
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        let limits = ClipboardLimits::default();
+        let pinned = store
+            .record_text("keep".into(), None, None, limits)
+            .unwrap()
+            .unwrap();
+        store.toggle_pin(&pinned.id);
+        store.upsert_snippet(None, "name".into(), ";a".into(), "content".into());
+        store.flush_async().unwrap();
+        for i in 0..50 {
+            store
+                .record_text(format!("item-{i}"), None, None, limits)
+                .unwrap();
+            store.flush_async().unwrap();
+        }
+        store.upsert_quicklink(None, "link".into(), "template".into());
+        store.flush_async().unwrap();
+        store.clear_history(true);
+        store.flush().unwrap();
+        let index = std::fs::read(dir.join("history.json")).unwrap();
+        assert_eq!(index, std::fs::read(dir.join("history.json.bak")).unwrap());
+        let restored = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        assert_eq!(restored.history().len(), 1);
+        assert_eq!(restored.history()[0].id, pinned.id);
+        assert_eq!(restored.snippets()[0].keyword, ";a");
+        assert_eq!(restored.quicklinks()[0].template, "template");
+        store.clear_history(false);
+        store.flush_async().unwrap();
+        drop(store);
+        assert_eq!(std::fs::read(dir.join("history.json.bak")).unwrap(), b"[]");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_backup_retries_with_latest_history() {
+        let dir = temp_dir("retry_backup");
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        store
+            .record_text("old".into(), None, None, ClipboardLimits::default())
+            .unwrap();
+        store.flush().unwrap();
+        let blocked = dir.join("history.json.bak.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        store.clear_history(false);
+        assert!(store.flush().is_err());
+        assert!(!dir.join("history.json.bak").exists());
+        std::fs::remove_dir(blocked).unwrap();
+        store.flush().unwrap();
+        assert_eq!(std::fs::read(dir.join("history.json.bak")).unwrap(), b"[]");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clear_supersedes_failed_history_but_preserves_other_retries() {
+        let dir = temp_dir("retry_clear");
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        let history_tmp = dir.join("history.json.tmp");
+        let snippets_tmp = dir.join("snippets.json.tmp");
+        std::fs::create_dir(&history_tmp).unwrap();
+        std::fs::create_dir(&snippets_tmp).unwrap();
+        store
+            .record_text("discard".into(), None, None, ClipboardLimits::default())
+            .unwrap();
+        store.upsert_snippet(None, "name".into(), ";a".into(), "keep".into());
+        assert!(store.flush().is_err());
+        store.clear_history(false);
+        std::fs::remove_dir(history_tmp).unwrap();
+        std::fs::remove_dir(snippets_tmp).unwrap();
+        store.flush().unwrap();
+        drop(store);
+        assert_eq!(std::fs::read(dir.join("history.json")).unwrap(), b"[]");
+        assert_eq!(std::fs::read(dir.join("history.json.bak")).unwrap(), b"[]");
+        let restored = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        assert_eq!(restored.snippets()[0].content, "keep");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_async_write_retries_without_another_edit() {
+        use std::time::{Duration, Instant};
+
+        let dir = temp_dir("retry_async");
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        let blocked = dir.join("history.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        store
+            .record_text("retry".into(), None, None, ClipboardLimits::default())
+            .unwrap();
+        store.upsert_quicklink(None, "name".into(), "template".into());
+        store.flush_async().unwrap();
+        // Quicklinks are written after history, even on a failed attempt.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.join("quicklinks.json").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "independent index was not written"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_dir(blocked).unwrap();
+        while !dir.join("history.json.bak").exists() {
+            assert!(Instant::now() < deadline, "writer did not retry");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let restored = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        assert_eq!(restored.history()[0].text.as_deref(), Some("retry"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn store_image_eviction_and_orphan_cleanup() {
         let dir = temp_dir("image_orphan");
         std::fs::create_dir_all(&dir).unwrap();
@@ -212,6 +327,7 @@ mod tests {
             max_images: 5,
             max_image_mb: 10,
         };
+        let mut first_loader = None;
         for i in 0..7u8 {
             let mut img = RgbaImage::new(16, 16);
             for p in img.pixels_mut() {
@@ -223,7 +339,11 @@ mod tests {
             store
                 .record_image_png(png, Some("Preview".into()), None, limits)
                 .unwrap();
+            if i == 0 {
+                first_loader = store.image_loader(&store.history()[0].id);
+            }
         }
+        assert!(!store.is_current_image(&first_loader.unwrap()));
         let img_count = store
             .history()
             .iter()
@@ -231,6 +351,14 @@ mod tests {
             .count();
         assert_eq!(img_count, 5);
         let first_id = store.history()[0].id.clone();
+        let loader = store.image_loader(&first_id).unwrap();
+        let png = store.read_image_png(&first_id).unwrap();
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+        assert_eq!(
+            loader.read_image_data_url().unwrap(),
+            format!("data:image/png;base64,{encoded}")
+        );
         assert!(store.read_thumb_data_url(&first_id).is_some());
         assert!(store.read_image_rgba(&first_id).is_ok());
 

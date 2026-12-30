@@ -178,6 +178,50 @@ bool inkcap_macos_request_screen_capture(void) {
     return CGRequestScreenCaptureAccess();
 }
 
+int64_t inkcap_macos_pasteboard_change_count(void) {
+    @autoreleasepool {
+        return (int64_t)[[NSPasteboard generalPasteboard] changeCount];
+    }
+}
+
+uint32_t inkcap_macos_cursor_display(void) {
+    CGEventRef event = CGEventCreate(NULL);
+    if (!event) return CGMainDisplayID();
+    CGPoint point = CGEventGetLocation(event);
+    CFRelease(event);
+
+    CGDirectDisplayID display = kCGNullDirectDisplay;
+    uint32_t count = 0;
+    if (CGGetDisplaysWithPoint(point, 1, &display, &count) == kCGErrorSuccess && count) {
+        return display;
+    }
+    return CGMainDisplayID();
+}
+
+// Look up the frontmost app's first normal window in a single Z-ordered snapshot.
+uint32_t inkcap_macos_active_window(double *logical_width) {
+    @autoreleasepool {
+        pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+        pid_t own = NSProcessInfo.processInfo.processIdentifier;
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        for (NSDictionary *window in windows) {
+            pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
+            if (pid == own || (front > 0 && front != own && pid != front)) continue;
+            if ([window[(id)kCGWindowLayer] intValue] != 0 ||
+                [window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
+
+            CGRect bounds;
+            if (!CGRectMakeWithDictionaryRepresentation(
+                    (__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &bounds) ||
+                bounds.size.width < 24 || bounds.size.height < 24) continue;
+            *logical_width = bounds.size.width;
+            return [window[(id)kCGWindowNumber] unsignedIntValue];
+        }
+        return kCGNullWindowID;
+    }
+}
+
 char *inkcap_macos_vision_ocr(
     const uint8_t *rgba,
     size_t width,

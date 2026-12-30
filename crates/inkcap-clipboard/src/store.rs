@@ -3,17 +3,18 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
+use base64::write::EncoderStringWriter;
 use chrono::Local;
 use image::imageops::FilterType;
 use image::{ImageFormat, ImageReader};
-use serde::Serialize;
 use thiserror::Error;
 use tracing::warn;
 
 use crate::classify::{classify_text, hash_bytes, make_preview};
+use crate::index_writer::{write_atomic, IndexWriter, Snapshot};
 use crate::model::{ClipboardEntry, ClipboardKind, ClipboardLimits, Quicklink, Snippet};
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -136,14 +137,65 @@ impl PreparedClipboardImage {
     }
 }
 
+/// Owned file references for worker threads. Return the loader with the result
+/// so the receiving thread can check `ClipboardStore::is_current_image`.
+#[derive(Debug, Clone)]
+pub struct ClipboardImageLoader {
+    id: String,
+    generation: Arc<()>,
+    blob: PathBuf,
+    thumb: PathBuf,
+}
+
+impl ClipboardImageLoader {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn read_image_rgba(&self) -> Result<(Vec<u8>, u32, u32), ClipboardStoreError> {
+        decode_rgba(&self.blob)
+    }
+
+    pub fn read_image_data_url(&self) -> Option<String> {
+        read_data_url(&self.blob, "data:image/png;base64,")
+    }
+
+    pub fn read_thumb_data_url(&self) -> Option<String> {
+        read_data_url(&self.thumb, "data:image/jpeg;base64,")
+    }
+}
+
+fn read_data_url(path: &Path, prefix: &str) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let bytes = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    let len = base64::encoded_len(bytes, true)?;
+    let mut url = String::with_capacity(prefix.len().checked_add(len)?);
+    url.push_str(prefix);
+    let mut encoder = EncoderStringWriter::from_consumer(url, &STANDARD);
+    std::io::copy(&mut file, &mut encoder).ok()?;
+    Some(encoder.into_inner())
+}
+
+fn decode_rgba(path: &Path) -> Result<(Vec<u8>, u32, u32), ClipboardStoreError> {
+    let img = ImageReader::open(path)?
+        .with_guessed_format()?
+        .decode()
+        .map_err(|e| ClipboardStoreError::Image(e.to_string()))?
+        .into_rgba8();
+    let (w, h) = img.dimensions();
+    Ok((img.into_raw(), w, h))
+}
+
 /// Lightweight local JSON + blob storage for clipboard history, snippets, and quicklinks.
 pub struct ClipboardStore {
     root: PathBuf,
     blobs_dir: PathBuf,
     thumbs_dir: PathBuf,
-    history: Vec<ClipboardEntry>,
-    snippets: Vec<Snippet>,
-    quicklinks: Vec<Quicklink>,
+    image_generation: Arc<()>,
+    writer: Option<IndexWriter>,
+    history: Arc<Vec<ClipboardEntry>>,
+    snippets: Arc<Vec<Snippet>>,
+    quicklinks: Arc<Vec<Quicklink>>,
     dirty_history: bool,
     dirty_snippets: bool,
     dirty_quicklinks: bool,
@@ -175,9 +227,11 @@ impl ClipboardStore {
             root,
             blobs_dir,
             thumbs_dir,
-            history,
-            snippets,
-            quicklinks,
+            image_generation: Arc::new(()),
+            writer: None,
+            history: Arc::new(history),
+            snippets: Arc::new(snippets),
+            quicklinks: Arc::new(quicklinks),
             dirty_history: recovered,
             dirty_snippets: false,
             dirty_quicklinks: false,
@@ -284,7 +338,7 @@ impl ClipboardStore {
                 && e.kind != ClipboardKind::Files
                 && e.content_hash == content_hash
         }) {
-            let mut existing = self.history.remove(pos);
+            let mut existing = Arc::make_mut(&mut self.history).remove(pos);
             existing.created_at = now;
             if source_app.is_some() {
                 existing.source_app = source_app;
@@ -293,7 +347,7 @@ impl ClipboardStore {
                 existing.source_bundle_id = source_bundle_id;
             }
             let ret = existing.clone();
-            self.history.insert(0, existing);
+            Arc::make_mut(&mut self.history).insert(0, existing);
             self.dirty_history = true;
             return Ok(Some(ret));
         }
@@ -316,7 +370,7 @@ impl ClipboardStore {
             created_at: now,
         };
         let ret = entry.clone();
-        self.history.insert(0, entry);
+        Arc::make_mut(&mut self.history).insert(0, entry);
         self.evict_excess(limits);
         self.dirty_history = true;
         Ok(Some(ret))
@@ -348,7 +402,7 @@ impl ClipboardStore {
             .iter()
             .position(|e| e.kind == ClipboardKind::Files && e.content_hash == content_hash)
         {
-            let mut existing = self.history.remove(pos);
+            let mut existing = Arc::make_mut(&mut self.history).remove(pos);
             existing.created_at = now;
             if source_app.is_some() {
                 existing.source_app = source_app;
@@ -357,7 +411,7 @@ impl ClipboardStore {
                 existing.source_bundle_id = source_bundle_id;
             }
             let ret = existing.clone();
-            self.history.insert(0, existing);
+            Arc::make_mut(&mut self.history).insert(0, existing);
             self.dirty_history = true;
             return Ok(Some(ret));
         }
@@ -398,7 +452,7 @@ impl ClipboardStore {
             created_at: now,
         };
         let ret = entry.clone();
-        self.history.insert(0, entry);
+        Arc::make_mut(&mut self.history).insert(0, entry);
         self.evict_excess(limits);
         self.dirty_history = true;
         Ok(Some(ret))
@@ -430,7 +484,7 @@ impl ClipboardStore {
         let mut entry = if let Some(pos) = self.history.iter().position(|e| {
             e.kind == ClipboardKind::Image && e.content_hash == image.entry.content_hash
         }) {
-            self.history.remove(pos)
+            Arc::make_mut(&mut self.history).remove(pos)
         } else {
             image.committed = true;
             image.entry.clone()
@@ -438,14 +492,16 @@ impl ClipboardStore {
         entry.created_at = image.entry.created_at;
         entry.source_app = source_app.or(entry.source_app);
         entry.source_bundle_id = source_bundle_id.or(entry.source_bundle_id);
-        self.history.insert(0, entry.clone());
+        Arc::make_mut(&mut self.history).insert(0, entry.clone());
         self.evict_excess(limits);
         self.dirty_history = true;
         Ok(entry)
     }
 
     pub fn toggle_pin(&mut self, id: &str) -> Option<bool> {
-        let entry = self.history.iter_mut().find(|e| e.id == id)?;
+        let entry = Arc::make_mut(&mut self.history)
+            .iter_mut()
+            .find(|e| e.id == id)?;
         entry.pinned = !entry.pinned;
         let state = entry.pinned;
         self.dirty_history = true;
@@ -453,8 +509,7 @@ impl ClipboardStore {
     }
 
     pub fn update_text_entry(&mut self, id: &str, new_text: String) -> Result<ClipboardEntry, ClipboardStoreError> {
-        let entry = self
-            .history
+        let entry = Arc::make_mut(&mut self.history)
             .iter_mut()
             .find(|e| e.id == id)
             .ok_or_else(|| ClipboardStoreError::NotFound(id.to_string()))?;
@@ -472,7 +527,7 @@ impl ClipboardStore {
 
     pub fn delete_entry(&mut self, id: &str) -> bool {
         if let Some(pos) = self.history.iter().position(|e| e.id == id) {
-            let removed = self.history.remove(pos);
+            let removed = Arc::make_mut(&mut self.history).remove(pos);
             self.remove_entry_files(&removed);
             self.dirty_history = true;
             true
@@ -482,23 +537,26 @@ impl ClipboardStore {
     }
 
     pub fn clear_history(&mut self, keep_pinned: bool) {
+        self.image_generation = Arc::new(());
         let mut kept = Vec::new();
-        let drained: Vec<ClipboardEntry> = self.history.drain(..).collect();
-        for entry in drained {
+        for entry in self.history.iter() {
             if keep_pinned && entry.pinned {
-                kept.push(entry);
+                kept.push(entry.clone());
             } else {
-                self.remove_entry_files(&entry);
+                self.remove_entry_files(entry);
             }
         }
-        self.history = kept;
+        self.history = Arc::new(kept);
         self.dirty_history = true;
     }
 
     pub fn upsert_snippet(&mut self, id: Option<String>, name: String, keyword: String, content: String) -> Snippet {
         let now = Local::now().timestamp_millis();
         if let Some(existing_id) = id {
-            if let Some(s) = self.snippets.iter_mut().find(|s| s.id == existing_id) {
+            if let Some(s) = Arc::make_mut(&mut self.snippets)
+                .iter_mut()
+                .find(|s| s.id == existing_id)
+            {
                 s.name = name;
                 s.keyword = keyword;
                 s.content = content;
@@ -514,14 +572,14 @@ impl ClipboardStore {
             content,
             updated_at: now,
         };
-        self.snippets.insert(0, s.clone());
+        Arc::make_mut(&mut self.snippets).insert(0, s.clone());
         self.dirty_snippets = true;
         s
     }
 
     pub fn delete_snippet(&mut self, id: &str) -> bool {
         let before = self.snippets.len();
-        self.snippets.retain(|s| s.id != id);
+        Arc::make_mut(&mut self.snippets).retain(|s| s.id != id);
         let changed = self.snippets.len() != before;
         if changed {
             self.dirty_snippets = true;
@@ -532,7 +590,10 @@ impl ClipboardStore {
     pub fn upsert_quicklink(&mut self, id: Option<String>, name: String, template: String) -> Quicklink {
         let now = Local::now().timestamp_millis();
         if let Some(existing_id) = id {
-            if let Some(q) = self.quicklinks.iter_mut().find(|q| q.id == existing_id) {
+            if let Some(q) = Arc::make_mut(&mut self.quicklinks)
+                .iter_mut()
+                .find(|q| q.id == existing_id)
+            {
                 q.name = name;
                 q.template = template;
                 q.updated_at = now;
@@ -546,14 +607,14 @@ impl ClipboardStore {
             template,
             updated_at: now,
         };
-        self.quicklinks.insert(0, q.clone());
+        Arc::make_mut(&mut self.quicklinks).insert(0, q.clone());
         self.dirty_quicklinks = true;
         q
     }
 
     pub fn delete_quicklink(&mut self, id: &str) -> bool {
         let before = self.quicklinks.len();
-        self.quicklinks.retain(|q| q.id != id);
+        Arc::make_mut(&mut self.quicklinks).retain(|q| q.id != id);
         let changed = self.quicklinks.len() != before;
         if changed {
             self.dirty_quicklinks = true;
@@ -561,14 +622,29 @@ impl ClipboardStore {
         changed
     }
 
+    pub fn image_loader(&self, id: &str) -> Option<ClipboardImageLoader> {
+        let entry = self.get_entry(id)?;
+        (entry.kind == ClipboardKind::Image).then(|| ClipboardImageLoader {
+            id: entry.id.clone(),
+            generation: self.image_generation.clone(),
+            blob: self.blob_path(id),
+            thumb: self.thumb_path(id),
+        })
+    }
+
+    pub fn is_current_image(&self, loader: &ClipboardImageLoader) -> bool {
+        Arc::ptr_eq(&self.image_generation, &loader.generation)
+            && self
+                .get_entry(loader.id())
+                .is_some_and(|e| e.kind == ClipboardKind::Image)
+    }
+
     pub fn read_thumb_data_url(&self, id: &str) -> Option<String> {
-        let bytes = fs::read(self.thumb_path(id)).ok()?;
-        Some(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
+        read_data_url(&self.thumb_path(id), "data:image/jpeg;base64,")
     }
 
     pub fn read_image_data_url(&self, id: &str) -> Option<String> {
-        let bytes = fs::read(self.blob_path(id)).ok()?;
-        Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+        read_data_url(&self.blob_path(id), "data:image/png;base64,")
     }
 
     pub fn read_image_png(&self, id: &str) -> Result<Vec<u8>, ClipboardStoreError> {
@@ -576,39 +652,40 @@ impl ClipboardStore {
     }
 
     pub fn read_image_rgba(&self, id: &str) -> Result<(Vec<u8>, u32, u32), ClipboardStoreError> {
-        let bytes = self.read_image_png(id)?;
-        let img = ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|e| ClipboardStoreError::Image(e.to_string()))?
-            .decode()
-            .map_err(|e| ClipboardStoreError::Image(e.to_string()))?
-            .to_rgba8();
-        let (w, h) = img.dimensions();
-        Ok((img.into_raw(), w, h))
+        decode_rgba(&self.blob_path(id))
     }
 
+    /// Queue dirty indexes without serializing them on the caller's thread.
+    pub fn flush_async(&mut self) -> Result<(), ClipboardStoreError> {
+        self.submit_indexes(false)
+    }
+
+    /// Wait for all earlier work and the latest dirty indexes, including the
+    /// history backup. A failed index remains queued for retry.
     pub fn flush(&mut self) -> Result<(), ClipboardStoreError> {
-        if self.dirty_history {
-            let data = serde_json::to_vec(&self.history)?;
-            write_atomic(&self.root.join("history.json"), &data)?;
-            // Mirror the current snapshot so clearing history also clears the backup.
-            let backup = self.root.join("history.json.bak");
-            if let Err(e) = write_atomic(&backup, &data) {
-                // An older copy could resurrect deleted entries during recovery.
-                let _ = fs::remove_file(backup);
-                return Err(e);
-            }
-            self.dirty_history = false;
+        self.submit_indexes(true)
+    }
+
+    fn submit_indexes(&mut self, wait: bool) -> Result<(), ClipboardStoreError> {
+        let dirty = self.dirty_history || self.dirty_snippets || self.dirty_quicklinks;
+        if !dirty && (!wait || self.writer.is_none()) {
+            return Ok(());
         }
-        if self.dirty_snippets {
-            write_json_atomic(&self.root.join("snippets.json"), &self.snippets)?;
-            self.dirty_snippets = false;
-        }
-        if self.dirty_quicklinks {
-            write_json_atomic(&self.root.join("quicklinks.json"), &self.quicklinks)?;
-            self.dirty_quicklinks = false;
-        }
-        Ok(())
+        let writer = match &mut self.writer {
+            Some(writer) => writer,
+            None => self.writer.insert(IndexWriter::start(self.root.clone())?),
+        };
+        // Share the existing allocations. Only a mutation that overlaps a
+        // pending write needs a private copy of that index.
+        let snapshot = Snapshot {
+            history: self.dirty_history.then(|| self.history.clone()),
+            snippets: self.dirty_snippets.then(|| self.snippets.clone()),
+            quicklinks: self.dirty_quicklinks.then(|| self.quicklinks.clone()),
+        };
+        self.dirty_history = false;
+        self.dirty_snippets = false;
+        self.dirty_quicklinks = false;
+        writer.submit(snapshot, wait)
     }
 
     pub fn disk_usage_bytes(&self) -> u64 {
@@ -643,7 +720,7 @@ impl ClipboardStore {
             while idx > 0 && unpinned_images > limits.max_images {
                 idx -= 1;
                 if !self.history[idx].pinned && self.history[idx].kind == ClipboardKind::Image {
-                    let removed = self.history.remove(idx);
+                    let removed = Arc::make_mut(&mut self.history).remove(idx);
                     self.remove_entry_files(&removed);
                     unpinned_images -= 1;
                 }
@@ -656,7 +733,7 @@ impl ClipboardStore {
             while idx > 0 && unpinned_total > limits.max_history {
                 idx -= 1;
                 if !self.history[idx].pinned {
-                    let removed = self.history.remove(idx);
+                    let removed = Arc::make_mut(&mut self.history).remove(idx);
                     self.remove_entry_files(&removed);
                     unpinned_total -= 1;
                 }
@@ -721,7 +798,7 @@ fn load_history(
                 && fs::read_dir(blobs)?.next().is_none()
                 && fs::read_dir(thumbs)?.next().is_none()
             {
-                write_atomic(&index, b"[]")?;
+                write_atomic(&index, |tmp| Ok(fs::write(tmp, b"[]")?))?;
                 Ok((Vec::new(), false))
             } else {
                 Err(primary_error)
@@ -739,24 +816,6 @@ fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -
         }),
         Err(_) => T::default(),
     }
-}
-
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), ClipboardStoreError> {
-    write_atomic(path, &serde_json::to_vec(value)?)
-}
-
-fn write_atomic(path: &Path, data: &[u8]) -> Result<(), ClipboardStoreError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut temp_name = path.as_os_str().to_owned();
-    temp_name.push(".tmp");
-    let tmp = PathBuf::from(temp_name);
-    if let Err(e) = fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, path)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.into());
-    }
-    Ok(())
 }
 
 fn dir_size(path: &Path) -> u64 {

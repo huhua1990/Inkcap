@@ -1,7 +1,5 @@
-use inkcap_core::{Annotation, Rect, SceneGraph};
-use tiny_skia::{
-    Color, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform,
-};
+use inkcap_core::{Annotation, Point, Rect, SceneGraph};
+use tiny_skia::{Color, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 
 use crate::font::TextRenderer;
 
@@ -20,16 +18,24 @@ pub fn rasterize_scene_rgba(
     draft: Option<&Annotation>,
     text_renderer: &TextRenderer,
 ) {
-    for (idx, ann) in scene.items().iter().enumerate() {
-        let selected = scene.selected_index == Some(idx);
-        rasterize_annotation(
+    rasterize_committed_rgba(
+        buf,
+        buf_w,
+        buf_h,
+        origin_x,
+        origin_y,
+        scale,
+        scene,
+        text_renderer,
+    );
+    if let Some(selected) = scene.selected_index.and_then(|i| scene.items().get(i)) {
+        draw_selection(
             buf,
             buf_w,
             buf_h,
             origin_x,
             origin_y,
             scale,
-            ann,
             selected,
             text_renderer,
         );
@@ -43,6 +49,33 @@ pub fn rasterize_scene_rgba(
             origin_y,
             scale,
             d,
+            false,
+            text_renderer,
+        );
+    }
+}
+
+/// Paint only document content. Selection and drafts belong to the interactive view.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rasterize_committed_rgba(
+    buf: &mut [u8],
+    buf_w: u32,
+    buf_h: u32,
+    origin_x: f64,
+    origin_y: f64,
+    scale: f64,
+    scene: &SceneGraph,
+    text_renderer: &TextRenderer,
+) {
+    for ann in scene.items() {
+        rasterize_annotation(
+            buf,
+            buf_w,
+            buf_h,
+            origin_x,
+            origin_y,
+            scale,
+            ann,
             false,
             text_renderer,
         );
@@ -65,26 +98,27 @@ pub fn rasterize_annotation(
     let map_y = |ly: f64| ((ly - origin_y) * scale) as f32;
 
     match ann {
-        Annotation::Mosaic { rect, block } => {
+        Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => {
             let r = rect.normalized();
-            let px = (map_x(r.x).round() as i32).max(0) as u32;
-            let py = (map_y(r.y).round() as i32).max(0) as u32;
-            let pw = (r.w * scale).round().max(1.0) as u32;
-            let ph = (r.h * scale).round().max(1.0) as u32;
-            apply_mosaic(buf, buf_w, buf_h, px, py, pw, ph, (*block as f32 * s).round().max(4.0) as u32);
-            if selected {
-                stroke_selection_outline(buf, buf_w, buf_h, map_x(r.x), map_y(r.y), (r.w * scale) as f32, (r.h * scale) as f32);
+            // Intersect both ends before converting to unsigned coordinates. Moving a
+            // mask across the left or top edge must not extend its opposite edge.
+            let left = map_x(r.x).round() as i64;
+            let top = map_y(r.y).round() as i64;
+            let x = left.clamp(0, buf_w as i64) as u32;
+            let y = top.clamp(0, buf_h as i64) as u32;
+            let right = (map_x(r.right()).round() as u32).min(buf_w);
+            let bottom = (map_y(r.bottom()).round() as u32).min(buf_h);
+            let w = right.saturating_sub(x);
+            let h = bottom.saturating_sub(y);
+            if w == 0 || h == 0 {
+                return;
             }
-        }
-        Annotation::Blur { rect, radius } => {
-            let r = rect.normalized();
-            let px = (map_x(r.x).round() as i32).max(0) as u32;
-            let py = (map_y(r.y).round() as i32).max(0) as u32;
-            let pw = (r.w * scale).round().max(1.0) as u32;
-            let ph = (r.h * scale).round().max(1.0) as u32;
-            apply_box_blur(buf, buf_w, buf_h, px, py, pw, ph, (*radius as f32 * s * 0.6).round().max(2.0) as u32);
-            if selected {
-                stroke_selection_outline(buf, buf_w, buf_h, map_x(r.x), map_y(r.y), (r.w * scale) as f32, (r.h * scale) as f32);
+            if let Annotation::Mosaic { block, .. } = ann {
+                let block = (*block as f32 * s).round().max(2.0) as u32;
+                mosaic_blocks(buf, buf_w, left, top, right, bottom, block);
+            } else if let Annotation::Blur { radius, .. } = ann {
+                let radius = (*radius as f32 * s * 0.6).round().max(1.0) as u32;
+                apply_box_blur(buf, buf_w, buf_h, x, y, w, h, radius);
             }
         }
         Annotation::Rect { rect, color, size, radius } => {
@@ -106,9 +140,6 @@ pub fn rasterize_annotation(
                 };
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
-            if selected {
-                stroke_selection_outline(buf, buf_w, buf_h, x - 3.0, y - 3.0, w + 6.0, h + 6.0);
-            }
         }
         Annotation::Ellipse { rect, color, size } => {
             let Some(mut pixmap) = PixmapMut::from_bytes(buf, buf_w, buf_h) else { return; };
@@ -126,9 +157,6 @@ pub fn rasterize_annotation(
                     ..Stroke::default()
                 };
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-            }
-            if selected {
-                stroke_selection_outline(buf, buf_w, buf_h, x - 3.0, y - 3.0, w + 6.0, h + 6.0);
             }
         }
         Annotation::Arrow { start, end, color, size } => {
@@ -164,10 +192,6 @@ pub fn rasterize_annotation(
             hpb.close();
             if let Some(path) = hpb.finish() {
                 pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
-            }
-            if selected {
-                let r = Rect::from_points(*start, *end);
-                stroke_selection_outline(buf, buf_w, buf_h, map_x(r.x) - 4.0, map_y(r.y) - 4.0, (r.w * scale) as f32 + 8.0, (r.h * scale) as f32 + 8.0);
             }
         }
         Annotation::Freehand { points, color, size, highlighter } => {
@@ -229,9 +253,6 @@ pub fn rasterize_annotation(
                 r * 1.15,
                 [255, 255, 255, 255],
             );
-            if selected {
-                stroke_selection_outline(buf, buf_w, buf_h, cx - r - 3.0, cy - r - 3.0, (r + 3.0) * 2.0, (r + 3.0) * 2.0);
-            }
         }
         Annotation::Text { pos, text, color, size } => {
             let px = size.font_size() * s;
@@ -240,12 +261,83 @@ pub fn rasterize_annotation(
             // Soft dark outline for legibility on light/dark backgrounds alike.
             text_renderer.draw_text_rgba(buf, buf_w, buf_h, x + s, y + s, text, px, [0, 0, 0, 150]);
             text_renderer.draw_text_rgba(buf, buf_w, buf_h, x, y, text, px, *color);
-            if selected {
-                let w = text_renderer.measure_width(text, px).max(20.0);
-                stroke_selection_outline(buf, buf_w, buf_h, x - 3.0, y - 3.0, w + 6.0, px * 1.3 + 6.0);
-            }
         }
     }
+    if selected {
+        draw_selection(
+            buf,
+            buf_w,
+            buf_h,
+            origin_x,
+            origin_y,
+            scale,
+            ann,
+            text_renderer,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_selection(
+    buf: &mut [u8],
+    buf_w: u32,
+    buf_h: u32,
+    origin_x: f64,
+    origin_y: f64,
+    scale: f64,
+    ann: &Annotation,
+    text: &TextRenderer,
+) {
+    let (bounds, pad) = match ann {
+        Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => (rect.normalized(), 0.0),
+        Annotation::Rect { rect, .. } | Annotation::Ellipse { rect, .. } => {
+            (rect.normalized(), 3.0)
+        }
+        Annotation::Arrow { start, end, .. } => (Rect::from_points(*start, *end), 4.0),
+        Annotation::Step { center, size, .. } => {
+            let r = size.step_radius() as f64;
+            (Rect::new(center.x - r, center.y - r, r * 2.0, r * 2.0), 3.0)
+        }
+        Annotation::Text {
+            pos,
+            text: label,
+            size,
+            ..
+        } => {
+            let w = text.measure_width(label, size.font_size()).max(20.0);
+            (
+                Rect::new(pos.x, pos.y, w as f64, size.font_size() as f64 * 1.3),
+                3.0,
+            )
+        }
+        Annotation::Freehand { points, .. } => {
+            let Some(bounds) = freehand_bounds(points) else {
+                return;
+            };
+            (bounds, 4.0)
+        }
+    };
+    stroke_selection_outline(
+        buf,
+        buf_w,
+        buf_h,
+        ((bounds.x - origin_x) * scale) as f32 - pad,
+        ((bounds.y - origin_y) * scale) as f32 - pad,
+        (bounds.w * scale) as f32 + pad * 2.0,
+        (bounds.h * scale) as f32 + pad * 2.0,
+    );
+}
+
+pub(crate) fn freehand_bounds(points: &[Point]) -> Option<Rect> {
+    let mut low = *points.first()?;
+    let mut high = low;
+    for point in points {
+        low.x = low.x.min(point.x);
+        low.y = low.y.min(point.y);
+        high.x = high.x.max(point.x);
+        high.y = high.y.max(point.y);
+    }
+    Some(Rect::from_points(low, high))
 }
 
 pub fn apply_mosaic(
@@ -258,46 +350,60 @@ pub fn apply_mosaic(
     rh: u32,
     block: u32,
 ) {
-    let b = block.max(2);
-    let x_end = (x0 + rw).min(buf_w);
-    let y_end = (y0 + rh).min(buf_h);
+    mosaic_blocks(
+        buf,
+        buf_w,
+        x0 as i64,
+        y0 as i64,
+        x0.saturating_add(rw).min(buf_w),
+        y0.saturating_add(rh).min(buf_h),
+        block.max(2),
+    );
+}
 
-    let mut by = y0;
-    while by < y_end {
-        let bh = b.min(y_end - by);
-        let mut bx = x0;
-        while bx < x_end {
-            let bw = b.min(x_end - bx);
-            let mut sum = [0u64; 3];
-            let mut count = 0u64;
-            for py in by..(by + bh) {
-                for px in bx..(bx + bw) {
-                    let idx = (py * buf_w + px) as usize * 4;
-                    sum[0] += buf[idx] as u64;
-                    sum[1] += buf[idx + 1] as u64;
-                    sum[2] += buf[idx + 2] as u64;
-                    count += 1;
-                }
+// Anchor the grid to the annotation even when the viewport starts mid-block.
+fn mosaic_blocks(
+    buf: &mut [u8],
+    stride: u32,
+    left: i64,
+    top: i64,
+    right: u32,
+    bottom: u32,
+    block: u32,
+) {
+    let first = |start: i64| {
+        if start < 0 {
+            start % block as i64
+        } else {
+            start
+        }
+    };
+    for by in (first(top)..bottom as i64).step_by(block as usize) {
+        let y0 = by.max(0) as usize;
+        let y1 = (by + block as i64).min(bottom as i64) as usize;
+        for bx in (first(left)..right as i64).step_by(block as usize) {
+            let x0 = bx.max(0) as usize;
+            let x1 = (bx + block as i64).min(right as i64) as usize;
+            let count = (x1 - x0) * (y1 - y0);
+            if count == 0 {
+                continue;
             }
-            if count > 0 {
-                let avg = [
-                    (sum[0] / count) as u8,
-                    (sum[1] / count) as u8,
-                    (sum[2] / count) as u8,
-                ];
-                for py in by..(by + bh) {
-                    for px in bx..(bx + bw) {
-                        let idx = (py * buf_w + px) as usize * 4;
-                        buf[idx] = avg[0];
-                        buf[idx + 1] = avg[1];
-                        buf[idx + 2] = avg[2];
-                        buf[idx + 3] = 255;
+            let mut sum = [0usize; 3];
+            let row = |y: usize| (y * stride as usize + x0) * 4..(y * stride as usize + x1) * 4;
+            for y in y0..y1 {
+                for pixel in buf[row(y)].chunks_exact(4) {
+                    for c in 0..3 {
+                        sum[c] += pixel[c] as usize;
                     }
                 }
             }
-            bx += b;
+            let [r, g, b] = sum.map(|total| (total / count) as u8);
+            for y in y0..y1 {
+                for pixel in buf[row(y)].chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&[r, g, b, 255]);
+                }
+            }
         }
-        by += b;
     }
 }
 
@@ -311,44 +417,61 @@ pub fn apply_box_blur(
     rh: u32,
     radius: u32,
 ) {
-    let r = radius.clamp(1, 14) as i32;
-    let x_end = (x0 + rw).min(buf_w);
-    let y_end = (y0 + rh).min(buf_h);
+    let x_end = x0.saturating_add(rw).min(buf_w);
+    let y_end = y0.saturating_add(rh).min(buf_h);
     if x_end <= x0 || y_end <= y0 {
         return;
     }
 
-    let snapshot = buf.to_vec();
-    for py in y0..y_end {
-        for px in x0..x_end {
-            let mut sum = [0u32; 3];
-            let mut count = 0u32;
-            let sy0 = (py as i32 - r).max(0) as u32;
-            let sy1 = (py as i32 + r).min(buf_h as i32 - 1) as u32;
-            let sx0 = (px as i32 - r).max(0) as u32;
-            let sx1 = (px as i32 + r).min(buf_w as i32 - 1) as u32;
-            let step = (r as u32 / 2).max(1);
-
-            let mut sy = sy0;
-            while sy <= sy1 {
-                let mut sx = sx0;
-                while sx <= sx1 {
-                    let sidx = (sy * buf_w + sx) as usize * 4;
-                    sum[0] += snapshot[sidx] as u32;
-                    sum[1] += snapshot[sidx + 1] as u32;
-                    sum[2] += snapshot[sidx + 2] as u32;
-                    count += 1;
-                    sx += step;
+    // Keep a ring of horizontal sums. Each source row is read before writing
+    // over it, including the halo on all four sides of the mask.
+    let r = radius.clamp(1, 64);
+    let width = (x_end - x0) as usize;
+    let diameter = 2 * r + 1;
+    let mut rows = vec![[0u16; 3]; width * diameter as usize];
+    let mut totals = vec![[0u32; 3]; width];
+    let mut next_y = y0.saturating_sub(r);
+    for y in y0..y_end {
+        let top = y.saturating_sub(r);
+        let bottom = (y + r + 1).min(buf_h);
+        if y > y0 && y > r {
+            let offset = ((top - 1) % diameter) as usize * width;
+            for (total, old) in totals.iter_mut().zip(&rows[offset..]) {
+                for c in 0..3 {
+                    total[c] -= old[c] as u32;
                 }
-                sy += step;
             }
-            if count > 0 {
-                let didx = (py * buf_w + px) as usize * 4;
-                buf[didx] = (sum[0] / count) as u8;
-                buf[didx + 1] = (sum[1] / count) as u8;
-                buf[didx + 2] = (sum[2] / count) as u8;
-                buf[didx + 3] = 255;
+        }
+        while next_y < bottom {
+            let offset = (next_y % diameter) as usize * width;
+            let src = &buf[(next_y as usize * buf_w as usize * 4)..];
+            let mut sum = [0u16; 3];
+            let mut next_x = x0.saturating_sub(r);
+            for (i, x) in (x0..x_end).enumerate() {
+                while next_x < (x + r + 1).min(buf_w) {
+                    for c in 0..3 {
+                        sum[c] += src[next_x as usize * 4 + c] as u16;
+                    }
+                    next_x += 1;
+                }
+                rows[offset + i] = sum;
+                for c in 0..3 {
+                    totals[i][c] += sum[c] as u32;
+                    if x >= r {
+                        sum[c] -= src[(x - r) as usize * 4 + c] as u16;
+                    }
+                }
             }
+            next_y += 1;
+        }
+        let start = (y as usize * buf_w as usize + x0 as usize) * 4;
+        for (i, pixel) in buf[start..].chunks_exact_mut(4).take(width).enumerate() {
+            let x = x0 + i as u32;
+            let count = (bottom - top) * ((x + r + 1).min(buf_w) - x.saturating_sub(r));
+            for c in 0..3 {
+                pixel[c] = (totals[i][c] / count) as u8;
+            }
+            pixel[3] = 255;
         }
     }
 }
@@ -409,5 +532,41 @@ pub fn to_color(c: [u8; 4], alpha_mul: f32) -> Color {
 pub fn rgba_to_softbuffer_u32(rgba: &[u8], out: &mut [u32]) {
     for (pixel, dest) in rgba.chunks_exact(4).zip(out.iter_mut()) {
         *dest = u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_matches_box_average_with_halo_and_clipped_edges() {
+        let (w, h) = (23u32, 19u32);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 47) as u8).collect();
+        for (x, y, rw, rh, r) in [(5, 4, 12, 13, 2), (0, 0, 9, 11, 5), (17, 8, 20, 20, 9)] {
+            let mut expected = src.clone();
+            for py in y..h.min(y + rh) {
+                for px in x..w.min(x + rw) {
+                    let mut sum = [0u32; 3];
+                    let mut count = 0;
+                    for sy in py.saturating_sub(r)..h.min(py + r + 1) {
+                        for sx in px.saturating_sub(r)..w.min(px + r + 1) {
+                            for c in 0..3 {
+                                sum[c] += src[((sy * w + sx) * 4) as usize + c] as u32;
+                            }
+                            count += 1;
+                        }
+                    }
+                    let off = ((py * w + px) * 4) as usize;
+                    for c in 0..3 {
+                        expected[off + c] = (sum[c] / count) as u8;
+                    }
+                    expected[off + 3] = 255;
+                }
+            }
+            let mut actual = src.clone();
+            apply_box_blur(&mut actual, w, h, x, y, rw, rh, r);
+            assert!(actual == expected);
+        }
     }
 }

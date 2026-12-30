@@ -1,16 +1,109 @@
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
 
 use chrono::{DateTime, Local};
+use miniz_oxide::deflate::core::{compress_to_output, CompressorOxide, TDEFLFlush, TDEFLStatus};
+use miniz_oxide::inflate::decompress_slice_iter_to_slice;
+use miniz_oxide::DataFormat;
 
-/// In-memory history entry. Never persisted to disk or a database.
+const MAX_ENTRIES: usize = 20;
+const HOT_ENTRIES: usize = 2;
+const HISTORY_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+enum Pixels {
+    Raw(Arc<Vec<u8>>),
+    Compressed { data: Arc<Vec<u8>>, raw_len: usize },
+}
+
+impl Pixels {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Raw(data) | Self::Compressed { data, .. } => data.capacity(),
+        }
+    }
+
+    fn compress(slot: &Arc<Mutex<Self>>) {
+        let Self::Raw(raw) = slot.lock().unwrap().clone() else {
+            return;
+        };
+        // Stream off-lock and stop if evicted or if compression cannot save space.
+        let mut encoder = CompressorOxide::default();
+        encoder.set_format_and_level(DataFormat::Zlib, 1);
+        let mut data = Vec::new();
+        let (status, consumed) =
+            compress_to_output(&mut encoder, &raw, TDEFLFlush::Finish, |chunk| {
+                if Arc::strong_count(slot) == 1 || data.len() + chunk.len() >= raw.len() {
+                    return false;
+                }
+                data.extend_from_slice(chunk);
+                true
+            });
+        if status != TDEFLStatus::Done || consumed != raw.len() {
+            return;
+        }
+        data.shrink_to_fit();
+        *slot.lock().unwrap() = Self::Compressed {
+            data: Arc::new(data),
+            raw_len: raw.len(),
+        };
+    }
+}
+
+/// A single on-demand worker per history. Queued jobs never keep evicted
+/// screenshots alive. A burst can only displace jobs older than the ring.
+#[derive(Debug, Default)]
+struct CompressionQueue {
+    pending: VecDeque<Weak<Mutex<Pixels>>>,
+    running: bool,
+}
+
+impl CompressionQueue {
+    fn enqueue(queue: &Arc<Mutex<Self>>, pixels: &Arc<Mutex<Pixels>>) {
+        let mut state = queue.lock().unwrap();
+        if state.pending.len() == MAX_ENTRIES {
+            state.pending.pop_front();
+        }
+        state.pending.push_back(Arc::downgrade(pixels));
+        if state.running {
+            return;
+        }
+
+        let worker = Arc::clone(queue);
+        state.running = thread::Builder::new()
+            .name("inkcap-history".into())
+            .spawn(move || Self::run(worker))
+            .is_ok();
+    }
+
+    fn run(queue: Arc<Mutex<Self>>) {
+        loop {
+            let job = {
+                let mut state = queue.lock().unwrap();
+                let Some(job) = state.pending.pop_front() else {
+                    state.running = false;
+                    return;
+                };
+                job
+            };
+            if let Some(pixels) = job.upgrade() {
+                Pixels::compress(&pixels);
+            }
+        }
+    }
+}
+
+/// Cloning an entry shares its backing storage, including during compression.
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {
     pub id: u64,
     pub title: String,
     pub width: u32,
     pub height: u32,
+    pub scale_factor: f64,
     pub captured_at: DateTime<Local>,
-    pub rgba: Vec<u8>,
+    pixels: Arc<Mutex<Pixels>>,
 }
 
 impl HistoryEntry {
@@ -22,30 +115,56 @@ impl HistoryEntry {
             self.captured_at.format("%H:%M:%S")
         )
     }
+
+    /// Call on a worker with a cloned entry. Cold images decode on demand
+    /// without promoting them or holding a lock during decompression.
+    pub fn rgba(&self) -> Option<Arc<Vec<u8>>> {
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)?
+            .checked_mul(4)?;
+        let pixels = self.pixels.lock().ok()?.clone();
+        match pixels {
+            Pixels::Raw(data) => (data.len() == expected).then_some(data),
+            Pixels::Compressed { data, raw_len } => {
+                if raw_len != expected {
+                    return None;
+                }
+                let mut rgba = vec![0; raw_len];
+                let written = decompress_slice_iter_to_slice(
+                    &mut rgba,
+                    std::iter::once(data.as_slice()),
+                    true,
+                    false,
+                )
+                .ok()?;
+                (written == expected).then(|| Arc::new(rgba))
+            }
+        }
+    }
 }
 
-/// Bounded in-memory ring buffer storing the most recent screenshots (default 10).
+/// Newest-first, in-memory screenshot history.
 #[derive(Debug)]
 pub struct MemoryHistory {
     limit: usize,
     next_id: u64,
     entries: VecDeque<HistoryEntry>,
+    compressor: Arc<Mutex<CompressionQueue>>,
 }
 
 impl MemoryHistory {
     pub fn new(limit: usize) -> Self {
         Self {
-            limit: limit.clamp(1, 20),
+            limit: limit.clamp(1, MAX_ENTRIES),
             next_id: 1,
             entries: VecDeque::new(),
+            compressor: Arc::default(),
         }
     }
 
     pub fn set_limit(&mut self, limit: usize) {
-        self.limit = limit.clamp(1, 20);
-        while self.entries.len() > self.limit {
-            self.entries.pop_back();
-        }
+        self.limit = limit.clamp(1, MAX_ENTRIES);
+        self.entries.truncate(self.limit);
     }
 
     pub fn limit(&self) -> usize {
@@ -60,7 +179,24 @@ impl MemoryHistory {
         self.entries.is_empty()
     }
 
-    pub fn push(&mut self, title: impl Into<String>, width: u32, height: u32, rgba: Vec<u8>) -> u64 {
+    pub fn push(
+        &mut self,
+        title: impl Into<String>,
+        width: u32,
+        height: u32,
+        rgba: impl Into<Arc<Vec<u8>>>,
+    ) -> u64 {
+        self.push_with_scale(title, width, height, rgba, 1.0)
+    }
+
+    pub fn push_with_scale(
+        &mut self,
+        title: impl Into<String>,
+        width: u32,
+        height: u32,
+        rgba: impl Into<Arc<Vec<u8>>>,
+        scale: f64,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         self.entries.push_front(HistoryEntry {
@@ -68,13 +204,33 @@ impl MemoryHistory {
             title: title.into(),
             width,
             height,
+            scale_factor: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
             captured_at: Local::now(),
-            rgba,
+            pixels: Arc::new(Mutex::new(Pixels::Raw(rgba.into()))),
         });
-        while self.entries.len() > self.limit {
-            self.entries.pop_back();
+        self.entries.truncate(self.limit);
+        self.trim_to_budget(HISTORY_BYTES);
+        if let Some(entry) = self.entries.get(HOT_ENTRIES) {
+            CompressionQueue::enqueue(&self.compressor, &entry.pixels);
         }
         id
+    }
+
+    fn trim_to_budget(&mut self, budget: usize) {
+        // Count queued images at their current size. Compression only shrinks
+        // storage. Always keep the latest capture, even if oversized on its own.
+        let mut retained = 0usize;
+        for (index, entry) in self.entries.iter().enumerate() {
+            retained = retained.saturating_add(entry.pixels.lock().unwrap().retained_bytes());
+            if retained > budget {
+                self.entries.truncate(index.max(1));
+                break;
+            }
+        }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &HistoryEntry> {
@@ -87,5 +243,121 @@ impl MemoryHistory {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.compressor.lock().unwrap().pending.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for_worker(history: &MemoryHistory) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while history.compressor.lock().unwrap().running {
+            assert!(Instant::now() < deadline, "history compression stalled");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn cold_clone_round_trips_after_clear_and_newest_two_share_buffers() {
+        let mut history = MemoryHistory::new(3);
+        let rgba = Arc::new([0, 25, 255, 128, 40, 0, 17, 0].repeat(2048));
+        let first = history.push_with_scale("first", 64, 64, rgba.clone(), 1.5);
+        let entry = history.get(first).cloned().unwrap();
+        assert!(Arc::ptr_eq(&entry.rgba().unwrap(), &rgba));
+        let second = history.push("second", 64, 64, rgba.clone());
+        let third = history.push("third", 64, 64, rgba.clone());
+        wait_for_worker(&history);
+
+        assert_eq!(
+            history.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [third, second, first]
+        );
+        assert_eq!(entry.scale_factor, 1.5);
+        assert!(entry.summary().starts_with("64×64 · "));
+        assert!(entry.pixels.lock().unwrap().retained_bytes() < rgba.len());
+        for hot in history.iter().take(2) {
+            assert_eq!(hot.scale_factor, 1.0);
+            assert!(Arc::ptr_eq(&hot.rgba().unwrap(), &rgba));
+        }
+
+        history.clear();
+        assert!(history.get(first).is_none());
+        let decoded = thread::spawn(move || entry.rgba()).join().unwrap().unwrap();
+        assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn keeps_original_buffer_if_encoding_would_grow_it() {
+        let mut history = MemoryHistory::new(3);
+        let rgba = Arc::new(vec![1, 2, 3, 4]);
+        let id = history.push("tiny", 1, 1, rgba.clone());
+        history.push("second", 1, 1, vec![0; 4]);
+        history.push("third", 1, 1, vec![0; 4]);
+        wait_for_worker(&history);
+        assert!(Arc::ptr_eq(
+            &history.get(id).unwrap().rgba().unwrap(),
+            &rgba
+        ));
+    }
+
+    #[test]
+    fn budget_counts_allocated_capacity_and_compressed_storage() {
+        let mut history = MemoryHistory::new(10);
+        let first = history.push("first", 64, 64, vec![0; 16384]);
+        let second = history.push("second", 1, 1, vec![0; 4]);
+        let mut oversized = Vec::with_capacity(1024);
+        oversized.extend([0; 4]);
+        let third = history.push("third", 1, 1, oversized);
+        wait_for_worker(&history);
+        history.trim_to_budget(2048);
+        assert_eq!(history.len(), 3);
+        history.trim_to_budget(1028);
+        assert!(history.get(first).is_none());
+        assert!(history.get(second).is_some());
+        history.trim_to_budget(32);
+        assert_eq!(history.len(), 1);
+        assert!(history.get(third).is_some());
+    }
+
+    #[test]
+    fn queued_jobs_are_bounded_and_do_not_pin_evicted_images() {
+        let mut history = MemoryHistory::new(usize::MAX);
+        // Simulate a busy worker so the burst and eviction are deterministic.
+        history.compressor.lock().unwrap().running = true;
+        let first = Arc::new(vec![0; 4]);
+        history.push("old", 1, 1, first.clone());
+        for _ in 0..MAX_ENTRIES {
+            history.push("new", 1, 1, vec![0; 4]);
+        }
+        assert_eq!(Arc::strong_count(&first), 1);
+        for _ in 0..MAX_ENTRIES {
+            history.push("new", 1, 1, vec![0; 4]);
+        }
+        assert_eq!(history.len(), MAX_ENTRIES);
+        assert!(history.compressor.lock().unwrap().pending.len() <= MAX_ENTRIES);
+        history.set_limit(0);
+        assert_eq!(history.len(), 1);
+        history.clear();
+        assert!(history.compressor.lock().unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn invalid_dimensions_and_corrupt_compression_fail_cleanly() {
+        let mut history = MemoryHistory::new(5);
+        let id = history.push_with_scale("bad", u32::MAX, u32::MAX, vec![], f64::NAN);
+        let entry = history.get(id).unwrap();
+        assert_eq!(entry.scale_factor, 1.0);
+        assert!(entry.rgba().is_none());
+        let id = history.push("short", 1, 1, vec![0; 3]);
+        let entry = history.get(id).unwrap();
+        assert!(entry.rgba().is_none());
+        *entry.pixels.lock().unwrap() = Pixels::Compressed {
+            data: Arc::new(vec![1, 2, 3]),
+            raw_len: 4,
+        };
+        assert!(entry.rgba().is_none());
     }
 }

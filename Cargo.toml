@@ -42,7 +42,6 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 tiny-skia = "0.12"
 softbuffer = "0.4"
-fontdue = "0.9"
 
 # Windowing, WebView, tray & hotkeys
 tao = "0.38"

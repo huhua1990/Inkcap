@@ -1,5 +1,6 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use inkcap_core::Point;
@@ -12,29 +13,25 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder, WindowId};
 
-#[cfg(target_os = "macos")]
-use tao::platform::macos::WindowExtMacOS;
-#[cfg(target_os = "windows")]
-use tao::platform::windows::WindowExtWindows;
+use inkcap_ui_web::window_native_ptr;
 
 /// Shottr-style floating preview thumbnail card (Screenshot 6).
 pub struct ThumbnailSession {
     pub window: Rc<Window>,
     pub surface: Surface<Rc<Window>, Rc<Window>>,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub img_w: u32,
     pub img_h: u32,
-    pub scale_factor: f64,
+    pub image_scale: f64,
     pub cursor: Point,
     pub layout: ThumbnailLayout,
     pub expires_at: Option<Instant>,
-    scratch_u32: Vec<u32>,
 }
 
 impl ThumbnailSession {
     pub fn open<T: 'static>(
         event_loop: &EventLoopWindowTarget<T>,
-        rgba: Vec<u8>,
+        rgba: Arc<Vec<u8>>,
         img_w: u32,
         img_h: u32,
         scale_factor: f64,
@@ -63,10 +60,8 @@ impl ThumbnailSession {
             .build(event_loop)
             .map_err(|e| format!("thumbnail window failed: {e}"))?;
 
-        #[cfg(target_os = "macos")]
-        configure_thumbnail_window(win.ns_window());
-        #[cfg(target_os = "windows")]
-        configure_thumbnail_window(win.hwnd() as *mut std::ffi::c_void);
+        // SAFETY: The window is owned by this UI thread and remains live for the call.
+        unsafe { configure_thumbnail_window(window_native_ptr(&win)) };
 
         let win_rc = Rc::new(win);
         let ctx = Context::new(win_rc.clone()).map_err(|e| format!("thumb ctx: {e}"))?;
@@ -83,11 +78,10 @@ impl ThumbnailSession {
             rgba,
             img_w,
             img_h,
-            scale_factor: scale_factor.max(1.0),
+            image_scale: scale_factor.max(1.0),
             cursor: Point::new(-1.0, -1.0),
             layout: ThumbnailLayout::compute(),
             expires_at,
-            scratch_u32: Vec::new(),
         };
         sess.redraw();
         Ok(sess)
@@ -99,7 +93,6 @@ impl ThumbnailSession {
 
     pub fn redraw(&mut self) {
         let sf = self.window.scale_factor().max(1.0);
-        self.scale_factor = sf;
         let (buf, layout) = render_thumbnail_card(
             &self.rgba,
             self.img_w,
@@ -115,14 +108,8 @@ impl ThumbnailSession {
         if let (Some(w), Some(h)) = (NonZeroU32::new(pw), NonZeroU32::new(ph)) {
             let _ = self.surface.resize(w, h);
         }
-        let needed = (pw as usize) * (ph as usize);
-        if self.scratch_u32.len() != needed {
-            self.scratch_u32.resize(needed, 0);
-        }
-        rgba_to_softbuffer_u32(&buf, &mut self.scratch_u32);
         if let Ok(mut target) = self.surface.buffer_mut() {
-            let n = target.len().min(self.scratch_u32.len());
-            target[..n].copy_from_slice(&self.scratch_u32[..n]);
+            rgba_to_softbuffer_u32(&buf, &mut target);
             let _ = target.present();
         }
     }

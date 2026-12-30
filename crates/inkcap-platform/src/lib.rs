@@ -33,12 +33,33 @@ pub enum ClipboardContent {
 
 pub trait ScreenCapturer: Send + Sync {
     fn capture_all_displays(&self) -> Result<Vec<DisplayFrame>, PlatformError>;
+
+    /// Capture the display under the pointer, falling back to the primary display.
+    fn capture_display_under_cursor(&self) -> Result<DisplayFrame, PlatformError>;
+
+    /// Return owned RGBA pixels, physical dimensions and scale for fullscreen capture.
+    fn capture_fullscreen_rgba(&self) -> Result<(Vec<u8>, u32, u32, f64), PlatformError> {
+        let frame = self.capture_display_under_cursor()?;
+        Ok((
+            frame.buffer.as_slice().to_vec(),
+            frame.physical_width,
+            frame.physical_height,
+            frame.scale_factor,
+        ))
+    }
+
+    /// Repeat a capture on the original DisplayFrame::id. A disconnected display is an error.
+    fn capture_display_by_id(&self, display_id: u32) -> Result<DisplayFrame, PlatformError>;
+
+    /// Return the active window's RGBA bytes, physical width, physical height and scale.
+    fn capture_active_window(&self) -> Result<(Vec<u8>, u32, u32, f64), PlatformError>;
 }
 
 pub trait WindowEnumerator: Send + Sync {
     fn list_visible_windows(&self) -> Result<Vec<WindowRect>, PlatformError>;
 }
 
+/// Synchronous recognition. Call from a worker to keep the UI responsive.
 pub trait NativeOcr: Send + Sync {
     fn recognize_text(&self, rgba: &[u8], width: u32, height: u32) -> Result<String, PlatformError>;
 
@@ -63,6 +84,17 @@ pub trait NativeOcr: Send + Sync {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn ocr_input(rgba: &[u8], width: u32, height: u32) -> Result<&[u8], PlatformError> {
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|&len| len > 0)
+        .ok_or_else(|| PlatformError::Ocr("invalid image dimensions".into()))?;
+    rgba.get(..len)
+        .ok_or_else(|| PlatformError::Ocr("invalid RGBA buffer".into()))
+}
+
 pub trait ClipboardService: Send + Sync {
     fn write_image(&self, rgba: &[u8], width: u32, height: u32) -> Result<(), PlatformError>;
     fn write_text(&self, text: &str) -> Result<(), PlatformError>;
@@ -83,45 +115,55 @@ pub fn ensure_edit_menu(activate_app: bool) {
 }
 
 /// Platform-specific native window styling hooks (no-op on unsupported platforms).
-pub fn configure_overlay_window(native_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_overlay_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
-    macos::configure_overlay_window(native_window_ptr);
+    unsafe { macos::configure_overlay_window(native_window_ptr) };
     #[cfg(target_os = "windows")]
     windows::configure_overlay_window(native_window_ptr);
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = native_window_ptr;
 }
 
-pub fn configure_pin_window(native_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_pin_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
-    macos::configure_pin_window(native_window_ptr);
+    unsafe { macos::configure_pin_window(native_window_ptr) };
     #[cfg(target_os = "windows")]
     windows::configure_pin_window(native_window_ptr);
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = native_window_ptr;
 }
 
-pub fn set_window_alpha(native_window_ptr: *mut c_void, alpha: f64) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn set_window_alpha(native_window_ptr: *mut c_void, alpha: f64) {
     #[cfg(target_os = "macos")]
-    macos::set_window_alpha(native_window_ptr, alpha);
+    unsafe { macos::set_window_alpha(native_window_ptr, alpha) };
     #[cfg(target_os = "windows")]
     windows::set_window_alpha(native_window_ptr, alpha);
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = (native_window_ptr, alpha);
 }
 
-pub fn configure_editor_window(native_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_editor_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
-    macos::configure_editor_window(native_window_ptr);
+    unsafe { macos::configure_editor_window(native_window_ptr) };
     #[cfg(target_os = "windows")]
     windows::configure_editor_window(native_window_ptr);
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = native_window_ptr;
 }
 
-pub fn configure_thumbnail_window(native_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_thumbnail_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
-    macos::configure_thumbnail_window(native_window_ptr);
+    unsafe { macos::configure_thumbnail_window(native_window_ptr) };
     #[cfg(target_os = "windows")]
     windows::configure_thumbnail_window(native_window_ptr);
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
@@ -135,9 +177,11 @@ pub fn configure_standard_dark_titlebar(native_window_ptr: *mut c_void) {
     let _ = native_window_ptr;
 }
 
-pub fn set_window_topmost(native_window_ptr: *mut c_void, topmost: bool) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn set_window_topmost(native_window_ptr: *mut c_void, topmost: bool) {
     #[cfg(target_os = "macos")]
-    macos::set_window_topmost(native_window_ptr, topmost);
+    unsafe { macos::set_window_topmost(native_window_ptr, topmost) };
     #[cfg(target_os = "windows")]
     windows::set_window_topmost(native_window_ptr, topmost);
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
@@ -322,15 +366,16 @@ pub enum KeyMonitorEvent {
     Chars(String),
 }
 
-#[cfg(feature = "clipboard")]
+/// Compare this value before and after background work to detect clipboard changes.
 pub fn pasteboard_change_count() -> i64 {
     #[cfg(target_os = "macos")]
     {
-        return macos::clipboard_ext::pasteboard_change_count();
+        return macos::pasteboard_change_count();
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::clipboard_ext::pasteboard_change_count();
+        use ::windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+        return unsafe { GetClipboardSequenceNumber() as i64 };
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     0
@@ -450,9 +495,11 @@ pub fn activate_app_by_pid(pid: i32) -> bool {
 }
 
 #[cfg(feature = "clipboard")]
-pub fn configure_clipboard_panel_window(native_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_clipboard_panel_window(native_window_ptr: *mut c_void) {
     #[cfg(target_os = "macos")]
-    macos::clipboard_ext::configure_clipboard_panel_window(native_window_ptr);
+    unsafe { macos::clipboard_ext::configure_clipboard_panel_window(native_window_ptr) };
     #[cfg(target_os = "windows")]
     windows::configure_clipboard_panel_window(native_window_ptr);
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]

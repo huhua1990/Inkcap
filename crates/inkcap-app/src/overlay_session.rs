@@ -15,10 +15,7 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder, WindowId};
 
-#[cfg(target_os = "macos")]
-use tao::platform::macos::WindowExtMacOS;
-#[cfg(target_os = "windows")]
-use tao::platform::windows::WindowExtWindows;
+use inkcap_ui_web::window_native_ptr;
 
 /// Active capture overlay across one or more displays.
 /// Dropping this struct closes all overlay windows and unmaps every `MmapFrameBuffer`.
@@ -42,7 +39,7 @@ impl OverlaySession {
     pub fn open<T: 'static>(
         event_loop: &EventLoopWindowTarget<T>,
         frames: Vec<DisplayFrame>,
-        last_selection: Option<Rect>,
+        last_selection: Option<(u32, Rect)>,
         color_fmt: ColorCopyFormat,
         show_magnifier: bool,
         text_renderer: &TextRenderer,
@@ -62,7 +59,7 @@ impl OverlaySession {
     pub fn open_with_purpose<T: 'static>(
         event_loop: &EventLoopWindowTarget<T>,
         frames: Vec<DisplayFrame>,
-        last_selection: Option<Rect>,
+        last_selection: Option<(u32, Rect)>,
         purpose: OverlayPurpose,
         color_fmt: ColorCopyFormat,
         show_magnifier: bool,
@@ -97,10 +94,8 @@ impl OverlaySession {
                 .build(event_loop)
                 .map_err(|e| format!("overlay window failed: {e}"))?;
 
-            #[cfg(target_os = "macos")]
-            configure_overlay_window(win.ns_window());
-            #[cfg(target_os = "windows")]
-            configure_overlay_window(win.hwnd() as *mut std::ffi::c_void);
+            // SAFETY: The window is owned by this UI thread and remains live for the call.
+            unsafe { configure_overlay_window(window_native_ptr(&win)) };
 
             let win_rc = Rc::new(win);
             let ctx = Context::new(win_rc.clone()).map_err(|e| format!("softbuffer ctx: {e}"))?;
@@ -112,7 +107,7 @@ impl OverlaySession {
 
             let state = CaptureStateMachine::new(
                 Rect::new(0.0, 0.0, logical.w, logical.h),
-                last_selection,
+                last_selection.filter(|(id, _)| *id == frame.id).map(|(_, rect)| rect),
             );
             let mut disp = DisplayOverlay {
                 window: win_rc,
@@ -126,13 +121,14 @@ impl OverlaySession {
             displays.push(disp);
         }
 
-        if let Some(first) = displays.first() {
-            first.window.set_focus();
+        let active_display = displays.iter().position(|d| d.state.selection.is_some()).unwrap_or(0);
+        if let Some(active) = displays.get(active_display) {
+            active.window.set_focus();
         }
 
         Ok(Self {
             displays,
-            active_display: 0,
+            active_display,
             last_windows: Vec::new(),
             purpose,
         })
@@ -169,10 +165,11 @@ impl OverlaySession {
     }
 
     pub fn export_active(
-        &self,
+        &mut self,
         text_renderer: &TextRenderer,
     ) -> Option<(Vec<u8>, u32, u32, Rect)> {
-        let disp = self.displays.get(self.active_display)?;
+        let disp = self.displays.get_mut(self.active_display)?;
+        disp.state.commit_text_input();
         let sel = disp.state.selection?;
         let (rgba, w, h) = export_selection_rgba(&disp.frame, sel, &disp.state.scene, text_renderer);
         Some((rgba, w, h, sel))

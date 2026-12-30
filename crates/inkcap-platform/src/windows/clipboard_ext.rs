@@ -9,7 +9,7 @@ use image::{ImageFormat, RgbaImage};
 use windows::core::{w, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HGLOBAL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    CloseClipboard, EmptyClipboard, GetClipboardData,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
@@ -81,9 +81,7 @@ fn viewer_ignore_format_id() -> u32 {
     *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")) })
 }
 
-pub fn pasteboard_change_count() -> i64 {
-    unsafe { GetClipboardSequenceNumber() as i64 }
-}
+pub use crate::pasteboard_change_count;
 
 unsafe fn is_concealed_locked() -> bool {
     if IsClipboardFormatAvailable(exclude_monitor_format_id()).is_ok()

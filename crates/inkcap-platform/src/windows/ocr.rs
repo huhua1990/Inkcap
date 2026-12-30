@@ -3,7 +3,8 @@ use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
 use crate::PlatformError;
 
@@ -14,30 +15,27 @@ pub fn recognize_text(
     primary_lang: &str,
     remove_line_breaks: bool,
 ) -> Result<String, PlatformError> {
-    let expected = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| PlatformError::Ocr("image dimensions overflow".into()))?;
-    if rgba.len() < expected || width == 0 || height == 0 {
-        return Err(PlatformError::Ocr("invalid RGBA buffer".into()));
-    }
-
-    let bytes = rgba[..expected].to_vec();
-    let lang_owned = primary_lang.to_string();
-
-    // Run WinRT OCR on a clean MTA worker thread so we never clash with tao's STA UI thread.
-    let raw_text = std::thread::spawn(move || -> Result<String, PlatformError> {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let rgba = crate::ocr_input(rgba, width, height)?;
+    // Borrow the worker's image directly. Only STA callers (e.g. tao) need another thread.
+    let recognize = || run_winrt_ocr(rgba, width, height, primary_lang);
+    let raw_text = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+        Ok(()) => {
+            let _apartment = WinRtApartment;
+            recognize()
         }
-        let res = run_winrt_ocr(&bytes, width, height, &lang_owned);
-        unsafe {
-            CoUninitialize();
-        }
-        res
-    })
-    .join()
-    .map_err(|_| PlatformError::Ocr("OCR worker thread panicked".into()))??;
+        Err(error) if error.code() == RPC_E_CHANGED_MODE => std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
+                        .map_err(|e| PlatformError::Ocr(format!("RoInitialize: {e}")))?;
+                    let _apartment = WinRtApartment;
+                    recognize()
+                })
+                .join()
+                .map_err(|_| PlatformError::Ocr("OCR worker thread panicked".into()))?
+        }),
+        Err(error) => Err(PlatformError::Ocr(format!("RoInitialize: {error}"))),
+    }?;
 
     let text = if remove_line_breaks {
         raw_text
@@ -50,6 +48,15 @@ pub fn recognize_text(
         raw_text
     };
     Ok(text)
+}
+
+// Each successful RoInitialize, including S_FALSE, must be balanced on the same thread.
+struct WinRtApartment;
+
+impl Drop for WinRtApartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() }
+    }
 }
 
 fn run_winrt_ocr(
@@ -65,6 +72,7 @@ fn run_winrt_ocr(
     let buffer = writer
         .DetachBuffer()
         .map_err(|e| PlatformError::Ocr(format!("DetachBuffer: {e}")))?;
+    drop(writer);
 
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
         &buffer,
@@ -73,6 +81,7 @@ fn run_winrt_ocr(
         height as i32,
     )
     .map_err(|e| PlatformError::Ocr(format!("SoftwareBitmap: {e}")))?;
+    drop(buffer);
 
     let engine = create_ocr_engine(primary_lang)?;
     let async_op = engine

@@ -8,7 +8,6 @@ type KeyCallback = extern "C" fn(kind: u8, utf8_chars: *const c_char, ctx: *mut 
 extern "C" {
     fn inkcap_macos_free_str(ptr: *mut c_char);
     fn inkcap_macos_free_bytes(ptr: *mut u8);
-    fn inkcap_macos_pasteboard_change_count() -> i64;
     fn inkcap_macos_pasteboard_is_concealed() -> bool;
     fn inkcap_macos_frontmost_app_info(pid_out: *mut i32, bundle_id_out: *mut *mut c_char) -> *mut c_char;
     fn inkcap_macos_activate_app_by_pid(pid: i32) -> bool;
@@ -70,9 +69,7 @@ fn take_c_string_opt(ptr: *mut c_char) -> Option<String> {
     }
 }
 
-pub fn pasteboard_change_count() -> i64 {
-    unsafe { inkcap_macos_pasteboard_change_count() }
-}
+pub use crate::pasteboard_change_count;
 
 pub fn read_pasteboard_snapshot(max_image_bytes: usize) -> PasteboardSnapshot {
     if unsafe { inkcap_macos_pasteboard_is_concealed() } {
@@ -160,7 +157,9 @@ pub fn activate_app_by_pid(pid: i32) -> bool {
     unsafe { inkcap_macos_activate_app_by_pid(pid) }
 }
 
-pub fn configure_clipboard_panel_window(ns_window_ptr: *mut c_void) {
+/// # Safety
+/// The handle must belong to a live native window on the calling UI thread.
+pub unsafe fn configure_clipboard_panel_window(ns_window_ptr: *mut c_void) {
     unsafe { inkcap_macos_configure_clipboard_panel_window(ns_window_ptr) };
 }
 

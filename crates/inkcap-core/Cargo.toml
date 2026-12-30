@@ -15,6 +15,7 @@ toml.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+miniz_oxide = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

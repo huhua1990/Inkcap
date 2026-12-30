@@ -1,18 +1,17 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::image_jobs::Screenshot;
 
 use inkcap_platform::{configure_pin_window, set_window_alpha};
-use inkcap_render::rgba_to_softbuffer_u32;
 use muda::{Menu, MenuItem, PredefinedMenuItem};
 use softbuffer::{Context, Surface};
 use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder, WindowId};
 
-#[cfg(target_os = "macos")]
-use tao::platform::macos::WindowExtMacOS;
-#[cfg(target_os = "windows")]
-use tao::platform::windows::WindowExtWindows;
+use inkcap_ui_web::window_native_ptr;
 
 pub const PIN_CTX_COPY: &str = "pin_ctx_copy";
 pub const PIN_CTX_SAVE: &str = "pin_ctx_save";
@@ -25,14 +24,14 @@ pub struct PinItem {
     pub id: u64,
     pub window: Rc<Window>,
     pub surface: Surface<Rc<Window>, Rc<Window>>,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
+    pub image_scale: f64,
     pub width: u32,
     pub height: u32,
     pub base_logical_w: f64,
     pub base_logical_h: f64,
     pub scale: f64,
     pub alpha: f64,
-    pub is_text: bool,
     pub text_content: Option<String>,
 }
 
@@ -45,21 +44,17 @@ impl PinItem {
             let _ = self.surface.resize(nz_w, nz_h);
         }
 
-        let mut scaled = vec![0u8; (tw as usize) * (th as usize) * 4];
-        for y in 0..th {
-            let sy = ((y as f64 / th as f64) * self.height as f64) as u32;
-            let sy = sy.min(self.height.saturating_sub(1));
-            for x in 0..tw {
-                let sx = ((x as f64 / tw as f64) * self.width as f64) as u32;
-                let sx = sx.min(self.width.saturating_sub(1));
-                let sidx = (sy * self.width + sx) as usize * 4;
-                let didx = (y * tw + x) as usize * 4;
-                scaled[didx..didx + 4].copy_from_slice(&self.rgba[sidx..sidx + 4]);
-            }
-        }
-
         if let Ok(mut buf) = self.surface.buffer_mut() {
-            rgba_to_softbuffer_u32(&scaled, &mut buf);
+            let columns: Vec<_> = (0..tw)
+                .map(|x| (x as usize * self.width as usize / tw as usize) * 4)
+                .collect();
+            for (y, row) in buf.chunks_exact_mut(tw as usize).enumerate() {
+                let sy = y * self.height as usize / th as usize;
+                let source = &self.rgba[sy * self.width as usize * 4..];
+                for (dest, &x) in row.iter_mut().zip(&columns) {
+                    *dest = u32::from_be_bytes([0, source[x], source[x + 1], source[x + 2]]);
+                }
+            }
             let _ = buf.present();
         }
     }
@@ -69,30 +64,26 @@ impl PinItem {
         let lw = (self.base_logical_w * self.scale).max(80.0);
         let lh = (self.base_logical_h * self.scale).max(60.0);
         self.window.set_inner_size(LogicalSize::new(lw, lh));
-        self.render();
+        self.window.request_redraw();
     }
 
     pub fn adjust_alpha(&mut self, delta: f64) {
         self.alpha = (self.alpha + delta).clamp(0.2, 1.0);
-        #[cfg(target_os = "macos")]
-        set_window_alpha(self.window.ns_window(), self.alpha);
-        #[cfg(target_os = "windows")]
-        set_window_alpha(self.window.hwnd() as *mut std::ffi::c_void, self.alpha);
+        // SAFETY: The window is owned by this UI thread and remains live for the call.
+        unsafe { set_window_alpha(window_native_ptr(&self.window), self.alpha) };
     }
 
     pub fn reset_alpha(&mut self) {
         self.alpha = 1.0;
-        #[cfg(target_os = "macos")]
-        set_window_alpha(self.window.ns_window(), 1.0);
-        #[cfg(target_os = "windows")]
-        set_window_alpha(self.window.hwnd() as *mut std::ffi::c_void, 1.0);
+        // SAFETY: The window is owned by this UI thread and remains live for the call.
+        unsafe { set_window_alpha(window_native_ptr(&self.window), 1.0) };
     }
 
     pub fn show_context_menu(&self) {
         let menu = Menu::new();
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_COPY, "复制内容", true, None));
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_SAVE, "另存为…", true, None));
-        if !self.is_text {
+        if self.text_content.is_none() {
             let _ = menu.append(&MenuItem::with_id(PIN_CTX_OCR, "系统 OCR 提取", true, None));
             let _ = menu.append(&MenuItem::with_id(PIN_CTX_AI, "✦ 问 AI", true, None));
         }
@@ -103,17 +94,15 @@ impl PinItem {
         #[cfg(target_os = "macos")]
         unsafe {
             use muda::ContextMenu;
-            let ns_win = self.window.ns_window();
             let _ = menu.show_context_menu_for_nsview(
                 raw_window_handle_view(&self.window),
                 None,
             );
-            let _ = ns_win;
         }
         #[cfg(target_os = "windows")]
         unsafe {
             use muda::ContextMenu;
-            let _ = menu.show_context_menu_for_hwnd(self.window.hwnd() as isize, None);
+            let _ = menu.show_context_menu_for_hwnd(window_native_ptr(&self.window) as isize, None);
         }
     }
 }
@@ -149,12 +138,9 @@ impl PinManager {
     pub fn add_pin<T: 'static>(
         &mut self,
         event_loop: &EventLoopWindowTarget<T>,
-        rgba: Vec<u8>,
-        width: u32,
-        height: u32,
+        image: Screenshot,
         base_logical_w: f64,
         base_logical_h: f64,
-        is_text: bool,
         text_content: Option<String>,
     ) -> Result<u64, String> {
         let id = self.next_id;
@@ -168,10 +154,8 @@ impl PinManager {
             .build(event_loop)
             .map_err(|e| format!("pin window failed: {e}"))?;
 
-        #[cfg(target_os = "macos")]
-        configure_pin_window(win.ns_window());
-        #[cfg(target_os = "windows")]
-        configure_pin_window(win.hwnd() as *mut std::ffi::c_void);
+        // SAFETY: The window is owned by this UI thread and remains live for the call.
+        unsafe { configure_pin_window(window_native_ptr(&win)) };
 
         let win_rc = Rc::new(win);
         let ctx = Context::new(win_rc.clone()).map_err(|e| format!("pin softbuffer ctx: {e}"))?;
@@ -182,14 +166,14 @@ impl PinManager {
             id,
             window: win_rc,
             surface,
-            rgba,
-            width,
-            height,
+            rgba: image.rgba,
+            image_scale: image.scale,
+            width: image.width,
+            height: image.height,
             base_logical_w,
             base_logical_h,
             scale: 1.0,
             alpha: 1.0,
-            is_text,
             text_content,
         };
         item.render();

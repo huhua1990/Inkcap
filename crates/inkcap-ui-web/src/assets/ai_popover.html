@@ -6,6 +6,7 @@
 <title>Inkcap AI</title>
 <style>
   :root {
+    color-scheme: light dark;
     --bg: #ffffff;
     --toolbar: #f5f5f7;
     --card: #f2f2f5;
@@ -16,14 +17,14 @@
     --hairline: rgba(0, 0, 0, 0.075);
     --text: #1d1d1f;
     --muted: #6e6e73;
-    --accent: #007aff;
-    --accent-hover: #0066d6;
+    --accent: #0965cf;
+    --accent-hover: #0957b2;
     --local-bg: rgba(52, 199, 89, 0.14);
     --local-fg: #1f7a34;
     --cloud-bg: rgba(0, 122, 255, 0.12);
-    --cloud-fg: #007aff;
+    --cloud-fg: #095fbe;
     --code-bg: #15171c;
-    --red: #ff3b30;
+    --red: #ba342b;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -36,34 +37,39 @@
       --border: rgba(255, 255, 255, 0.11);
       --hairline: rgba(255, 255, 255, 0.08);
       --text: #f5f5f7;
-      --muted: #98989d;
-      --accent: #0a84ff;
-      --accent-hover: #2d96ff;
+      --muted: #afb2bd;
+      --accent: #166cd0;
+      --accent-hover: #1e7be5;
       --local-bg: rgba(48, 209, 88, 0.16);
       --local-fg: #30d158;
       --cloud-bg: rgba(10, 132, 255, 0.20);
       --cloud-fg: #64b5ff;
       --code-bg: #111216;
-      --red: #ff453a;
+      --red: #ff908a;
     }
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; height: 100%;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
     background: var(--bg); color: var(--text);
     display: flex; flex-direction: column; overflow: hidden;
     -webkit-font-smoothing: antialiased;
   }
+  button, textarea { font-family: inherit; }
+  button:focus-visible { outline: 2px solid var(--cloud-fg); outline-offset: -2px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .head, .seg-bar, .foot, .head-acts { flex-shrink: 0; }
   .head {
-    height: 44px; padding: 0 12px; background: var(--toolbar);
+    height: 46px; padding: 0 16px; background: var(--toolbar);
     border-bottom: 0.5px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
   .badge {
-    display: inline-flex; align-items: center; gap: 5px;
     padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
   }
+  #modelSub, .badge { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .badge { flex-shrink: 0; max-width: 100%; }
   .badge.local { background: var(--local-bg); color: var(--local-fg); }
   .badge.cloud { background: var(--cloud-bg); color: var(--cloud-fg); }
   .head-acts { display: inline-flex; align-items: center; gap: 5px; }
@@ -76,7 +82,7 @@
   .icon-btn.close:hover { background: rgba(255, 59, 48, 0.14); color: var(--red); }
 
   .seg-bar {
-    padding: 8px 14px; border-bottom: 0.5px solid var(--hairline);
+    padding: 10px 16px; border-bottom: 0.5px solid var(--hairline);
     display: flex; align-items: center; justify-content: space-between;
   }
   .tabs {
@@ -85,33 +91,61 @@
   }
   .tab {
     border: none; background: transparent; color: var(--muted);
-    padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 500;
+    padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 500;
     cursor: pointer; white-space: nowrap;
   }
+  .tab:hover { color: var(--text); }
   .tab.active {
     background: var(--surface); color: var(--text);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
   }
+  .conversation { flex: 1; min-height: 0; position: relative; }
   .body {
-    flex: 1; padding: 14px 18px; overflow-y: auto; font-size: 13px; line-height: 1.65;
+    height: 100%; padding: 18px 20px; overflow-y: auto; overflow-anchor: none;
+    font-size: 14px; line-height: 1.65; overflow-wrap: anywhere;
   }
   .q-bubble {
-    display: inline-block; padding: 6px 11px; border-radius: 10px 10px 3px 10px;
-    background: var(--cloud-bg); font-size: 12px; margin-bottom: 10px;
+    width: fit-content; max-width: 88%; margin: 0 0 15px auto; padding: 8px 13px;
+    border-radius: 13px 13px 4px 13px; white-space: pre-wrap;
+    background: var(--cloud-bg); font-size: 13px;
   }
-  .msg { margin-bottom: 14px; white-space: pre-wrap; word-break: break-word; }
+  .msg { white-space: pre-wrap; }
+  .msg blockquote {
+    margin: 0; padding-left: 12px; color: var(--muted); border-left: 3px solid var(--border);
+  }
+  .table-wrap { overflow-x: auto; margin: 8px 0; }
+  .msg table { border-collapse: collapse; font-size: 13px; width: 100%; text-align: left; }
+  .msg th, .msg td { padding: 6px 10px; min-width: 72px; border: 1px solid var(--border); }
+  .msg th { background: var(--toolbar); }
+  .msg .heading { font-size: 1.12em; font-weight: 650; }
+  .msg code {
+    font: .9em "SF Mono", Consolas, monospace; background: var(--card);
+    padding: 2px 4px; border-radius: 4px;
+  }
+  .code-block { margin: 8px 0; background: var(--code-bg); color: #e7ebf1; border-radius: 9px; }
+  .code-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 5px 10px; background: rgba(255,255,255,.06); font-size: 11px;
+  }
   .msg pre {
-    background: var(--code-bg); color: #e5e7eb; padding: 11px 13px; border-radius: 8px;
-    overflow-x: auto; font-family: "SF Mono", Menlo, monospace; font-size: 11.2px;
-    white-space: pre; line-height: 1.56;
+    margin: 0; padding: 11px 13px; overflow-x: auto;
+    font: 12px/1.6 "SF Mono", Consolas, monospace; white-space: pre;
   }
   .copy-mini {
-    float: right; border: 0.5px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.08);
-    color: #fff; font-size: 10px; padding: 2px 7px; border-radius: 5px; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 4px;
+    border: none; background: rgba(255,255,255,.09); color: #fff;
+    font-size: 11px; padding: 3px 8px; border-radius: 5px; cursor: pointer;
   }
+  .copy-mini:hover { background: rgba(255,255,255,.18); }
+  .response-actions { display: flex; gap: 4px; margin: 7px 0 18px -7px; }
+  .response-actions:last-child { margin-bottom: 0; }
+  #jump {
+    position: absolute; bottom: 10px; right: 20px; background: var(--surface);
+    color: var(--cloud-fg); border-color: var(--border); border-radius: 12px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.12);
+  }
+  [hidden] { display: none !important; }
   .err {
-    padding: 9px 12px; border-radius: 8px;
+    padding: 9px 12px; margin-top: 6px; border-radius: 8px;
     background: rgba(255,59,48,0.14); color: var(--red); font-size: 12px;
   }
   .caret {
@@ -120,17 +154,22 @@
   }
   @keyframes blink { 50% { opacity: 0; } }
   .foot {
-    padding: 9px 14px; background: var(--toolbar); border-top: 0.5px solid var(--border);
-    display: flex; gap: 7px; align-items: center;
+    padding: 10px 16px 13px; background: var(--toolbar); border-top: 1px solid var(--border);
   }
+  .context {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; font-size: 11px; color: var(--muted); margin-bottom: 8px;
+  }
+  #contextLabel { font-weight: 500; color: var(--text); }
+  .composer { display: flex; gap: 10px; align-items: flex-end; }
   .input {
-    flex: 1; height: 32px; padding: 0 11px; border-radius: 7px;
-    border: 0.5px solid var(--border); background: var(--input); color: var(--text); font-size: 12.5px;
-    outline: none;
+    flex: 1; min-width: 0; height: 36px; max-height: min(112px, 26vh); padding: 7px 11px;
+    border-radius: 9px; border: 1px solid var(--border); background: var(--input);
+    color: var(--text); font-size: 13px; line-height: 20px; resize: none; outline: none;
   }
-  .input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--cloud-bg); }
+  .input:focus { border-color: var(--cloud-fg); box-shadow: 0 0 0 3px var(--cloud-bg); }
   .btn {
-    height: 32px; padding: 0 12px; border-radius: 7px; border: none;
+    height: 36px; padding: 0 15px; border-radius: 7px; border: none;
     background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;
     display: inline-flex; align-items: center; gap: 5px;
   }
@@ -157,140 +196,323 @@
   <div class="seg-bar">
     <div class="tabs" id="tabs"></div>
   </div>
-  <div class="body" id="body"></div>
+  <div class="conversation">
+    <div class="body" id="body" tabindex="0" aria-label="对话记录"></div>
+    <button type="button" class="icon-btn" id="jump" hidden>回到最新 ↓</button>
+  </div>
   <form class="foot" id="followForm">
-    <input class="input" id="followInput" placeholder="继续围绕截图追问…（回车发送）" />
-    <button type="button" class="btn stop" id="stopBtn" style="display:none">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
-      停止
-    </button>
-    <button type="submit" class="btn" id="sendBtn">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4Z"/></svg>
-      发送
-    </button>
+    <div class="context">
+      <span id="contextLabel">随追问附带当前截图</span>
+      <span>Enter 发送 · Shift + Enter 换行</span>
+    </div>
+    <div class="composer">
+      <textarea rows="1" class="input" id="followInput" aria-label="追问" placeholder="继续围绕截图追问…"></textarea>
+      <button type="button" class="btn stop" id="stopBtn" hidden>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
+        停止
+      </button>
+      <button type="submit" class="btn" id="sendBtn">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4Z"/></svg>
+        发送
+      </button>
+    </div>
   </form>
 <script>
   const sendIpc = (msg) => {
     if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
   };
 
-  let rawBuffer = "";
-  let lastDoneText = "";
-  let activeRespEl = null;
+  const body = document.getElementById("body");
+  const input = document.getElementById("followInput");
+  const jump = document.getElementById("jump");
+  const copyLatest = document.getElementById("copyAllBtn");
+  const send = document.getElementById("sendBtn");
+  const stop = document.getElementById("stopBtn");
+  let active = null;
+  let latest = "";
+  let nextRequest = null;
+  let frame = null;
+  copyLatest.disabled = true;
 
-  function esc(s) {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  function element(tag, className, text) {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
   }
 
-  function renderLightMd(md) {
-    const parts = md.split(/```([\w-]*)\n?/g);
-    let html = "";
-    for (let i = 0; i < parts.length; i++) {
-      if (i % 2 === 0) {
-        html += esc(parts[i])
-          .replace(/`([^`]+)`/g, "<code>$1</code>")
-          .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  function copyText(button, text) {
+    if (!text || button.disabled) return;
+    sendIpc({ action: "copy_text", text });
+    const label = button.lastChild;
+    const original = label.textContent;
+    button.disabled = true;
+    label.textContent = "已复制";
+    setTimeout(() => {
+      label.textContent = original;
+      button.disabled = false;
+    }, 1200);
+  }
+
+  // Only parse closed lines. The unfinished line is a single append-only text node.
+  function formatLine(line) {
+    const fragment = document.createDocumentFragment();
+    let target = fragment;
+    if (/^#{1,6}\s/.test(line)) {
+      target = element("strong", "heading");
+      fragment.append(target);
+      line = line.replace(/^#{1,6}\s+/, "");
+    } else {
+      line = line.replace(/^(\s*)[-*+]\s+/, "$1• ");
+    }
+    let offset = 0;
+    for (const match of line.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*/g)) {
+      target.append(line.slice(offset, match.index));
+      target.append(match[1] ? element("code", "", match[1]) : element("strong", "", match[2]));
+      offset = match.index + match[0].length;
+    }
+    target.append(line.slice(offset));
+    return fragment;
+  }
+
+  function tableRow(cells, tag) {
+    const row = document.createElement("tr");
+    for (const value of cells) {
+      const cell = document.createElement(tag);
+      cell.append(formatLine(value));
+      row.append(cell);
+    }
+    return row;
+  }
+
+  function appendLine(line, newline) {
+    const { tail, header, table } = active;
+    active.header = null;
+    const trimmed = line.trim();
+    if (trimmed.startsWith(">")) {
+      active.table = null;
+      const quote = document.createElement("blockquote");
+      quote.append(formatLine(trimmed.replace(/^> ?/, "")));
+      tail.before(quote);
+      return;
+    }
+    // Confirm a table only when its separator follows a candidate header.
+    if (trimmed.includes("|")) {
+      const cells = trimmed.replace(/^\||\|$/g, "").split(/(?<!\\)\|/)
+        .map(cell => cell.trim().replace(/\\\|/g, "|"));
+      if (table && cells.length === table.columns) {
+        table.body.append(tableRow(cells, "td"));
+        return;
+      }
+      if (header && cells.length === header.cells.length &&
+          cells.every(cell => /^:?-{3,}:?$/.test(cell))) {
+        const wrap = element("div", "table-wrap");
+        const grid = document.createElement("table");
+        grid.createTHead().append(tableRow(header.cells, "th"));
+        active.table = { body: grid.createTBody(), columns: cells.length };
+        wrap.append(grid);
+        header.node.replaceWith(wrap);
+        return;
+      }
+      const node = document.createElement("span");
+      node.append(formatLine(line), newline);
+      active.header = { cells, node };
+      tail.before(node);
+    } else {
+      tail.before(formatLine(line), newline);
+    }
+    active.table = null;
+  }
+
+  function beginCode(language) {
+    active.header = active.table = null;
+    const block = element("div", "code-block");
+    const head = element("div", "code-head", language);
+    const button = element("button", "copy-mini", "复制代码");
+    const code = element("pre", "");
+    button.onclick = () => copyText(button, code.textContent);
+    head.append(button);
+    block.append(head, code);
+    active.tail.before(block);
+    active.code = code;
+  }
+
+  function commitLine(newline) {
+    const { tail, code } = active;
+    const line = tail.data.replace(/\r$/, "");
+    tail.data = "";
+    if (code) {
+      if (/^\s*`{3,}\s*$/.test(line)) {
+        active.code = null;
       } else {
-        const nextCode = parts[i + 1] || "";
-        const b64 = btoa(unescape(encodeURIComponent(nextCode)));
-        html += `<pre><button class="copy-mini" data-code="${b64}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制代码</button>${esc(nextCode)}</pre>`;
-        i++;
+        tail.before(line + newline);
+      }
+    } else if (/^\s*`{3,}[^`]*$/.test(line)) {
+      beginCode(line.replace(/^\s*`+/, "").trim());
+    } else {
+      appendLine(line, newline);
+    }
+    const parent = active.code || active.message;
+    if (tail.parentNode !== parent) parent.append(tail, active.caret);
+  }
+
+  function nearBottom() {
+    return body.scrollHeight - body.scrollTop - body.clientHeight <= 24;
+  }
+
+  function scrollToLatest() {
+    body.scrollTop = body.scrollHeight;
+    jump.hidden = true;
+  }
+  body.onscroll = () => { jump.hidden = nearBottom(); };
+  jump.onclick = scrollToLatest;
+
+  function flush(final = false) {
+    const { tail, pending } = active;
+    if (pending && !active.text && !latest) copyLatest.disabled = false;
+    active.text += pending;
+    active.pending = "";
+    let start = 0;
+    let end;
+    while ((end = pending.indexOf("\n", start)) !== -1) {
+      tail.appendData(pending.slice(start, end));
+      commitLine("\n");
+      start = end + 1;
+    }
+    tail.appendData(pending.slice(start));
+    if (final && tail.length) commitLine("");
+  }
+
+  function paint() {
+    frame = null;
+    const follow = nearBottom();
+    flush();
+    if (follow) scrollToLatest();
+  }
+
+  function requestReply(request) {
+    nextRequest = request;
+    if (request.action === "select_preset") {
+      for (const tab of document.querySelectorAll(".tab")) {
+        tab.classList.toggle("active", tab.dataset.id === request.preset_id);
       }
     }
-    return html;
+    sendIpc(request);
+  }
+
+  function responseActions(text, request, failed) {
+    const actions = element("div", "response-actions");
+    if (text) {
+      const copy = element("button", "icon-btn", "复制回复");
+      copy.onclick = () => copyText(copy, text);
+      actions.append(copy);
+    }
+    const retry = element("button", "icon-btn", failed ? "重试" : "重新生成");
+    retry.onclick = () => requestReply(request);
+    actions.append(retry);
+    body.append(actions);
+  }
+
+  function finish(error, interrupted = false) {
+    if (!active) return;
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    const follow = nearBottom();
+    flush(true);
+    const { message, text, request, tail, caret } = active;
+    tail.remove();
+    caret.remove();
+    if (!text) message.remove();
+    if (error) body.append(element("div", "err", error));
+    if (text || !interrupted) responseActions(text, request, !!error || !text);
+    if (text) latest = text;
+    active = null;
+    stop.hidden = true;
+    send.hidden = false;
+    if (follow) scrollToLatest();
   }
 
   window.__inkcapInit = (payload) => {
+    if (payload.is_text) {
+      document.getElementById("contextLabel").textContent = "随追问附带剪贴板原文";
+      input.placeholder = "继续围绕原文追问…";
+    }
     const badge = document.getElementById("sourceBadge");
     badge.className = "badge " + (payload.is_local ? "local" : "cloud");
     badge.textContent = (payload.is_local ? "本地 · " : "云端 · ") + payload.provider_label;
     document.getElementById("modelSub").textContent = payload.model || "";
 
+    if (!body.childElementCount && payload.active_preset) {
+      nextRequest = { action: "select_preset", preset_id: payload.active_preset };
+    }
     const tabsEl = document.getElementById("tabs");
-    tabsEl.innerHTML = "";
+    tabsEl.replaceChildren();
     (payload.presets || []).forEach(p => {
       const b = document.createElement("button");
       b.className = "tab" + (p.id === payload.active_preset ? " active" : "");
       b.textContent = p.title;
-      b.onclick = () => {
-        document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-        b.classList.add("active");
-        sendIpc({ action: "select_preset", preset_id: p.id });
-      };
+      b.dataset.id = p.id;
+      b.onclick = () => requestReply({ action: "select_preset", preset_id: p.id });
       tabsEl.appendChild(b);
     });
   };
 
-  window.__inkcapStartPrompt = (question) => {
-    if (activeRespEl) {
-      if (rawBuffer) activeRespEl.innerHTML = renderLightMd(rawBuffer);
-      else activeRespEl.remove();
-      bindCopies();
-    }
-    rawBuffer = "";
-    const body = document.getElementById("body");
-    const qWrap = document.createElement("div");
-    qWrap.style.textAlign = "right";
-    qWrap.innerHTML = `<div class="q-bubble">${esc(question)}</div>`;
-    body.appendChild(qWrap);
-    const resp = document.createElement("div");
-    resp.className = "msg";
-    resp.innerHTML = `<span class="caret"></span>`;
-    body.appendChild(resp);
-    activeRespEl = resp;
-    body.scrollTop = body.scrollHeight;
-    document.getElementById("stopBtn").style.display = "inline-flex";
-    document.getElementById("sendBtn").style.display = "none";
+  window.__inkcapStartPrompt = question => {
+    finish(null, true);
+    const request = nextRequest || { action: "ask_followup", prompt: question };
+    nextRequest = null;
+    // Text presets wrap the clipboard in a fenced block. Retries must send
+    // the original follow-up, before the host prepends that context.
+    const prompt = request.action === "ask_followup" ? request.prompt : question;
+    const message = element("div", "msg");
+    const tail = document.createTextNode("");
+    const caret = element("span", "caret");
+    message.append(tail, caret);
+    body.append(element("div", "q-bubble", prompt), message);
+    active = { request, message, tail, caret, code: null, text: "", pending: "" };
+    stop.hidden = false;
+    send.hidden = true;
+    scrollToLatest();
   };
 
-  window.__inkcapPushEvent = (evt) => {
-    if (evt.type === "delta_text" && activeRespEl) {
-      rawBuffer += evt.text;
-      activeRespEl.innerHTML = renderLightMd(rawBuffer) + `<span class="caret"></span>`;
-      document.getElementById("body").scrollTop = document.getElementById("body").scrollHeight;
+  window.__inkcapPushEvent = evt => {
+    if (evt.type === "delta_text" && active) {
+      active.pending += evt.text;
+      if (frame === null) frame = requestAnimationFrame(paint);
     } else if (evt.type === "done") {
-      lastDoneText = rawBuffer;
-      if (activeRespEl) activeRespEl.innerHTML = renderLightMd(rawBuffer);
-      activeRespEl = null;
-      document.getElementById("stopBtn").style.display = "none";
-      document.getElementById("sendBtn").style.display = "inline-flex";
-      bindCopies();
+      finish();
     } else if (evt.type === "error") {
-      if (activeRespEl) activeRespEl.querySelector(".caret")?.remove();
-      const box = document.createElement("div");
-      box.className = "err";
-      box.textContent = evt.message || "请求失败";
-      document.getElementById("body").appendChild(box);
-      activeRespEl = null;
-      document.getElementById("stopBtn").style.display = "none";
-      document.getElementById("sendBtn").style.display = "inline-flex";
+      const error = evt.message || "请求失败";
+      if (active) finish(error);
+      else body.append(element("div", "err", error));
     }
   };
 
-  function bindCopies() {
-    document.querySelectorAll(".copy-mini").forEach(btn => {
-      btn.onclick = () => {
-        const text = decodeURIComponent(escape(atob(btn.dataset.code)));
-        sendIpc({ action: "copy_text", text });
-        btn.textContent = "已复制";
-        setTimeout(() => btn.textContent = "复制代码", 1400);
-      };
-    });
-  }
-
-  document.getElementById("copyAllBtn").onclick = () => {
-    const t = rawBuffer || lastDoneText;
-    if (t) sendIpc({ action: "copy_text", text: t });
+  copyLatest.onclick = () => {
+    const current = active && (active.text + active.pending);
+    copyText(copyLatest, current || latest);
   };
   document.getElementById("closeBtn").onclick = () => sendIpc({ action: "close" });
-  document.getElementById("stopBtn").onclick = () => sendIpc({ action: "stop" });
-  document.getElementById("followForm").onsubmit = (e) => {
-    e.preventDefault();
-    const inp = document.getElementById("followInput");
-    const q = inp.value.trim();
-    if (!q) return;
-    inp.value = "";
-    sendIpc({ action: "ask_followup", prompt: q });
+  stop.onclick = () => sendIpc({ action: "stop" });
+  input.oninput = () => {
+    const follow = nearBottom();
+    input.style.height = "auto";
+    input.style.height = (input.scrollHeight + 2) + "px";
+    if (follow) scrollToLatest();
+  };
+  input.onkeydown = event => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!active) input.form.requestSubmit();
+  };
+  input.form.onsubmit = event => {
+    event.preventDefault();
+    const prompt = input.value.trim();
+    if (active || !prompt) return;
+    input.value = "";
+    input.style.height = "";
+    requestReply({ action: "ask_followup", prompt });
+    input.focus();
   };
 
   const applyInitialAi = () => {

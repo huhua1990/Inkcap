@@ -26,12 +26,6 @@ void inkcap_macos_free_bytes(uint8_t *ptr) {
     if (ptr) free(ptr);
 }
 
-int64_t inkcap_macos_pasteboard_change_count(void) {
-    @autoreleasepool {
-        return (int64_t)[[NSPasteboard generalPasteboard] changeCount];
-    }
-}
-
 bool inkcap_macos_pasteboard_is_concealed(void) {
     @autoreleasepool {
         NSArray<NSPasteboardType> *types = [[NSPasteboard generalPasteboard] types];

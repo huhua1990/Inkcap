@@ -104,6 +104,7 @@ pub struct ClipboardPanelState {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AiPopoverInit {
+    pub is_text: bool,
     pub is_local: bool,
     pub provider_label: String,
     pub model: String,
@@ -115,6 +116,20 @@ pub struct AiPopoverInit {
 pub struct AiPresetLite {
     pub id: String,
     pub title: String,
+}
+
+// Serialize directly into the script so large payloads (especially image data
+// URLs) don't need a second full-sized String for the JavaScript call.
+fn send_json(webview: &WebView, prefix: &str, value: &impl Serialize, size_hint: usize) {
+    let mut script = Vec::with_capacity(prefix.len() + size_hint + 2);
+    script.extend_from_slice(prefix.as_bytes());
+    if serde_json::to_writer(&mut script, value).is_err() {
+        return;
+    }
+    script.extend_from_slice(b");");
+    if let Ok(script) = std::str::from_utf8(&script) {
+        let _ = webview.evaluate_script(script);
+    }
 }
 
 /// On-demand WebView floating window for streaming external AI responses.
@@ -133,6 +148,7 @@ impl AiPopoverHandle {
         let window = WindowBuilder::new()
             .with_title("Inkcap AI")
             .with_inner_size(LogicalSize::new(640.0, 520.0))
+            .with_min_inner_size(LogicalSize::new(360.0, 320.0))
             .with_always_on_top(true)
             .with_resizable(true)
             .build(event_loop)
@@ -142,7 +158,19 @@ impl AiPopoverHandle {
             .map(|json| format!("window.__INKCAP_AI_INIT__ = {json};"))
             .unwrap_or_default();
 
+        // A fast local model can reply before the WebView installs its stream handlers.
+        // Start the preset once, after the initial document has loaded.
+        let on_ipc = std::rc::Rc::new(on_ipc);
+        let on_ready = on_ipc.clone();
+        let preset = std::cell::Cell::new(Some(init.active_preset.clone()));
         let webview = WebViewBuilder::new()
+            .with_on_page_load_handler(move |event, _| {
+                if matches!(event, wry::PageLoadEvent::Finished) {
+                    if let Some(preset_id) = preset.take() {
+                        on_ready(AiPopoverIpc::SelectPreset { preset_id });
+                    }
+                }
+            })
             .with_initialization_script(&init_script)
             .with_html(AI_POPOVER_HTML)
             .with_ipc_handler(move |req| {
@@ -173,21 +201,16 @@ impl AiPopoverHandle {
     }
 
     pub fn start_prompt(&self, question: &str) {
-        if let Ok(json) = serde_json::to_string(question) {
-            let script = format!(
-                "if (window.__inkcapStartPrompt) window.__inkcapStartPrompt({json});"
-            );
-            let _ = self.webview.evaluate_script(&script);
-        }
+        send_json(
+            &self.webview,
+            "window.__inkcapStartPrompt?.(",
+            &question,
+            question.len() + 2,
+        );
     }
 
     pub fn push_stream_event(&self, event: &AiStreamEvent) {
-        if let Ok(json) = serde_json::to_string(event) {
-            let script = format!(
-                "if (window.__inkcapPushEvent) window.__inkcapPushEvent({json});"
-            );
-            let _ = self.webview.evaluate_script(&script);
-        }
+        send_json(&self.webview, "window.__inkcapPushEvent?.(", event, 128);
     }
 }
 
@@ -398,36 +421,45 @@ impl ClipboardPanelHandle {
     }
 
     pub fn push_state(&self, state: &ClipboardPanelState) {
-        if let Ok(json) = serde_json::to_string(state) {
-            let script = format!(
-                "if (window.__inkcapClipboardSetState) window.__inkcapClipboardSetState({json});"
-            );
-            let _ = self.webview.evaluate_script(&script);
-        }
+        send_json(&self.webview, "window.__inkcapClipboardSetState?.(", state, 1024);
     }
 
     pub fn push_history_change(&self, change: &serde_json::Value) {
-        let script = format!("window.__inkcapClipboardHistoryChange?.({change});");
-        let _ = self.webview.evaluate_script(&script);
+        send_json(
+            &self.webview,
+            "window.__inkcapClipboardHistoryChange?.(",
+            change,
+            1024,
+        );
     }
 
     pub fn push_thumbnail(&self, id: &str, url: Option<&str>) {
-        let image = serde_json::json!({ "id": id, "url": url });
-        let script = format!("window.__inkcapClipboardThumbnail?.({image});");
-        let _ = self.webview.evaluate_script(&script);
+        #[derive(Serialize)]
+        struct Thumbnail<'a> {
+            id: &'a str,
+            url: Option<&'a str>,
+        }
+        send_json(
+            &self.webview,
+            "window.__inkcapClipboardThumbnail?.(",
+            &Thumbnail { id, url },
+            id.len() + url.map_or(0, str::len) + 32,
+        );
     }
 
     pub fn push_image_preview(&self, id: &str, data_url: &str) {
-        if let (Ok(id_json), Ok(url_json)) = (serde_json::to_string(id), serde_json::to_string(data_url)) {
-            let script = format!(
-                "if (window.__inkcapClipboardSetImagePreview) window.__inkcapClipboardSetImagePreview({id_json}, {url_json});"
+        if let Ok(id_json) = serde_json::to_string(id) {
+            send_json(
+                &self.webview,
+                &format!("window.__inkcapClipboardSetImagePreview?.({id_json},"),
+                &data_url,
+                data_url.len() + 2,
             );
-            let _ = self.webview.evaluate_script(&script);
         }
     }
 }
 
-fn window_native_ptr(window: &Window) -> *mut std::ffi::c_void {
+pub fn window_native_ptr(window: &Window) -> *mut std::ffi::c_void {
     #[cfg(target_os = "macos")]
     {
         use tao::platform::macos::WindowExtMacOS;

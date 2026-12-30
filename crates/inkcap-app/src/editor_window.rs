@@ -1,25 +1,24 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use inkcap_core::{
     AiPreset, Annotation, PenSubTool, Point, PrivacySubTool, Rect, SceneGraph, ShapeSubTool,
     ToolKind, ToolStyleMemory, PRESET_COLORS,
 };
 use inkcap_platform::{configure_editor_window, is_system_dark_mode, set_window_topmost};
+use inkcap_render::editor::EditorRenderCache;
 use inkcap_render::{
-    export_editor_rgba, render_editor_window, rgba_to_softbuffer_u32, EditorHitTarget,
-    EditorLayout, EditorRenderState, TextRenderer,
+    export_editor_rgba, rgba_to_softbuffer_u32, EditorHitTarget, EditorLayout, EditorRenderState,
+    TextRenderer,
 };
 use softbuffer::{Context, Surface};
 use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::keyboard::{Key, ModifiersState};
-use tao::window::{Window, WindowBuilder, WindowId};
+use tao::window::{CursorIcon, Window, WindowBuilder, WindowId};
 
-#[cfg(target_os = "macos")]
-use tao::platform::macos::WindowExtMacOS;
-#[cfg(target_os = "windows")]
-use tao::platform::windows::WindowExtWindows;
+use inkcap_ui_web::window_native_ptr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorAction {
@@ -36,17 +35,19 @@ pub enum EditorAction {
     Close,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 enum EditorDrag {
     Drawing { start: Point },
     Moving { last: Point },
+    Panning { last: Point },
 }
 
 /// 1:1 Shottr Stage ② unified top-toolbar editor window.
 pub struct ShottrEditorSession {
     pub window: Rc<Window>,
     pub surface: Surface<Rc<Window>, Rc<Window>>,
-    pub base_rgba: Vec<u8>,
+    pub base_rgba: Arc<Vec<u8>>,
+    pub image_scale: f64,
     pub img_w: u32,
     pub img_h: u32,
     pub img_logical_w: f64,
@@ -63,24 +64,43 @@ pub struct ShottrEditorSession {
     pub cursor: Point,
     pub layout: EditorLayout,
     drag: Option<EditorDrag>,
-    scratch_u32: Vec<u32>,
+    pan: Point,
+    space_down: bool,
+    cache: EditorRenderCache,
+    surface_size: (u32, u32),
+}
+
+fn zoom_pan(pan: Point, anchor: Point, center: Point, ratio: f64) -> Point {
+    Point::new(
+        pan.x + (anchor.x - center.x - pan.x) * (1.0 - ratio),
+        pan.y + (anchor.y - center.y - pan.y) * (1.0 - ratio),
+    )
 }
 
 impl ShottrEditorSession {
     #[allow(clippy::too_many_arguments)]
     pub fn open<T: 'static>(
         event_loop: &EventLoopWindowTarget<T>,
-        base_rgba: Vec<u8>,
+        base_rgba: impl Into<Arc<Vec<u8>>>,
         img_w: u32,
         img_h: u32,
         scale_factor: f64,
         prefer_100_zoom: bool,
         always_on_top: bool,
         presets: &[AiPreset],
-        text_renderer: &TextRenderer,
+        _text_renderer: &TextRenderer,
     ) -> Result<Self, String> {
-        let img_logical_w = (img_w as f64 / scale_factor.max(1.0)).max(80.0);
-        let img_logical_h = (img_h as f64 / scale_factor.max(1.0)).max(60.0);
+        let base_rgba = base_rgba.into();
+        if img_w == 0
+            || img_h == 0
+            || u64::from(img_w) * u64::from(img_h) != (base_rgba.len() / 4) as u64
+            || base_rgba.len() % 4 != 0
+        {
+            return Err("invalid editor image dimensions".into());
+        }
+        let image_scale = scale_factor.max(1.0);
+        let img_logical_w = img_w as f64 / image_scale;
+        let img_logical_h = img_h as f64 / image_scale;
         let win_w = (img_logical_w + 88.0).clamp(880.0, 1220.0);
         let win_h = (img_logical_h + 132.0).clamp(460.0, 780.0);
 
@@ -89,7 +109,9 @@ impl ShottrEditorSession {
         } else {
             let avail_w = (win_w - 48.0).max(120.0);
             let avail_h = (win_h - 90.0).max(120.0);
-            (avail_w / img_logical_w).min(avail_h / img_logical_h).min(1.0)
+            (avail_w / img_logical_w)
+                .min(avail_h / img_logical_h)
+                .min(1.0)
         };
 
         #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
@@ -106,23 +128,30 @@ impl ShottrEditorSession {
             .build(event_loop)
             .map_err(|e| format!("editor window failed: {e}"))?;
 
-        #[cfg(target_os = "macos")]
-        {
-            configure_editor_window(win.ns_window());
-            set_window_topmost(win.ns_window(), always_on_top);
-        }
-        #[cfg(target_os = "windows")]
-        {
-            configure_editor_window(win.hwnd() as *mut std::ffi::c_void);
-            set_window_topmost(win.hwnd() as *mut std::ffi::c_void, always_on_top);
+        // SAFETY: The window was just created on this UI thread.
+        unsafe {
+            configure_editor_window(window_native_ptr(&win));
+            set_window_topmost(window_native_ptr(&win), always_on_top);
         }
 
         let win_rc = Rc::new(win);
-        let ctx = Context::new(win_rc.clone()).map_err(|e| format!("editor softbuffer ctx: {e}"))?;
+        let ctx =
+            Context::new(win_rc.clone()).map_err(|e| format!("editor softbuffer ctx: {e}"))?;
         let surface = Surface::new(&ctx, win_rc.clone())
             .map_err(|e| format!("editor softbuffer surface: {e}"))?;
 
-        let mut session = Self {
+        let scale_factor = win_rc.scale_factor().max(1.0);
+        let layout = EditorLayout::compute(
+            win_w,
+            win_h,
+            img_logical_w,
+            img_logical_h,
+            initial_zoom,
+            None,
+            false,
+            presets,
+        );
+        let session = Self {
             window: win_rc,
             surface,
             base_rgba,
@@ -130,7 +159,8 @@ impl ShottrEditorSession {
             img_h,
             img_logical_w,
             img_logical_h,
-            scale_factor: scale_factor.max(1.0),
+            scale_factor,
+            image_scale,
             zoom: initial_zoom,
             hovered_color: Some([248, 249, 250, 255]),
             scene: SceneGraph::new(),
@@ -140,11 +170,14 @@ impl ShottrEditorSession {
             text_input: None,
             ai_menu_open: false,
             cursor: Point::new(0.0, 0.0),
-            layout: EditorLayout::default(),
+            layout,
             drag: None,
-            scratch_u32: Vec::new(),
+            pan: Point::new(0.0, 0.0),
+            space_down: false,
+            cache: EditorRenderCache::default(),
+            surface_size: (0, 0),
         };
-        session.redraw(presets, text_renderer);
+        session.window.request_redraw();
         session.window.set_focus();
         Ok(session)
     }
@@ -153,15 +186,20 @@ impl ShottrEditorSession {
         self.window.id()
     }
 
-    pub fn export_rgba(&self, text_renderer: &TextRenderer) -> (Vec<u8>, u32, u32) {
-        let out = export_editor_rgba(
-            &self.base_rgba,
-            self.img_w,
-            self.img_h,
-            self.scale_factor,
-            &self.scene,
-            text_renderer,
-        );
+    pub fn export_rgba(&mut self, text_renderer: &TextRenderer) -> (Arc<Vec<u8>>, u32, u32) {
+        self.commit_text_input();
+        let out = if self.scene.is_empty() {
+            Arc::clone(&self.base_rgba)
+        } else {
+            Arc::new(export_editor_rgba(
+                &self.base_rgba,
+                self.img_w,
+                self.img_h,
+                self.image_scale,
+                &self.scene,
+                text_renderer,
+            ))
+        };
         (out, self.img_w, self.img_h)
     }
 
@@ -170,16 +208,79 @@ impl ShottrEditorSession {
         format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
     }
 
+    fn viewport(&self) -> Rect {
+        let size = self.window.inner_size();
+        let top = EditorLayout::TOOLBAR_H
+            + if self.active_tool.is_some() {
+                EditorLayout::SUBBAR_H
+            } else {
+                0.0
+            };
+        Rect::new(
+            0.0,
+            top,
+            size.width as f64 / self.scale_factor,
+            (size.height as f64 / self.scale_factor - top).max(1.0),
+        )
+    }
+
+    fn fit_zoom(&self) -> f64 {
+        let view = self.viewport();
+        ((view.w - 48.0).max(1.0) / self.img_logical_w)
+            .min((view.h - 40.0).max(1.0) / self.img_logical_h)
+            .clamp(0.001, 1.0)
+    }
+
     pub fn adjust_zoom(&mut self, delta: f64) {
-        self.zoom = (self.zoom + delta).clamp(0.25, 4.0);
+        let zoom = (self.zoom + delta).clamp(self.fit_zoom().min(0.25), 4.0);
+        let view = self.viewport();
+        let center = Point::new(view.w / 2.0, view.y + view.h / 2.0);
+        let anchor = if view.contains(self.cursor) && self.layout.image_rect.contains(self.cursor) {
+            self.cursor
+        } else {
+            center
+        };
+        self.pan = zoom_pan(self.pan, anchor, center, zoom / self.zoom);
+        self.zoom = zoom;
+        self.update_image_rect(view);
+    }
+
+    fn update_image_rect(&mut self, view: Rect) {
+        let w = self.img_logical_w * self.zoom;
+        let h = self.img_logical_h * self.zoom;
+        // Keep a grab area visible even after resizing a panned window.
+        let limit_x = ((view.w + w) * 0.5 - w.min(32.0)).max(0.0);
+        let limit_y = ((view.h + h) * 0.5 - h.min(32.0)).max(0.0);
+        self.pan.x = self.pan.x.clamp(-limit_x, limit_x);
+        self.pan.y = self.pan.y.clamp(-limit_y, limit_y);
+        self.layout.display_scale = self.zoom;
+        self.layout.image_rect = Rect::new(
+            (view.w - w) * 0.5 + self.pan.x,
+            view.y + (view.h - h) * 0.5 + self.pan.y,
+            w,
+            h,
+        );
     }
 
     pub fn redraw(&mut self, presets: &[AiPreset], text_renderer: &TextRenderer) {
         let phys = self.window.inner_size();
+        let (Some(width), Some(height)) =
+            (NonZeroU32::new(phys.width), NonZeroU32::new(phys.height))
+        else {
+            return;
+        };
+        if self.surface_size != (phys.width, phys.height) {
+            if self.surface.resize(width, height).is_err() {
+                return;
+            }
+            self.surface_size = (phys.width, phys.height);
+        }
         let sf = self.window.scale_factor().max(1.0);
         self.scale_factor = sf;
-        let win_w = (phys.width as f64 / sf).max(1.0);
-        let win_h = (phys.height as f64 / sf).max(1.0);
+        let win_w = phys.width as f64 / sf;
+        let win_h = phys.height as f64 / sf;
+        self.update_image_rect(self.viewport());
+        self.sample_color(self.cursor);
 
         let state = EditorRenderState {
             win_w,
@@ -203,55 +304,39 @@ impl ShottrEditorSession {
             dark_mode: is_system_dark_mode(),
         };
 
-        let (rgba, layout) = render_editor_window(&state, text_renderer);
+        let (rgba, layout) = self.cache.render(&state, text_renderer, self.pan);
         self.layout = layout;
-
-        let pw = (win_w * sf).round().max(1.0) as u32;
-        let ph = (win_h * sf).round().max(1.0) as u32;
-        if let (Some(nz_w), Some(nz_h)) = (NonZeroU32::new(pw), NonZeroU32::new(ph)) {
-            let _ = self.surface.resize(nz_w, nz_h);
-        }
-        let needed = (pw as usize) * (ph as usize);
-        if self.scratch_u32.len() != needed {
-            self.scratch_u32.resize(needed, 0);
-        }
-        rgba_to_softbuffer_u32(&rgba, &mut self.scratch_u32);
         if let Ok(mut buf) = self.surface.buffer_mut() {
-            let copy_len = buf.len().min(self.scratch_u32.len());
-            buf[..copy_len].copy_from_slice(&self.scratch_u32[..copy_len]);
+            rgba_to_softbuffer_u32(rgba, &mut buf);
             let _ = buf.present();
         }
     }
 
-    pub fn on_pointer_move(&mut self, pt: Point) -> EditorAction {
-        self.cursor = pt;
-
-        // Live Shottr color readout sampling over screenshot area
-        let mut color_changed = false;
-        if self.layout.image_rect.contains(pt) {
-            let ip = self.layout.window_to_image(pt);
-            let px = (ip.x * self.scale_factor).round().max(0.0) as u32;
-            let py = (ip.y * self.scale_factor).round().max(0.0) as u32;
-            if px < self.img_w && py < self.img_h {
-                let idx = (py * self.img_w + px) as usize * 4;
-                let col = [
-                    self.base_rgba[idx],
-                    self.base_rgba[idx + 1],
-                    self.base_rgba[idx + 2],
-                    255,
-                ];
-                if self.hovered_color != Some(col) {
-                    self.hovered_color = Some(col);
-                    color_changed = true;
-                }
-            }
+    fn sample_color(&mut self, pt: Point) -> bool {
+        if self.layout.is_toolbar_area(pt)
+            || self.layout.ai_menu_rect.is_some_and(|r| r.contains(pt))
+            || !self.layout.image_rect.contains(pt)
+        {
+            return false;
         }
+        let ip = self.layout.window_to_image(pt);
+        let px = ((ip.x * self.image_scale) as u32).min(self.img_w - 1);
+        let py = ((ip.y * self.image_scale) as u32).min(self.img_h - 1);
+        let idx = (py as usize * self.img_w as usize + px as usize) * 4;
+        let pixel = &self.base_rgba[idx..idx + 3];
+        let color = Some([pixel[0], pixel[1], pixel[2], 255]);
+        let changed = self.hovered_color != color;
+        self.hovered_color = color;
+        changed
+    }
 
-        let Some(drag) = self.drag.clone() else {
-            return if color_changed
-                || self.layout.is_toolbar_area(pt)
-                || self.layout.ai_menu_rect.map_or(false, |r| r.contains(pt))
-            {
+    pub fn on_pointer_move(&mut self, pt: Point) -> EditorAction {
+        let previous = self.cursor;
+        self.cursor = pt;
+        let color_changed = self.sample_color(pt);
+        let Some(drag) = self.drag else {
+            let hover_changed = self.layout.hit_test(previous) != self.layout.hit_test(pt);
+            return if hover_changed || (color_changed && self.layout.show_color_readout) {
                 EditorAction::Redraw
             } else {
                 EditorAction::None
@@ -260,10 +345,20 @@ impl ShottrEditorSession {
 
         let img_pt = self.clamp_to_image(self.layout.window_to_image(pt));
         match drag {
+            EditorDrag::Panning { last } => {
+                self.pan.x += pt.x - last.x;
+                self.pan.y += pt.y - last.y;
+                self.update_image_rect(self.viewport());
+                self.drag = Some(EditorDrag::Panning { last: pt });
+                EditorAction::Redraw
+            }
             EditorDrag::Drawing { start } => {
                 if let Some(tool) = self.active_tool {
                     if let Some(Annotation::Freehand { points, .. }) = self.draft.as_mut() {
-                        if points.last().map_or(true, |last| last.distance_to(img_pt) >= 2.0) {
+                        if points
+                            .last()
+                            .map_or(true, |last| last.distance_to(img_pt) >= 2.0)
+                        {
                             points.push(img_pt);
                         }
                     } else {
@@ -273,7 +368,8 @@ impl ShottrEditorSession {
                 EditorAction::Redraw
             }
             EditorDrag::Moving { last } => {
-                self.scene.translate_selected(img_pt.x - last.x, img_pt.y - last.y);
+                self.scene
+                    .translate_selected(img_pt.x - last.x, img_pt.y - last.y);
                 self.drag = Some(EditorDrag::Moving { last: img_pt });
                 EditorAction::Redraw
             }
@@ -294,6 +390,11 @@ impl ShottrEditorSession {
             return EditorAction::None;
         }
 
+        if self.space_down {
+            self.drag = Some(EditorDrag::Panning { last: pt });
+            self.window.set_cursor_icon(CursorIcon::Grabbing);
+            return EditorAction::None;
+        }
         self.commit_text_input();
         if !self.layout.image_rect.contains(pt) {
             self.scene.selected_index = None;
@@ -339,7 +440,15 @@ impl ShottrEditorSession {
         let Some(drag) = self.drag.take() else {
             return EditorAction::None;
         };
-        if matches!(drag, EditorDrag::Drawing { .. }) {
+        if matches!(drag, EditorDrag::Panning { .. }) {
+            self.window.set_cursor_icon(if self.space_down {
+                CursorIcon::Grab
+            } else {
+                CursorIcon::Default
+            });
+        } else if matches!(drag, EditorDrag::Moving { .. }) {
+            self.scene.finish_move();
+        } else {
             if let Some(draft) = self.draft.take() {
                 let valid = match &draft {
                     Annotation::Freehand { points, .. } => points.len() >= 2,
@@ -359,84 +468,126 @@ impl ShottrEditorSession {
     }
 
     pub fn on_key(&mut self, key: &Key, mods: ModifiersState) -> EditorAction {
-        if let Some((_, ref mut text)) = self.text_input {
-            return match key {
-                Key::Escape => {
-                    self.text_input = None;
-                    EditorAction::Redraw
+        let command = mods.super_key() || mods.control_key();
+        if let Key::Character(ch) = key {
+            if command || self.text_input.is_none() {
+                match ch.to_ascii_lowercase().as_str() {
+                    "c" if command => return self.handle_target(EditorHitTarget::CopyDone),
+                    "s" if command => return self.handle_target(EditorHitTarget::Save),
+                    "z" if command && !mods.shift_key() => {
+                        return self.handle_target(EditorHitTarget::Undo)
+                    }
+                    "z" | "y" if command => return self.handle_target(EditorHitTarget::Redo),
+                    "0" | "1" => {
+                        self.pan = Point::new(0.0, 0.0);
+                        self.zoom = if *ch == "0" { self.fit_zoom() } else { 1.0 };
+                        self.update_image_rect(self.viewport());
+                        return EditorAction::Redraw;
+                    }
+                    "+" | "=" | "-" => {
+                        self.adjust_zoom(if *ch == "-" { -0.1 } else { 0.1 });
+                        return EditorAction::Redraw;
+                    }
+                    "c" => return EditorAction::CopyColor(self.current_hex()),
+                    _ if command => return EditorAction::None,
+                    _ => {}
                 }
-                Key::Enter => {
-                    self.commit_text_input();
-                    EditorAction::Redraw
-                }
+            }
+        }
+
+        if let Some((_, text)) = self.text_input.as_mut() {
+            match key {
+                Key::Escape => self.text_input = None,
+                Key::Enter => self.commit_text_input(),
                 Key::Backspace => {
                     text.pop();
-                    EditorAction::Redraw
                 }
-                Key::Character(s) => {
-                    text.push_str(s);
-                    EditorAction::Redraw
-                }
-                _ => EditorAction::None,
-            };
+                Key::Space => text.push(' '),
+                Key::Character(s) => text.push_str(s),
+                _ => return EditorAction::None,
+            }
+            return EditorAction::Redraw;
         }
 
         match key {
+            Key::Space => {
+                if !self.space_down && self.drag.is_none() {
+                    self.space_down = true;
+                    self.window.set_cursor_icon(CursorIcon::Grab);
+                }
+                EditorAction::None
+            }
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+                if self.scene.selected_index.is_some() && self.drag.is_none() =>
+            {
+                let step = if mods.shift_key() { 10.0 } else { 1.0 } / self.image_scale;
+                let (dx, dy) = match key {
+                    Key::ArrowLeft => (-step, 0.0),
+                    Key::ArrowRight => (step, 0.0),
+                    Key::ArrowUp => (0.0, -step),
+                    _ => (0.0, step),
+                };
+                self.scene.translate_selected(dx, dy);
+                self.scene.finish_move();
+                EditorAction::Redraw
+            }
             Key::Tab => EditorAction::CopyColor(self.current_hex()),
             Key::Escape => {
                 if self.ai_menu_open {
                     self.ai_menu_open = false;
-                    EditorAction::Redraw
+                } else if self.drag.is_some() {
+                    self.draft = None;
+                    self.on_left_up();
                 } else if self.active_tool.is_some() {
                     self.active_tool = None;
-                    EditorAction::Redraw
                 } else {
-                    EditorAction::Close
+                    return EditorAction::Close;
                 }
+                EditorAction::Redraw
             }
-            Key::Enter => EditorAction::CopyAndClose,
-            Key::Backspace | Key::Delete => {
-                if self.scene.delete_selected() {
-                    EditorAction::Redraw
-                } else {
-                    EditorAction::None
-                }
-            }
-            Key::Character(ch) => {
-                let lower = ch.to_lowercase();
-                if lower == "z" && (mods.super_key() || mods.control_key()) {
-                    if mods.shift_key() {
-                        self.scene.redo();
-                    } else {
-                        self.scene.undo();
-                    }
-                    EditorAction::Redraw
-                } else if lower == "c" && (mods.super_key() || mods.control_key()) {
-                    EditorAction::CopyAndClose
-                } else if lower == "c" && !mods.super_key() && !mods.control_key() {
-                    EditorAction::CopyColor(self.current_hex())
-                } else if lower == "s" && (mods.super_key() || mods.control_key()) {
-                    EditorAction::SaveAndClose
-                } else {
-                    EditorAction::None
-                }
-            }
+            Key::Enter => self.handle_target(EditorHitTarget::CopyDone),
+            Key::Backspace | Key::Delete if self.scene.delete_selected() => EditorAction::Redraw,
             _ => EditorAction::None,
         }
     }
 
+    pub fn on_key_up(&mut self, key: &Key) -> EditorAction {
+        if matches!(key, Key::Space) && self.space_down {
+            self.space_down = false;
+            if matches!(self.drag, Some(EditorDrag::Panning { .. })) {
+                self.drag = None;
+            }
+            self.window.set_cursor_icon(CursorIcon::Default);
+        }
+        EditorAction::None
+    }
+
+    pub fn on_focus_lost(&mut self) -> EditorAction {
+        self.on_key_up(&Key::Space);
+        self.on_left_up();
+        self.ai_menu_open = false;
+        self.cursor = Point::new(-1.0, -1.0);
+        EditorAction::Redraw
+    }
+
     fn handle_target(&mut self, target: EditorHitTarget) -> EditorAction {
+        if !matches!(target, EditorHitTarget::Color(_) | EditorHitTarget::Size(_)) {
+            self.commit_text_input();
+        }
+        if target != EditorHitTarget::AiToggle {
+            self.ai_menu_open = false;
+        }
         match target {
             EditorHitTarget::SelectMode => {
-                self.commit_text_input();
                 self.active_tool = None;
-                self.ai_menu_open = false;
                 EditorAction::Redraw
             }
             EditorHitTarget::Tool(t) => {
-                self.commit_text_input();
-                self.ai_menu_open = false;
-                self.active_tool = if self.active_tool == Some(t) { None } else { Some(t) };
+                self.active_tool = if self.active_tool == Some(t) {
+                    None
+                } else {
+                    Some(t)
+                };
                 self.scene.selected_index = None;
                 EditorAction::Redraw
             }
@@ -449,7 +600,10 @@ impl ShottrEditorSession {
                 EditorAction::Redraw
             }
             EditorHitTarget::Pin => EditorAction::PinAndClose,
-            EditorHitTarget::Ocr => EditorAction::RunOcr,
+            EditorHitTarget::Ocr => {
+                self.window.request_redraw();
+                EditorAction::RunOcr
+            }
             EditorHitTarget::AiToggle => {
                 self.ai_menu_open = !self.ai_menu_open;
                 EditorAction::Redraw
@@ -486,7 +640,7 @@ impl ShottrEditorSession {
                 EditorAction::Redraw
             }
             EditorHitTarget::AiPreset(id) => {
-                self.ai_menu_open = false;
+                self.window.request_redraw();
                 EditorAction::OpenAiPreset(id)
             }
             EditorHitTarget::WindowMinimize => EditorAction::Minimize,

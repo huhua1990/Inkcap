@@ -3,31 +3,34 @@ use std::path::Path;
 
 use inkcap_core::{DisplayFrame, MmapFrameBuffer, Rect, WindowRect};
 use windows::core::{Interface, BOOL, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY,
+};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1, IDXGIResource,
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTPUT_DESC,
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
-    GetDC, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFOEXW, SRCCOPY,
+    GdiFlush, GetDC, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFOEXW, SRCCOPY,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+    EnumWindows, GetForegroundWindow, GetPhysicalCursorPos, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    GWL_EXSTYLE, WS_EX_TOOLWINDOW,
 };
 
 use crate::PlatformError;
@@ -124,29 +127,57 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     list
 }
 
-/// Primary fast capture: DXGI Desktop Duplication, with transparent GDI `BitBlt` fallback.
 pub fn capture_all_displays() -> Result<Vec<DisplayFrame>, PlatformError> {
     let monitors = enumerate_monitors();
     if monitors.is_empty() {
         return Err(PlatformError::Capture("no displays detected".into()));
     }
 
-    let mut frames = Vec::with_capacity(monitors.len());
-    for mon in &monitors {
-        let buf = capture_monitor_dxgi(mon)
-            .or_else(|_| capture_monitor_gdi(mon))
-            .map_err(PlatformError::Capture)?;
-        frames.push(DisplayFrame {
-            id: mon.id,
-            name: mon.name.clone(),
-            logical_rect: mon.logical_rect(),
-            physical_width: mon.physical_width(),
-            physical_height: mon.physical_height(),
-            scale_factor: mon.scale_factor,
-            buffer: buf,
-        });
-    }
-    Ok(frames)
+    monitors.iter().map(capture_monitor).collect()
+}
+
+pub(super) fn capture_display_by_id(display_id: u32) -> Result<DisplayFrame, PlatformError> {
+    let monitor = enumerate_monitors()
+        .into_iter()
+        .find(|m| m.id == display_id)
+        .ok_or_else(|| PlatformError::Capture(format!("display {display_id} unavailable")))?;
+    capture_monitor(&monitor)
+}
+
+pub(super) fn capture_display_under_cursor() -> Result<DisplayFrame, PlatformError> {
+    let monitors = enumerate_monitors();
+    let mut point = POINT::default();
+    let cursor = unsafe { GetPhysicalCursorPos(&mut point) }
+        .ok()
+        .map(|_| point);
+    let at_point = |p: POINT| {
+        monitors.iter().find(|m| {
+            let r = m.phys_rect;
+            (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y)
+        })
+    };
+    let monitor = cursor
+        .and_then(at_point)
+        // The Windows virtual desktop places the primary monitor at (0, 0).
+        .or_else(|| at_point(POINT::default()))
+        .ok_or_else(|| PlatformError::Capture("no displays detected".into()))?;
+    capture_monitor(monitor)
+}
+
+/// DXGI Desktop Duplication, with transparent GDI `BitBlt` fallback.
+fn capture_monitor(mon: &MonitorInfo) -> Result<DisplayFrame, PlatformError> {
+    let buffer = capture_monitor_dxgi(mon)
+        .or_else(|_| capture_monitor_gdi(mon))
+        .map_err(PlatformError::Capture)?;
+    Ok(DisplayFrame {
+        id: mon.id,
+        name: mon.name.clone(),
+        logical_rect: mon.logical_rect(),
+        physical_width: mon.physical_width(),
+        physical_height: mon.physical_height(),
+        scale_factor: mon.scale_factor,
+        buffer,
+    })
 }
 
 fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
@@ -172,7 +203,9 @@ fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
                     Ok(d) => d,
                     Err(_) => continue,
                 };
-                if desc.DesktopCoordinates.left == mon.phys_rect.left
+                // Desktop Duplication returns an unrotated surface. Let GDI handle rotation.
+                if desc.Rotation == DXGI_MODE_ROTATION_IDENTITY
+                    && desc.DesktopCoordinates.left == mon.phys_rect.left
                     && desc.DesktopCoordinates.top == mon.phys_rect.top
                     && desc.DesktopCoordinates.right == mon.phys_rect.right
                     && desc.DesktopCoordinates.bottom == mon.phys_rect.bottom
@@ -195,7 +228,7 @@ fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
         let mut context: Option<ID3D11DeviceContext> = None;
         D3D11CreateDevice(
             &adapter,
-            D3D_DRIVER_TYPE_HARDWARE,
+            D3D_DRIVER_TYPE_UNKNOWN, // Required when explicitly selecting the output's adapter.
             windows::Win32::Foundation::HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             None,
@@ -264,12 +297,12 @@ fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
             let staging = staging.ok_or_else(|| "null staging texture".to_string())?;
 
             context.CopyResource(&staging, &src_tex);
+            let mut frame_buf = MmapFrameBuffer::allocate(pw, ph, mon.scale_factor)?;
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             context
                 .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|e| format!("Map staging: {e}"))?;
 
-            let mut frame_buf = MmapFrameBuffer::allocate(pw, ph, mon.scale_factor)?;
             let src_ptr = mapped.pData as *const u8;
             let src_pitch = mapped.RowPitch as usize;
             let dst = frame_buf.as_mut_slice();
@@ -291,8 +324,18 @@ fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
 }
 
 fn capture_monitor_gdi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
-    let pw = mon.physical_width();
-    let ph = mon.physical_height();
+    let mut buffer = MmapFrameBuffer::allocate(
+        mon.physical_width(),
+        mon.physical_height(),
+        mon.scale_factor,
+    )?;
+    capture_region_gdi(mon.phys_rect, buffer.as_mut_slice())?;
+    Ok(buffer)
+}
+
+fn capture_region_gdi(rect: RECT, rgba: &mut [u8]) -> Result<(), String> {
+    let pw = rect.right - rect.left;
+    let ph = rect.bottom - rect.top;
     unsafe {
         let screen_dc = GetDC(None);
         if screen_dc.is_invalid() {
@@ -307,8 +350,8 @@ fn capture_monitor_gdi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: pw as i32,
-                biHeight: -(ph as i32), // top-down DIB
+                biWidth: pw,
+                biHeight: -ph, // top-down DIB
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -335,25 +378,28 @@ fn capture_monitor_gdi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
         }
 
         let old_obj = SelectObject(mem_dc, bitmap.into());
+        if old_obj.is_invalid() {
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(None, screen_dc);
+            return Err("SelectObject failed".into());
+        }
         let blit_res = BitBlt(
             mem_dc,
             0,
             0,
-            pw as i32,
-            ph as i32,
+            pw,
+            ph,
             Some(screen_dc),
-            mon.phys_rect.left,
-            mon.phys_rect.top,
+            rect.left,
+            rect.top,
             SRCCOPY | CAPTUREBLT,
         );
-        let frame_res = if blit_res.is_ok() {
-            let mut frame_buf = MmapFrameBuffer::allocate(pw, ph, mon.scale_factor)?;
-            let src = std::slice::from_raw_parts(
-                bits as *const u8,
-                (pw as usize) * (ph as usize) * 4,
-            );
-            bgra_to_rgba_row(src, frame_buf.as_mut_slice());
-            Ok(frame_buf)
+        let frame_res = if blit_res.is_ok() && GdiFlush().as_bool() {
+            let src =
+                std::slice::from_raw_parts(bits as *const u8, (pw as usize) * (ph as usize) * 4);
+            bgra_to_rgba_row(src, rgba);
+            Ok(())
         } else {
             Err("BitBlt failed".into())
         };
@@ -403,16 +449,128 @@ fn process_name_for_pid(pid: u32) -> String {
     }
 }
 
+fn rect_intersection(a: RECT, b: RECT) -> Option<RECT> {
+    let rect = RECT {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    };
+    (rect.left < rect.right && rect.top < rect.bottom).then_some(rect)
+}
+
 fn rect_overlap_area(a: RECT, b: RECT) -> i64 {
-    let x0 = a.left.max(b.left) as i64;
-    let y0 = a.top.max(b.top) as i64;
-    let x1 = a.right.min(b.right) as i64;
-    let y1 = a.bottom.min(b.bottom) as i64;
-    if x1 > x0 && y1 > y0 {
-        (x1 - x0) * (y1 - y0)
-    } else {
-        0
+    rect_intersection(a, b)
+        .map(|r| (r.right - r.left) as i64 * (r.bottom - r.top) as i64)
+        .unwrap_or(0)
+}
+
+fn visible_window(hwnd: HWND, my_pid: u32) -> Option<(u32, RECT)> {
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return None;
     }
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        return None;
+    }
+    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+        return None;
+    }
+
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 || pid == my_pid {
+        return None;
+    }
+
+    // Skip cloaked UWP/virtual-desktop windows.
+    let mut cloaked: u32 = 0;
+    let _ = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut _ as *mut c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    if cloaked != 0 {
+        return None;
+    }
+
+    let mut rect = RECT::default();
+    let dwm_ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut _ as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok();
+    if !dwm_ok && unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
+    }
+
+    let pw = rect.right - rect.left;
+    let ph = rect.bottom - rect.top;
+    if pw < 24 || ph < 24 {
+        return None;
+    }
+    Some((pid, rect))
+}
+
+fn active_window_rect() -> Option<RECT> {
+    let foreground = unsafe { GetForegroundWindow() };
+    if let Some((_, rect)) = visible_window(foreground, std::process::id()) {
+        return Some(rect);
+    }
+
+    // A tray menu or an Inkcap window may temporarily own focus.
+    unsafe extern "system" fn first_visible(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if let Some((_, rect)) = visible_window(hwnd, std::process::id()) {
+            unsafe { *(lparam.0 as *mut Option<RECT>) = Some(rect) };
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut result = None;
+    unsafe {
+        let _ = EnumWindows(Some(first_visible), LPARAM(&mut result as *mut _ as isize));
+    }
+    result
+}
+
+pub(super) fn capture_active_window() -> Result<(Vec<u8>, u32, u32, f64), PlatformError> {
+    let window =
+        active_window_rect().ok_or_else(|| PlatformError::WindowEnum("no active window".into()))?;
+    let monitors = enumerate_monitors();
+    // Stay in physical coordinates across DPI boundaries. Clip offscreen edges before allocating.
+    let rect = monitors
+        .iter()
+        .filter_map(|m| rect_intersection(window, m.phys_rect))
+        .reduce(|a, b| RECT {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        })
+        .ok_or_else(|| PlatformError::Capture("active window is offscreen".into()))?;
+    let scale = window_scale(window, &monitors);
+    let width = (rect.right - rect.left) as u32;
+    let height = (rect.bottom - rect.top) as u32;
+    let mut rgba = vec![0; width as usize * height as usize * 4];
+    capture_region_gdi(rect, &mut rgba).map_err(PlatformError::Capture)?;
+    Ok((rgba, width, height, scale))
+}
+
+// Use the display with the largest overlap for windows spanning multiple DPI settings.
+fn window_scale(rect: RECT, monitors: &[MonitorInfo]) -> f64 {
+    monitors
+        .iter()
+        .max_by_key(|m| rect_overlap_area(rect, m.phys_rect))
+        .map(|m| m.scale_factor)
+        .unwrap_or(1.0)
 }
 
 /// Enumerate visible top-level windows in Z-order using `DWMWA_EXTENDED_FRAME_BOUNDS`
@@ -432,64 +590,13 @@ pub fn list_visible_windows() -> Result<Vec<WindowRect>, PlatformError> {
 
     unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = unsafe { &mut *(lparam.0 as *mut EnumCtx) };
-        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        let Some((pid, rect)) = visible_window(hwnd, ctx.my_pid) else {
             return BOOL(1);
-        }
-        if unsafe { IsIconic(hwnd) }.as_bool() {
-            return BOOL(1);
-        }
-        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
-            return BOOL(1);
-        }
-
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == 0 || pid == ctx.my_pid {
-            return BOOL(1);
-        }
-
-        // Skip cloaked UWP/virtual-desktop windows.
-        let mut cloaked: u32 = 0;
-        let _ = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                &mut cloaked as *mut _ as *mut c_void,
-                std::mem::size_of::<u32>() as u32,
-            )
         };
-        if cloaked != 0 {
-            return BOOL(1);
-        }
-
-        let mut rect = RECT::default();
-        let dwm_ok = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_EXTENDED_FRAME_BOUNDS,
-                &mut rect as *mut _ as *mut c_void,
-                std::mem::size_of::<RECT>() as u32,
-            )
-        }
-        .is_ok();
-        if !dwm_ok && unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-            return BOOL(1);
-        }
-
         let pw = rect.right - rect.left;
         let ph = rect.bottom - rect.top;
-        if pw < 24 || ph < 24 {
-            return BOOL(1);
-        }
 
-        // Pick the monitor with the largest overlap to convert physical coords cleanly under mixed DPI.
-        let scale = ctx
-            .monitors
-            .iter()
-            .max_by_key(|m| rect_overlap_area(rect, m.phys_rect))
-            .map(|m| m.scale_factor)
-            .unwrap_or(1.0);
+        let scale = window_scale(rect, &ctx.monitors);
 
         let title_len = unsafe { GetWindowTextLengthW(hwnd) };
         let title = if title_len > 0 {

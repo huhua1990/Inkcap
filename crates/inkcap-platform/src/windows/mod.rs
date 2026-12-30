@@ -41,6 +41,18 @@ impl ScreenCapturer for WindowsPlatform {
     fn capture_all_displays(&self) -> Result<Vec<DisplayFrame>, PlatformError> {
         capture::capture_all_displays()
     }
+
+    fn capture_display_under_cursor(&self) -> Result<DisplayFrame, PlatformError> {
+        capture::capture_display_under_cursor()
+    }
+
+    fn capture_display_by_id(&self, display_id: u32) -> Result<DisplayFrame, PlatformError> {
+        capture::capture_display_by_id(display_id)
+    }
+
+    fn capture_active_window(&self) -> Result<(Vec<u8>, u32, u32, f64), PlatformError> {
+        capture::capture_active_window()
+    }
 }
 
 impl WindowEnumerator for WindowsPlatform {
