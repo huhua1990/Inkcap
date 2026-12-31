@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use inkcap_clipboard::{
-    expand_snippet_content, render_quicklink, ClipboardEntryView, ClipboardKind, ClipboardLimits,
+    expand_snippet_content, render_quicklink, ClipboardKind, ClipboardLimits,
     ClipboardImageLoader, ClipboardStore, KeywordMatcher, PreparedClipboardImage, Snippet,
 };
 use inkcap_core::ClipboardConfig;
@@ -150,6 +150,8 @@ impl PanelPreviews {
 pub struct ClipboardController {
     generation: Arc<AtomicI64>,
     store: Option<ClipboardStore>,
+    ocr_search_enabled: bool,
+    ocr_search_prompted: bool,
     panel: Option<ClipboardPanelHandle>,
     previews: Option<PanelPreviews>,
     panel_hidden_at: Option<Instant>,
@@ -172,6 +174,8 @@ impl Default for ClipboardController {
         Self {
             generation: Arc::new(AtomicI64::new(0)),
             store: None,
+            ocr_search_enabled: false,
+            ocr_search_prompted: false,
             panel: None,
             previews: None,
             panel_hidden_at: None,
@@ -219,6 +223,12 @@ impl ClipboardController {
             }
         }
 
+        self.ocr_search_enabled = cfg.ocr_search_enabled;
+        self.ocr_search_prompted = cfg.ocr_search_prompted;
+        if let Some(store) = &mut self.store {
+            store.set_ocr_search_enabled(cfg.ocr_search_enabled);
+        }
+        self.refresh_ocr_views();
         if self.watcher_thread.is_none() {
             self.start_watcher(proxy.clone());
         }
@@ -349,8 +359,10 @@ impl ClipboardController {
                     }
                     PasteboardSnapshot::Empty | PasteboardSnapshot::Concealed => continue,
                 };
-                if !stop_clone.load(Ordering::Relaxed) {
-                    let _ = proxy.send_event(AppEvent::ClipboardCaptured { snapshot, app, generation });
+                if !stop_clone.load(Ordering::Relaxed)
+                    && (!matches!(&snapshot, CapturedContent::Text(_)) || cc == pasteboard_change_count())
+                {
+                    let _ = proxy.send_event(AppEvent::ClipboardCaptured { snapshot, app, generation, cc });
                 }
             }
         });
@@ -607,6 +619,56 @@ impl ClipboardController {
         self.dirty_since = result.is_err().then_some(self.last_flush);
         self.push_history_change(None);
         result.map_err(|_| "历史已移除，写入磁盘失败，将自动重试")
+    }
+
+    fn refresh_ocr_views(&mut self) {
+        if self.panel_hidden_at.take().is_some() {
+            self.panel = None;
+            self.previews = None;
+        } else {
+            self.push_panel_state();
+        }
+    }
+
+    pub fn ignored_change(&self, cc: i64) -> bool {
+        self.ignore_change_count.load(Ordering::Relaxed) == cc
+    }
+
+    pub fn associate_ocr(&mut self, id: &str, text: &str, copy: bool) -> bool {
+        if self.ocr_search_enabled && self.store.as_mut()
+            .is_some_and(|store| store.set_ocr_text(id, text.to_owned()))
+        {
+            self.dirty_since = Some(Instant::now());
+            self.push_history_change(Some(id));
+        }
+        // Even one-time recognition must not create a text history entry.
+        if !copy {
+            return false;
+        }
+        let cc = write_pasteboard_text(text);
+        if cc < 0 {
+            inkcap_platform::show_error("识别文字复制失败");
+            return false;
+        }
+        self.ignore_change_count.store(cc, Ordering::Relaxed);
+        true
+    }
+
+    pub fn clear_ocr_text(&mut self) -> Result<(), &'static str> {
+        let mut offline;
+        let store = match &mut self.store {
+            Some(store) => store,
+            None => {
+                offline = ClipboardStore::open_default().map_err(|_| "无法打开剪贴板历史")?;
+                &mut offline
+            }
+        };
+        store.clear_ocr_text();
+        let result = store.flush().map_err(|_| "识别文字清理写入失败，请重试");
+        self.disk_usage = None;
+        self.disk_request += 1;
+        self.refresh_ocr_views();
+        result
     }
 
     pub fn image_loader(&self, id: &str) -> Option<ClipboardImageLoader> {
@@ -897,6 +959,9 @@ impl ClipboardController {
                 self.hide_panel(cfg);
                 return ClipboardIpcFollowup::SendToAi(id);
             }
+            ClipboardPanelIpc::OcrChoice { id, enable } => {
+                return ClipboardIpcFollowup::OcrChoice { id, enable };
+            }
             ClipboardPanelIpc::RunOcr { id } => {
                 return ClipboardIpcFollowup::RunOcr(id);
             }
@@ -982,7 +1047,7 @@ impl ClipboardController {
         }
         // Send the new order (including evictions) and only the changed payload.
         let ids: Vec<_> = store.history().iter().map(|entry| &entry.id).collect();
-        let entry = id.and_then(|id| store.get_entry(id)).map(ClipboardEntryView::from);
+        let entry = id.and_then(|id| store.get_entry_view(id));
         panel.push_history_change(&serde_json::json!({
             "ids": ids,
             "entry": entry,
@@ -1001,11 +1066,7 @@ impl ClipboardController {
 
     fn build_panel_state(&self) -> ClipboardPanelState {
         let (entries_val, snippets_val, quicklinks_val) = if let Some(store) = self.store.as_ref() {
-            let views: Vec<ClipboardEntryView> = store
-                .history()
-                .iter()
-                .map(ClipboardEntryView::from)
-                .collect();
+            let views = store.history_views();
             (
                 serde_json::to_value(views).unwrap_or_else(|_| serde_json::json!([])),
                 serde_json::to_value(store.snippets()).unwrap_or_else(|_| serde_json::json!([])),
@@ -1021,6 +1082,8 @@ impl ClipboardController {
         let clip_preview = read_pasteboard_text_only().unwrap_or_default();
         ClipboardPanelState {
             entries: entries_val,
+            ocr_search_enabled: self.ocr_search_enabled,
+            ocr_search_prompted: self.ocr_search_prompted,
             snippets: snippets_val,
             quicklinks: quicklinks_val,
             paused: self.paused.load(Ordering::Relaxed),
@@ -1041,6 +1104,7 @@ pub enum ClipboardIpcFollowup {
     RefreshTray,
     SendToAi(String),
     RunOcr(String),
+    OcrChoice { id: String, enable: bool },
     PinToScreen(String),
 }
 
@@ -1086,6 +1150,31 @@ mod tests {
         controller.store.as_mut().unwrap().delete_entry(&image_id);
         assert!(controller.share_action(&image_id).is_err());
         controller.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ocr_association_respects_consent_and_preserves_new_clipboard_contents() {
+        let root = std::env::temp_dir().join(format!("inkcap-associate-{}", std::process::id()));
+        let mut store = ClipboardStore::open_in_dir(root.clone()).unwrap();
+        let png = inkcap_render::encode_png(&[42; 16], 2, 2).unwrap();
+        let id = store.record_image_png(png, None, None, ClipboardLimits::default())
+            .unwrap().unwrap().id;
+        let mut controller = ClipboardController { store: Some(store), ..Default::default() };
+        let loader = controller.image_loader(&id).unwrap();
+        assert!(!controller.associate_ocr(&id, "拒绝", false));
+        assert!(controller.store.as_ref().unwrap().get_entry(&id).unwrap().ocr_text.is_none());
+        controller.ocr_search_enabled = true;
+        assert!(!controller.associate_ocr(&id, "同意", false));
+        assert!(controller.ignored_change(-1));
+        assert_eq!(controller.store.as_ref().unwrap().history().len(), 1);
+        assert_eq!(controller.store.as_ref().unwrap().get_entry(&id).unwrap().ocr_text.as_deref(), Some("同意"));
+        controller.clear_ocr_text().unwrap();
+        assert!(!controller.is_current_image(&loader));
+        controller.shutdown();
+        let reopened = ClipboardStore::open_in_dir(root.clone()).unwrap();
+        assert!(reopened.get_entry(&id).unwrap().ocr_text.is_none());
+        drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -88,6 +88,10 @@ pub struct ClipboardConfig {
     pub max_image_mb: usize,
     #[serde(default = "default_true")]
     pub snippet_auto_expand: bool,
+    #[serde(default)]
+    pub ocr_search_enabled: bool,
+    #[serde(default)]
+    pub ocr_search_prompted: bool,
     #[serde(default = "default_panel_idle_ttl_secs")]
     pub panel_idle_ttl_secs: u64,
 }
@@ -102,6 +106,8 @@ impl Default for ClipboardConfig {
             max_images: default_max_images(),
             max_image_mb: default_max_image_mb(),
             snippet_auto_expand: true,
+            ocr_search_enabled: false,
+            ocr_search_prompted: false,
             panel_idle_ttl_secs: default_panel_idle_ttl_secs(),
         }
     }
@@ -244,6 +250,8 @@ pub struct HotkeyConfig {
     pub delay_capture: String,
     #[serde(default = "default_instant_ocr_hotkey")]
     pub instant_ocr: String,
+    #[serde(default)]
+    pub ai_text: String,
     pub record: String,
 }
 
@@ -409,6 +417,7 @@ impl Default for AppConfig {
                 pin_clipboard: "F3".to_string(),
                 delay_capture: String::new(),
                 instant_ocr: default_instant_ocr_hotkey(),
+                ai_text: String::new(),
                 record: if cfg!(target_os = "macos") {
                     "Alt+Super+R".to_string()
                 } else {
@@ -671,6 +680,22 @@ mod tests {
         assert_eq!(share.save_dir, "~/Downloads/Inkcap-Share");
         let partial: LanShareConfig = toml::from_str("enabled = false").unwrap();
         assert_eq!(partial, LanShareConfig { enabled: false, ..share });
+    }
+
+    #[test]
+    fn legacy_preferences_leave_ai_shortcut_and_ocr_search_opt_in() {
+        let mut legacy = toml::Table::try_from(AppConfig::default()).unwrap();
+        legacy["hotkeys"].as_table_mut().unwrap().remove("ai_text");
+        #[cfg(feature = "clipboard")]
+        {
+            let clipboard = legacy["clipboard"].as_table_mut().unwrap();
+            clipboard.remove("ocr_search_enabled");
+            clipboard.remove("ocr_search_prompted");
+        }
+        let config: AppConfig = legacy.try_into().unwrap();
+        assert!(config.hotkeys.ai_text.is_empty());
+        #[cfg(feature = "clipboard")]
+        assert!(!config.clipboard.ocr_search_enabled && !config.clipboard.ocr_search_prompted);
     }
 
     #[test]

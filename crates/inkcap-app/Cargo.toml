@@ -16,7 +16,6 @@ lan-share = [
     "dep:tempfile",
     "dep:serde_json",
     "dep:image",
-    "dep:base64",
     "inkcap-core/lan-share",
     "inkcap-platform/lan-share",
     "inkcap-render/lan-share",
@@ -24,7 +23,6 @@ lan-share = [
 ]
 clipboard = [
     "dep:inkcap-clipboard",
-    "dep:chrono",
     "dep:serde_json",
     "inkcap-core/clipboard",
     "inkcap-platform/clipboard",
@@ -35,10 +33,10 @@ clipboard = [
 tempfile = { version = "3", optional = true }
 inkcap-share = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
+base64.workspace = true
 inkcap-core.workspace = true
 inkcap-clipboard = { workspace = true, optional = true }
-chrono = { workspace = true, optional = true }
+chrono.workspace = true
 serde_json = { workspace = true, optional = true }
 inkcap-platform.workspace = true
 inkcap-render.workspace = true

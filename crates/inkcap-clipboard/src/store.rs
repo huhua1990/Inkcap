@@ -15,7 +15,7 @@ use tracing::warn;
 
 use crate::classify::{classify_text, hash_bytes, make_preview};
 use crate::index_writer::{write_atomic, IndexWriter, Snapshot};
-use crate::model::{ClipboardEntry, ClipboardKind, ClipboardLimits, Quicklink, Snippet};
+use crate::model::{ClipboardEntry, ClipboardEntryView, ClipboardKind, ClipboardLimits, Quicklink, Snippet};
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -123,6 +123,7 @@ impl PreparedClipboardImage {
             content_hash,
             preview: format!("图片 {width}×{height}"),
             text: None,
+            ocr_text: None,
             files: None,
             color_hex: None,
             image_width: Some(width),
@@ -202,6 +203,7 @@ pub struct ClipboardStore {
     snippets: Arc<Vec<Snippet>>,
     quicklinks: Arc<Vec<Quicklink>>,
     removed_images: Vec<String>,
+    ocr_search_enabled: bool,
     dirty_history: bool,
     dirty_snippets: bool,
     dirty_quicklinks: bool,
@@ -239,6 +241,7 @@ impl ClipboardStore {
             snippets: Arc::new(snippets),
             quicklinks: Arc::new(quicklinks),
             removed_images: Vec::new(),
+            ocr_search_enabled: false,
             dirty_history: recovered,
             dirty_snippets: false,
             dirty_quicklinks: false,
@@ -255,6 +258,62 @@ impl ClipboardStore {
 
     pub fn history(&self) -> &[ClipboardEntry] {
         &self.history
+    }
+
+    pub fn set_ocr_search_enabled(&mut self, enabled: bool) {
+        self.ocr_search_enabled = enabled;
+    }
+
+    /// Call only for an explicitly approved OCR result. Returns whether history changed.
+    pub fn set_ocr_text(&mut self, id: &str, text: String) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        let Some(index) = self.history.iter().position(|entry| {
+            entry.id == id && entry.kind == ClipboardKind::Image
+        }) else {
+            return false;
+        };
+        if self.history[index].ocr_text.as_ref() == Some(&text) {
+            return false;
+        }
+        Arc::make_mut(&mut self.history)[index].ocr_text = Some(text);
+        self.dirty_history = true;
+        true
+    }
+
+    pub fn clear_ocr_text(&mut self) {
+        // Invalidate loaders even if the first recognition is still in flight.
+        self.image_generation = Arc::new(());
+        if self.history.iter().any(|entry| entry.ocr_text.is_some()) {
+            for entry in Arc::make_mut(&mut self.history) {
+                entry.ocr_text = None;
+            }
+        }
+        // Refresh both indexes even if only a stale backup contains OCR.
+        self.dirty_history = true;
+    }
+
+    fn searchable_ocr<'a>(&self, entry: &'a ClipboardEntry) -> Option<&'a str> {
+        if self.ocr_search_enabled && entry.kind == ClipboardKind::Image {
+            entry.ocr_text.as_deref()
+        } else {
+            None
+        }
+    }
+
+    fn entry_view(&self, entry: &ClipboardEntry) -> ClipboardEntryView {
+        let mut view = ClipboardEntryView::from(entry);
+        view.ocr_text = self.searchable_ocr(entry).map(str::to_owned);
+        view
+    }
+
+    pub fn history_views(&self) -> Vec<ClipboardEntryView> {
+        self.history.iter().map(|entry| self.entry_view(entry)).collect()
+    }
+
+    pub fn get_entry_view(&self, id: &str) -> Option<ClipboardEntryView> {
+        self.get_entry(id).map(|entry| self.entry_view(entry))
     }
 
     pub fn snippets(&self) -> &[Snippet] {
@@ -279,7 +338,8 @@ impl ClipboardStore {
 
     /// Filter history entries by search query and kind filter (`all`, `pinned`, `text`, `image`, `link`, `email`, `color`, `files`).
     pub fn search_history(&self, query: &str, kind_filter: &str) -> Vec<&ClipboardEntry> {
-        let q = query.trim().to_lowercase();
+        let query = query.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
         let filter = kind_filter.trim().to_lowercase();
         let mut out: Vec<&ClipboardEntry> = self
             .history
@@ -299,26 +359,22 @@ impl ClipboardStore {
                 if !kind_ok {
                     return false;
                 }
-                if q.is_empty() {
+                if terms.is_empty() {
                     return true;
                 }
-                if e.preview.to_lowercase().contains(&q) {
-                    return true;
-                }
-                if e.text.as_deref().is_some_and(|t| t.to_lowercase().contains(&q)) {
-                    return true;
-                }
-                if e.color_hex.as_deref().is_some_and(|c| c.to_lowercase().contains(&q)) {
-                    return true;
-                }
-                if e.source_app.as_deref().is_some_and(|a| a.to_lowercase().contains(&q)) {
-                    return true;
-                }
-                if e.files
-                    .as_ref()
-                    .is_some_and(|fs| fs.iter().any(|p| p.to_lowercase().contains(&q)))
-                {
-                    return true;
+                let fields = std::iter::once(e.preview.as_str())
+                    .chain(e.source_app.as_deref())
+                    .chain(e.color_hex.as_deref())
+                    .chain(e.files.iter().flatten().map(String::as_str))
+                    .chain(e.text.as_deref())
+                    .chain(self.searchable_ocr(e));
+                let mut remaining = terms.clone();
+                for field in fields {
+                    let folded = field.to_lowercase();
+                    remaining.retain(|term| !folded.contains(*term));
+                    if remaining.is_empty() {
+                        return true;
+                    }
                 }
                 false
             })
@@ -367,6 +423,7 @@ impl ClipboardStore {
             preview: make_preview(&text, 160),
             byte_size: text.len() as u64,
             text: Some(text),
+            ocr_text: None,
             files: None,
             color_hex,
             image_width: None,
@@ -448,6 +505,7 @@ impl ClipboardStore {
             content_hash,
             preview,
             text: None,
+            ocr_text: None,
             files: Some(clean),
             color_hex: None,
             image_width: None,
@@ -522,6 +580,7 @@ impl ClipboardStore {
             .ok_or_else(|| ClipboardStoreError::NotFound(id.to_string()))?;
         let (kind, color_hex) = classify_text(&new_text);
         entry.kind = kind;
+        entry.ocr_text = None;
         entry.color_hex = color_hex;
         entry.content_hash = hash_bytes(new_text.as_bytes());
         entry.preview = make_preview(&new_text, 160);

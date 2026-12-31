@@ -23,8 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ai_session::{cancel_ai, open_ai, spawn_ai_request, AiContextState, AiInput};
-#[cfg(any(feature = "clipboard", feature = "lan-share"))]
-use ai_session::clipboard_text_preset_prompt;
+use inkcap_ui_web::text_pin::{TextPin, TextPinIpc};
 use recording::spawn_recorder_subprocess;
 use settings::{Change, Saved, SettingsWriter};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
@@ -40,7 +39,7 @@ use inkcap_platform::{
     WindowEnumerator,
 };
 use inkcap_render::{
-    encode_image_with_options, render_pin_text_card, OverlayPurpose, RecordOverlayOptions,
+    encode_image_with_options, OverlayPurpose, RecordOverlayOptions,
     TextRenderer, ThumbnailHit,
 };
 #[cfg(feature = "clipboard")]
@@ -102,6 +101,10 @@ enum AppEvent {
         result: Result<ImageResult, String>,
     },
     AiIpc(CancellationToken, AiPopoverIpc),
+    OpenAiText(String),
+    OpenTextPin(String),
+    TextPin(WindowId, TextPinIpc),
+    TextSaved(Result<std::path::PathBuf, String>),
     SettingsIpc(Box<SettingsIpc>),
     OpenSettings,
     SettingsSaved(Saved, Result<Box<AppConfig>, &'static str>),
@@ -113,6 +116,7 @@ enum AppEvent {
     ClipboardCaptured {
         snapshot: clipboard_ctrl::CapturedContent,
         generation: i64,
+        cc: i64,
         app: Option<FrontmostApp>,
     },
     #[cfg(feature = "clipboard")]
@@ -227,6 +231,7 @@ fn main() {
     let mut thumbnail: Option<ThumbnailSession> = None;
     let mut editor: Option<ShottrEditorSession> = None;
     let mut pins = PinManager::default();
+    let mut text_pins = std::collections::HashMap::<WindowId, TextPin>::new();
     let mut ai_popover: Option<AiPopoverHandle> = None;
     let mut ai_state: Option<AiContextState> = None;
     let mut settings_writer = SettingsWriter::new(config.clone(), proxy.clone());
@@ -309,8 +314,11 @@ fn main() {
                         HotkeyAction::InstantOcr => {
                             let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: true });
                         }
+                        HotkeyAction::AiText => {
+                            let _ = proxy.send_event(AppEvent::OpenAiText(String::new()));
+                        }
                         HotkeyAction::PinClipboard => {
-                            pin_from_clipboard(&platform, &text_renderer, elwt, &mut pins);
+                            pin_from_clipboard(&platform, &proxy, elwt, &mut pins);
                         }
                         HotkeyAction::DelayCapture => {
                             let p = proxy.clone();
@@ -356,8 +364,11 @@ fn main() {
                     MENU_INSTANT_OCR => {
                         let _ = proxy.send_event(AppEvent::StartCapture { ocr_only: true });
                     }
+                    tray::MENU_AI_TEXT => {
+                        let _ = proxy.send_event(AppEvent::OpenAiText(String::new()));
+                    }
                     MENU_PIN_CLIPBOARD => {
-                        pin_from_clipboard(&platform, &text_renderer, elwt, &mut pins);
+                        pin_from_clipboard(&platform, &proxy, elwt, &mut pins);
                     }
                     #[cfg(feature = "clipboard")]
                     MENU_CLIPBOARD_HISTORY => {
@@ -630,14 +641,15 @@ fn main() {
                 #[cfg(feature = "clipboard")]
                 loader,
             }) => {
+                let changed = change_count.is_some_and(|count| count != inkcap_platform::pasteboard_change_count());
                 if request.is_cancelled()
-                    || change_count.is_some_and(|count| count != inkcap_platform::pasteboard_change_count())
+                    || (changed && !matches!(&result, Ok(ImageResult::Ocr(_))))
                     || history_id.is_some_and(|id| history.get(id).is_none())
                 {
                     return;
                 }
                 #[cfg(feature = "clipboard")]
-                if loader.is_some_and(|loader| !clipboard_ctrl.is_current_image(&loader)) {
+                if loader.as_ref().is_some_and(|loader| !clipboard_ctrl.is_current_image(loader)) {
                     return;
                 }
                 match result {
@@ -667,10 +679,16 @@ fn main() {
                     Ok(ImageResult::Ocr(text)) => {
                         if text.trim().is_empty() {
                             feedback = Feedback::show(elwt, &text_renderer, "未识别到文字");
-                        } else if copied(platform.write_text(&text)) {
-                            let message = format!("已复制 {} 个字符", text.chars().count());
-                            feedback = Feedback::show(elwt, &text_renderer, &message);
+                            return;
                         }
+                        #[cfg(feature = "clipboard")]
+                        if let Some(image) = loader {
+                            let did_copy = clipboard_ctrl.associate_ocr(image.id(), &text, !changed);
+                            feedback = Feedback::show_ocr(elwt, &text_renderer, text, did_copy);
+                            return;
+                        }
+                        let did_copy = !changed && copied(platform.write_text(&text));
+                        feedback = Feedback::show_ocr(elwt, &text_renderer, text, did_copy);
                     }
                     Ok(ImageResult::Vision(prepared, preset)) => {
                         open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
@@ -679,7 +697,7 @@ fn main() {
                     Ok(ImageResult::Pin(image)) => {
                         let lw = (image.width as f64 * 0.5).clamp(120.0, 720.0);
                         let lh = (image.height as f64 * 0.5).clamp(80.0, 540.0);
-                        let _ = pins.add_pin(elwt, image, lw, lh, None);
+                        let _ = pins.add_pin(elwt, image, lw, lh);
                     }
                     Err(reason) => inkcap_platform::show_error(&format!("图片处理失败：{reason}")),
                 }
@@ -687,6 +705,46 @@ fn main() {
             Event::UserEvent(AppEvent::WindowsEnumerated(id, wins)) => {
                 if let Some(ov) = overlay.as_mut().filter(|ov| ov.index_for_window(id).is_some()) {
                     ov.apply_window_list(wins);
+                }
+            }
+            Event::UserEvent(AppEvent::OpenAiText(text)) => {
+                jobs.cancel_vision();
+                open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
+                    AiInput::Text(text), "polish".into());
+            }
+            Event::UserEvent(AppEvent::OpenTextPin(text)) => {
+                ensure_edit_menu(true);
+                let sender = proxy.clone();
+                match TextPin::open(elwt, text, move |id, action| {
+                    let _ = sender.send_event(AppEvent::TextPin(id, action));
+                }) {
+                    Ok(pin) => { text_pins.insert(pin.window_id(), pin); }
+                    Err(err) => inkcap_platform::show_error(&format!("文字贴图打开失败：{err}")),
+                }
+            }
+            Event::UserEvent(AppEvent::TextPin(id, action)) => {
+                if !text_pins.contains_key(&id) {
+                    return;
+                }
+                match action {
+                    TextPinIpc::Close => { text_pins.remove(&id); }
+                    TextPinIpc::Copy { text } => {
+                        if copied(platform.write_text(&text)) {
+                            feedback = Feedback::show(elwt, &text_renderer, "文字已复制");
+                        }
+                    }
+                    TextPinIpc::Ask { text } => {
+                        let _ = proxy.send_event(AppEvent::OpenAiText(text));
+                    }
+                    TextPinIpc::SaveText { .. } | TextPinIpc::SaveImage { .. } => {
+                        jobs.saves.export_text_pin(config.expanded_save_dir(), action);
+                    }
+                }
+            }
+            Event::UserEvent(AppEvent::TextSaved(result)) => {
+                let saved = jobs.saves.finish_text_export(result);
+                if saved {
+                    feedback = Feedback::show(elwt, &text_renderer, "文字贴图已保存");
                 }
             }
             // Events queued before a switch still carry the old request's token.
@@ -711,13 +769,17 @@ fn main() {
                     }
                 }
                 AiPopoverIpc::CopyText { text } => {
-                    let _ = platform.write_text(&text);
+                    if copied(platform.write_text(&text)) {
+                        feedback = Feedback::show(elwt, &text_renderer, "回复已复制");
+                    }
+                }
+                AiPopoverIpc::RunText { preset_id, text } => {
+                    if let Some((system, user)) = ai_state.as_mut().and_then(|state| state.run_text(&preset_id, text)) {
+                        spawn_ai_request(&config, &rt, &proxy, &ai_popover, &mut ai_state, system, user);
+                    }
                 }
                 AiPopoverIpc::SelectPreset { preset_id } => {
-                    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
-                    if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.as_deref()) {
-                        let (sys, usr) = clipboard_text_preset_prompt(&preset_id, ctx_text);
-                        spawn_ai_request(&config, &rt, &proxy, &ai_popover, &mut ai_state, sys, usr);
+                    if ai_state.as_ref().is_some_and(AiContextState::is_text) {
                         return;
                     }
                     if let Some(preset) = config.ai.presets.iter().find(|p| p.id == preset_id).cloned() {
@@ -725,14 +787,9 @@ fn main() {
                     }
                 }
                 AiPopoverIpc::AskFollowup { prompt } => {
-                    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
-                    let final_prompt = if let Some(ctx_text) = ai_state.as_ref().and_then(|s| s.text_context.as_ref()) {
-                        format!("以下是剪贴板原文：\n```\n{ctx_text}\n```\n\n用户要求：{prompt}")
-                    } else {
-                        prompt
+                    let Some(final_prompt) = ai_state.as_ref().and_then(|state| state.followup_prompt(prompt)) else {
+                        return;
                     };
-                    #[cfg(not(any(feature = "clipboard", feature = "lan-share")))]
-                    let final_prompt = prompt;
                     spawn_ai_request(
                         &config,
                         &rt,
@@ -749,9 +806,7 @@ fn main() {
                 let _runtime = rt.enter();
                 match share.handle(action, &config, elwt, &proxy, &mut jobs) {
                     Ok(share_ctrl::Effect::Ask(text)) => {
-                        jobs.cancel_vision();
-                        open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
-                            AiInput::Text(text), "polish".into());
+                        let _ = proxy.send_event(AppEvent::OpenAiText(text));
                     }
                     Ok(share_ctrl::Effect::Received) => {
                         feedback = Feedback::show(elwt, &text_renderer, "已收到文件");
@@ -800,6 +855,8 @@ fn main() {
                             != next.active_provider().map(|p| (&p.id, &p.base_url))
                     {
                         jobs.cancel_vision();
+                        ai_state = None;
+                        ai_popover = None;
                     }
                     let login_changed = next.general.launch_at_login != config.general.launch_at_login;
                     let limit_changed = next.general.memory_history_limit != config.general.memory_history_limit;
@@ -838,6 +895,9 @@ fn main() {
                     }
                     #[cfg(feature = "clipboard")]
                     if next.clipboard != config.clipboard {
+                        if next.clipboard.ocr_search_enabled != config.clipboard.ocr_search_enabled {
+                            jobs.cancel_clipboard_write();
+                        }
                         clipboard_ctrl.apply_config(&next.clipboard, &proxy);
                         tray.set_clipboard_state(
                             &history, &next.hotkeys, next.clipboard.enabled,
@@ -863,6 +923,14 @@ fn main() {
                         }
                     }
                 }
+                #[cfg(feature = "clipboard")]
+                if let Saved::OcrSearch { image: Some(image) } = &kind {
+                    if failure.is_none() && clipboard_ctrl.is_current_image(image) {
+                        jobs.load(&config, ImageAction::Ocr, ImageSource::Clipboard(image.clone()));
+                    } else {
+                        clipboard_ctrl.push_panel_state();
+                    }
+                }
                 if matches!(kind, Saved::Login) && failure.is_some() {
                     tray.set_launch_at_login(&history, &config.hotkeys, config.general.launch_at_login);
                 }
@@ -873,6 +941,8 @@ fn main() {
                         }
                         Saved::General(revision) => sw.settings_result("saved", (revision, config.general.launch_at_login), warning),
                         Saved::Ai { .. } => sw.settings_result("ai", (), failure),
+                        #[cfg(feature = "clipboard")]
+                        Saved::OcrSearch { .. } => sw.settings_result("ocrSearch", config.clipboard.ocr_search_enabled, failure),
                         Saved::Folder => sw.settings_result("folder", &config.general.save_dir, failure),
                         Saved::Login => sw.settings_result("login", config.general.launch_at_login, failure),
                     }
@@ -881,6 +951,30 @@ fn main() {
                 }
             }
             Event::UserEvent(AppEvent::SettingsIpc(msg)) => match *msg {
+                #[cfg(feature = "clipboard")]
+                SettingsIpc::SetOcrSearch { enabled, clear } => {
+                    if !enabled && clear {
+                        if let Err(err) = clipboard_ctrl.clear_ocr_text() {
+                            if let Some(sw) = &settings_win {
+                                sw.settings_result("ocrSearch", config.clipboard.ocr_search_enabled, Some(err));
+                            } else {
+                                inkcap_platform::show_error(err);
+                            }
+                            return;
+                        }
+                    }
+                    settings_writer.submit(Change::OcrSearch { enabled, image: None });
+                }
+                #[cfg(feature = "clipboard")]
+                SettingsIpc::ClearOcrText => {
+                    let failure = clipboard_ctrl.clear_ocr_text().err();
+                    if let Some(sw) = &settings_win {
+                        clipboard_ctrl.request_disk_usage(&proxy);
+                        sw.settings_result("ocrCleared", (), failure);
+                    } else if let Some(err) = failure {
+                        inkcap_platform::show_error(err);
+                    }
+                }
                 SettingsIpc::SaveConfig { config: next, revision, login_changed } => {
                     let login_changed = login_changed.unwrap_or(next.general.launch_at_login != config.general.launch_at_login);
                     settings_writer.submit(Change::General { config: Box::new(next), revision, login_changed });
@@ -955,7 +1049,10 @@ fn main() {
                 clipboard_ctrl.toggle_panel(elwt, &proxy, &config.clipboard);
             }
             #[cfg(feature = "clipboard")]
-            Event::UserEvent(AppEvent::ClipboardCaptured { snapshot, app, generation }) => {
+            Event::UserEvent(AppEvent::ClipboardCaptured { snapshot, app, generation, cc }) => {
+                if clipboard_ctrl.ignored_change(cc) {
+                    return;
+                }
                 clipboard_ctrl.on_captured(snapshot, generation, app, &config.clipboard);
             }
             #[cfg(feature = "clipboard")]
@@ -1011,9 +1108,16 @@ fn main() {
                                 jobs.load(&config, ImageAction::Vision(preset.id.clone()), ImageSource::Clipboard(loader));
                             }
                         } else if let Some(text) = clipboard_ctrl.read_entry_text(&id) {
-                            jobs.cancel_vision();
-                            open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
-                                AiInput::Text(text), "polish".into());
+                            let _ = proxy.send_event(AppEvent::OpenAiText(text));
+                        }
+                    }
+                    ClipboardIpcFollowup::OcrChoice { id, enable } => {
+                        if let Some(image) = clipboard_ctrl.image_loader(&id) {
+                            if config.clipboard.ocr_search_prompted {
+                                jobs.load(&config, ImageAction::Ocr, ImageSource::Clipboard(image));
+                            } else {
+                                settings_writer.submit(Change::OcrSearch { enabled: enable, image: Some(image) });
+                            }
                         }
                     }
                     ClipboardIpcFollowup::RunOcr(id) => {
@@ -1027,13 +1131,27 @@ fn main() {
                                 jobs.load(&config, ImageAction::Pin, ImageSource::Clipboard(loader));
                             }
                         } else if let Some(text) = clipboard_ctrl.read_entry_text(&id) {
-                            let (rgba, w, h) = render_pin_text_card(&text, 480, &text_renderer);
-                            let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, 1.0), w as f64, h as f64, Some(text));
+                            let _ = proxy.send_event(AppEvent::OpenTextPin(text));
                         }
                     }
                 }
             }
             Event::WindowEvent { window_id, event, .. } => {
+                if text_pins.contains_key(&window_id) {
+                    if matches!(event, WindowEvent::CloseRequested) {
+                        text_pins.remove(&window_id);
+                    }
+                    return;
+                }
+                if let Some(f) = feedback.as_mut().filter(|f| f.window_id() == window_id) {
+                    if matches!(event, WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. }) {
+                        if let Some(text) = f.ocr_text.take() {
+                            feedback = None;
+                            let _ = proxy.send_event(AppEvent::OpenAiText(text));
+                        }
+                    }
+                    return;
+                }
                 if let WindowEvent::ModifiersChanged(m) = event {
                     let shift_changed = modifiers.shift_key() != m.shift_key();
                     modifiers = m;
@@ -1331,7 +1449,7 @@ fn main() {
                             CaptureAction::PinSelection => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
                                     last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
-                                    let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, ov.displays[idx].frame.scale_factor), sel.w, sel.h, None);
+                                    let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, ov.displays[idx].frame.scale_factor), sel.w, sel.h);
                                 }
                                 overlay = None;
                             }
@@ -1417,7 +1535,7 @@ fn main() {
                                         ThumbnailHit::Pin => {
                                             let lw = (w as f64 / sf).clamp(120.0, 720.0);
                                             let lh = (h as f64 / sf).clamp(80.0, 540.0);
-                                            let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, sf), lw, lh, None);
+                                            let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, sf), lw, lh);
                                             thumbnail = None;
                                         }
                                         ThumbnailHit::Ai => {
@@ -1514,7 +1632,7 @@ fn main() {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
                                 let lw = (w as f64 / ed.image_scale).clamp(120.0, 760.0);
                                 let lh = (h as f64 / ed.image_scale).clamp(80.0, 560.0);
-                                let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, ed.image_scale), lw, lh, None);
+                                let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, ed.image_scale), lw, lh);
                                 editor = None;
                             }
                             EditorAction::RunOcr => {
@@ -1798,7 +1916,7 @@ fn handle_overlay_key(
 
 fn pin_from_clipboard<T: 'static>(
     platform: &DefaultPlatform,
-    text_renderer: &TextRenderer,
+    proxy: &EventLoopProxy<AppEvent>,
     elwt: &tao::event_loop::EventLoopWindowTarget<T>,
     pins: &mut PinManager,
 ) {
@@ -1806,11 +1924,10 @@ fn pin_from_clipboard<T: 'static>(
         Ok(ClipboardContent::Image { width, height, rgba }) => {
             let lw = (width as f64 * 0.5).clamp(120.0, 720.0);
             let lh = (height as f64 * 0.5).clamp(80.0, 540.0);
-            let _ = pins.add_pin(elwt, Screenshot::new(rgba, width, height, 1.0), lw, lh, None);
+            let _ = pins.add_pin(elwt, Screenshot::new(rgba, width, height, 1.0), lw, lh);
         }
         Ok(ClipboardContent::Text(text)) => {
-            let (rgba, w, h) = render_pin_text_card(&text, 480, text_renderer);
-            let _ = pins.add_pin(elwt, Screenshot::new(rgba, w, h, 1.0), w as f64, h as f64, Some(text));
+            let _ = proxy.send_event(AppEvent::OpenTextPin(text));
         }
         _ => info!("Clipboard empty — nothing to pin"),
     }
@@ -1828,11 +1945,7 @@ fn handle_pin_context_action(
     match menu_id {
         PIN_CTX_COPY => {
             if let Some(pin) = pins.find_by_id(pin_id) {
-                let result = if let Some(t) = &pin.text_content {
-                    platform.write_text(t)
-                } else {
-                    platform.write_image(&pin.rgba, pin.width, pin.height)
-                };
+                let result = platform.write_image(&pin.rgba, pin.width, pin.height);
                 return copied(result).then_some("贴图内容已复制");
             }
         }
@@ -1884,7 +1997,10 @@ fn save_rgba_file(
     )
     .map_err(|e| e.to_string())?;
     let name = config.render_filename(out_w, out_h, ext, seq);
-    let path = dir.join(name);
+    write_unique_file(dir.join(name), &bytes, ext)
+}
+
+fn write_unique_file(path: std::path::PathBuf, bytes: &[u8], ext: &str) -> Result<std::path::PathBuf, String> {
     let stem = path.file_stem().and_then(|s| s.to_str()).ok_or("invalid filename")?;
     for index in 0..=u32::MAX {
         let candidate = if index == 0 {
@@ -1897,7 +2013,7 @@ fn save_rgba_file(
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("{}: {e}", candidate.display())),
         };
-        if let Err(e) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
             drop(file);
             let _ = fs::remove_file(&candidate);
             return Err(format!("{}: {e}", candidate.display()));

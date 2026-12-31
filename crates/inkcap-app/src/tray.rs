@@ -11,6 +11,7 @@ pub const MENU_FULLSCREEN: &str = "fullscreen";
 pub const MENU_CAPTURE: &str = "capture";
 pub const MENU_ACTIVE_WINDOW: &str = "active_window";
 pub const MENU_REPEAT_AREA: &str = "repeat_area";
+pub const MENU_AI_TEXT: &str = "ai_text";
 pub const MENU_INSTANT_OCR: &str = "instant_ocr";
 pub const MENU_PIN_CLIPBOARD: &str = "pin_clipboard";
 pub const MENU_DELAY_3S: &str = "delay_3s";
@@ -235,6 +236,12 @@ fn build_tray_menu(
         true,
         make_menu_icon(IconKind::OcrAFrame, fg),
         parse_accelerator(&hotkeys.instant_ocr),
+    ));
+    let _ = menu.append(&MenuItem::with_id(
+        MENU_AI_TEXT,
+        "AI 文本处理",
+        true,
+        parse_accelerator(&hotkeys.ai_text),
     ));
     let _ = menu.append(&IconMenuItem::with_id(
         MENU_PIN_CLIPBOARD,

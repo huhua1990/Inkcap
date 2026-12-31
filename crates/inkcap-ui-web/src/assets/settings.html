@@ -611,6 +611,17 @@
           <div class="help-note">关闭后停止监听，释放索引和面板，并注销快捷键。</div>
         </div>
         <div class="form-row">
+          <div class="fl">图片文字搜索</div>
+          <div class="fr">
+            <label class="chk"><input type="checkbox" id="cbOcrSearch" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6"><path d="M20 6 9 17l-5-5"/></svg></span>保存手动 OCR 结果</label>
+            <button type="button" class="soft-btn" id="cbClearOcr">清除识别文字</button>
+          </div>
+        </div>
+        <div class="form-row note">
+          <div></div>
+          <div class="help-note">识别文字以明文保存在本机历史索引及备份中，随图片清理。</div>
+        </div>
+        <div class="form-row">
           <div class="fl">全局关键词展开</div>
           <div class="fr">
             <label class="chk"><input type="checkbox" id="cbAutoExpand" /><span class="box"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>输入关键词时自动展开片段</label>
@@ -759,6 +770,11 @@
 
   <dialog id="confirmDialog" aria-labelledby="confirmText">
     <p id="confirmText"></p>
+    <!-- clipboard -->
+    <div id="ocrClearOption" hidden>
+      <label><input id="ocrClearOnDisable" type="checkbox" checked /> 清除已保存的识别文字，保留图片</label>
+    </div>
+    <!-- end -->
     <form method="dialog">
       <button class="soft-btn" value="cancel" autofocus>取消</button>
       <button class="soft-btn" value="confirm" id="confirmAction">清空</button>
@@ -767,8 +783,12 @@
 
 <script>
   const confirmation = document.getElementById("confirmDialog");
-  function askConfirmation(message, label, onConfirm) {
+  function askConfirmation(message, label, onConfirm, showOcrOption = false) {
     if (confirmation.open) return;
+    // clipboard
+    document.getElementById("ocrClearOption").hidden = !showOcrOption;
+    document.getElementById("ocrClearOnDisable").checked = true;
+    // end
     document.getElementById("confirmText").textContent = message;
     document.getElementById("confirmAction").textContent = label;
     confirmation.returnValue = "";
@@ -847,6 +867,14 @@
       document.getElementById("saveDirText").textContent = value;
       requestAnimationFrame(syncWindowHeight);
     // clipboard
+    } else if (action === "ocrSearch") {
+      cfg.clipboard.ocr_search_enabled = value;
+      const toggle = document.getElementById("cbOcrSearch");
+      toggle.checked = value;
+      toggle.disabled = false;
+      if (!error) toast(value ? "图片文字搜索已开启" : "图片文字搜索已关闭");
+    } else if (action === "ocrCleared" && !error) {
+      toast("已清除识别文字，原图片已保留");
     } else if (action === "confirmClear") {
       const [keep, ids, pinned] = value;
       if (!ids.length) return toast("没有可清空的记录");
@@ -1025,6 +1053,7 @@
       ["pin_clipboard", "剪贴板贴图"],
       ["delay_capture", "延迟截图（3 秒）"],
       ["instant_ocr", "快捷文字 OCR"],
+      ["ai_text", "AI 文本处理"],
       ["record", "屏幕录制"],
     ];
     // clipboard
@@ -1159,6 +1188,7 @@
     // clipboard
     if (hasClipboardFeature && c.clipboard) {
       document.getElementById("tabClipboard").style.display = "flex";
+      document.getElementById("cbOcrSearch").checked = !!c.clipboard.ocr_search_enabled;
       document.getElementById("cbEnabled").checked = c.clipboard.enabled !== false;
       document.getElementById("cbAutoExpand").checked = c.clipboard.snippet_auto_expand !== false;
       document.getElementById("cbMaxHist").value = c.clipboard.max_history || 200;
@@ -1282,6 +1312,22 @@
   // clipboard
   document.getElementById("cbEnabled").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.enabled = e.target.checked; commitCfg("已保存"); } };
   document.getElementById("cbAutoExpand").onchange = (e) => { if (cfg.clipboard) { cfg.clipboard.snippet_auto_expand = e.target.checked; commitCfg("已保存"); } };
+  const ocrSearch = document.getElementById("cbOcrSearch");
+  ocrSearch.onchange = () => {
+    const enabled = ocrSearch.checked;
+    ocrSearch.checked = !enabled;
+    const save = () => {
+      ocrSearch.disabled = true;
+      const clear = !enabled && document.getElementById("ocrClearOnDisable").checked;
+      sendIpc({ action: "set_ocr_search", enabled, clear });
+    };
+    if (enabled) save();
+    else askConfirmation("关闭图片文字搜索？保留的识别文字可在重新开启后搜索。", "关闭搜索", save, true);
+  };
+  document.getElementById("cbClearOcr").onclick = () => {
+    askConfirmation("清除所有图片的识别文字？原图片将保留。", "清除文字",
+      () => sendIpc({ action: "clear_ocr_text" }));
+  };
   bindLimit("cbMaxHist", "clipboard", "max_history", 200);
   bindLimit("cbMaxImg", "clipboard", "max_images", 30);
   bindLimit("cbMaxImgMb", "clipboard", "max_image_mb", 10);
@@ -1300,6 +1346,7 @@
     cfg.hotkeys.capture = isMac ? "Alt+Super+A" : "Control+Shift+A";
     cfg.hotkeys.repeat_area = "";
     cfg.hotkeys.active_window = "";
+    cfg.hotkeys.ai_text = "";
     cfg.hotkeys.pin_clipboard = "F3";
     cfg.hotkeys.delay_capture = "";
     cfg.hotkeys.instant_ocr = isMac ? "Control+Alt+Super+O" : "Control+Alt+O";

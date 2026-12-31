@@ -14,6 +14,7 @@ pub struct Feedback {
     surface: Surface<Rc<Window>, Rc<Window>>,
     pixels: Vec<u8>,
     pub expires: Instant,
+    pub ocr_text: Option<String>,
 }
 
 impl Feedback {
@@ -22,6 +23,27 @@ impl Feedback {
         text: &TextRenderer,
         message: &str,
     ) -> Option<Self> {
+        Self::build(target, text, message, None)
+    }
+
+    pub fn show_ocr<T: 'static>(
+        target: &EventLoopWindowTarget<T>,
+        text: &TextRenderer,
+        result: String,
+        copied: bool,
+    ) -> Option<Self> {
+        let status = if copied { "已复制" } else { "已识别" };
+        let message = format!("{status} {} 个字符   ·   AI 处理 ›", result.chars().count());
+        Self::build(target, text, &message, Some(result))
+    }
+
+    fn build<T: 'static>(
+        target: &EventLoopWindowTarget<T>,
+        text: &TextRenderer,
+        message: &str,
+        ocr_text: Option<String>,
+    ) -> Option<Self> {
+        let interactive = ocr_text.is_some();
         let monitor = target.primary_monitor()?;
         let scale = monitor.scale_factor();
         let pos = monitor.position().to_logical::<f64>(scale);
@@ -46,7 +68,12 @@ impl Feedback {
         // SAFETY: the window is live on the event loop thread.
         #[cfg(target_os = "windows")]
         unsafe {
-            inkcap_platform::configure_feedback_window(inkcap_ui_web::window_native_ptr(&window))
+            let ptr = inkcap_ui_web::window_native_ptr(&window);
+            if interactive {
+                inkcap_platform::configure_thumbnail_window(ptr);
+            } else {
+                inkcap_platform::configure_feedback_window(ptr);
+            }
         };
         #[cfg(not(target_os = "windows"))]
         {
@@ -55,7 +82,9 @@ impl Feedback {
                     &window,
                 ))
             };
-            window.set_ignore_cursor_events(true).ok()?;
+            if !interactive {
+                window.set_ignore_cursor_events(true).ok()?;
+            }
         }
         let window = Rc::new(window);
         let context = Context::new(window.clone()).ok()?;
@@ -108,13 +137,15 @@ impl Feedback {
             window,
             surface,
             pixels,
-            expires: Instant::now() + Duration::from_millis(1200),
+            expires: Instant::now() + Duration::from_millis(if interactive { 5000 } else { 1200 }),
+            ocr_text,
         };
         feedback.redraw();
         #[cfg(target_os = "windows")]
         feedback.window.request_redraw();
-        #[cfg(not(target_os = "windows"))]
-        feedback.window.set_visible(true);
+        if interactive || !cfg!(windows) {
+            feedback.window.set_visible(true);
+        }
         Some(feedback)
     }
 

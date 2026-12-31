@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use inkcap_ai::{build_provider, AiRequest, AiStreamEvent, PreparedImage};
-use inkcap_core::AppConfig;
+use inkcap_core::{AiProviderConfig, AppConfig};
 use inkcap_platform::{
     configure_standard_dark_titlebar, ensure_edit_menu, DefaultPlatform, SecretStore,
 };
@@ -20,11 +20,59 @@ pub(super) struct AiContextState {
     image_bytes: Arc<Vec<u8>>,
     mime_type: &'static str,
     cancel: Option<CancellationToken>,
-    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
-    pub(super) text_context: Option<String>,
+    text_provider: Option<AiProviderConfig>,
+    confirmed_text: Option<String>,
 }
 
 impl AiContextState {
+    pub(super) fn is_text(&self) -> bool {
+        self.text_provider.is_some()
+    }
+
+    pub(super) fn run_text(&mut self, preset_id: &str, text: String) -> Option<(String, String)> {
+        if !self.is_text() || text.trim().is_empty() {
+            return None;
+        }
+        let prompts = text_preset_prompt(preset_id, &text)?;
+        self.confirmed_text = Some(text);
+        Some(prompts)
+    }
+
+    pub(super) fn followup_prompt(&self, prompt: String) -> Option<String> {
+        if prompt.trim().is_empty() {
+            return None;
+        }
+        if !self.is_text() {
+            return Some(prompt);
+        }
+        let text = self.confirmed_text.as_deref()?;
+        Some(format!(
+            "以下是已确认的文字：\n```\n{text}\n```\n\n用户要求：{prompt}"
+        ))
+    }
+
+    fn prepare_request(
+        &self,
+        config: &AppConfig,
+        system_prompt: String,
+        user_prompt: String,
+    ) -> Option<(AiProviderConfig, AiRequest)> {
+        // Bind text to the destination shown when the panel opened.
+        let provider = if let Some(provider) = &self.text_provider {
+            self.confirmed_text.as_ref()?;
+            provider
+        } else {
+            config.active_provider()?
+        };
+        let request = AiRequest {
+            image_bytes: self.image_bytes.clone(),
+            mime_type: self.mime_type,
+            system_prompt,
+            user_prompt,
+        };
+        Some((provider.clone(), request))
+    }
+
     fn start_request(&mut self) -> CancellationToken {
         let request = CancellationToken::new();
         if let Some(previous) = self.cancel.replace(request.clone()) {
@@ -53,7 +101,6 @@ pub(super) fn cancel_ai(ai_state: &mut Option<AiContextState>) {
 
 pub(super) enum AiInput {
     Image(PreparedImage),
-    #[cfg(any(feature = "clipboard", feature = "lan-share"))]
     Text(String),
 }
 
@@ -69,15 +116,37 @@ pub(super) fn open_ai<T: 'static>(
     let Some(provider) = config.active_provider() else {
         return;
     };
-    let session = CancellationToken::new();
+    let (state, init) = prepare_session(config, provider, input, preset_id);
+    let session = state.session.clone();
+    ensure_edit_menu(true);
+    let proxy = proxy.clone();
+    match AiPopoverHandle::open(elwt, &init, move |ipc| {
+        let _ = proxy.send_event(AppEvent::AiIpc(session.clone(), ipc));
+    }) {
+        Ok(handle) => {
+            configure_standard_dark_titlebar(handle.native_window_ptr());
+            *ai_popover = Some(handle);
+            *ai_state = Some(state);
+        }
+        Err(e) => error!("AI popover failed: {e}"),
+    }
+}
+
+fn prepare_session(
+    config: &AppConfig,
+    provider: &AiProviderConfig,
+    input: AiInput,
+    preset_id: String,
+) -> (AiContextState, AiPopoverInit) {
     let mut state = AiContextState {
-        session: session.clone(),
+        session: CancellationToken::new(),
         image_bytes: Arc::default(),
         mime_type: "text/plain",
         cancel: None,
-        #[cfg(any(feature = "clipboard", feature = "lan-share"))]
-        text_context: None,
+        text_provider: None,
+        confirmed_text: None,
     };
+    let mut initial_text = None;
     let presets = match input {
         AiInput::Image(image) => {
             state.image_bytes = Arc::new(image.bytes);
@@ -92,9 +161,9 @@ pub(super) fn open_ai<T: 'static>(
                 })
                 .collect()
         }
-        #[cfg(any(feature = "clipboard", feature = "lan-share"))]
         AiInput::Text(text) => {
-            state.text_context = Some(text);
+            initial_text = Some(text);
+            state.text_provider = Some(provider.clone());
             vec![
                 AiPresetLite {
                     id: "polish".into(),
@@ -123,26 +192,19 @@ pub(super) fn open_ai<T: 'static>(
         is_local: provider.is_local,
         provider_label: provider.label.clone(),
         model: provider.model.clone(),
-        active_preset: preset_id,
-        is_text: state.mime_type == "text/plain",
+        active_preset: if state.is_text() {
+            String::new()
+        } else {
+            preset_id
+        },
+        is_text: state.is_text(),
+        initial_text,
         presets,
     };
-    ensure_edit_menu(true);
-    let proxy = proxy.clone();
-    match AiPopoverHandle::open(elwt, &init, move |ipc| {
-        let _ = proxy.send_event(AppEvent::AiIpc(session.clone(), ipc));
-    }) {
-        Ok(handle) => {
-            configure_standard_dark_titlebar(handle.native_window_ptr());
-            *ai_popover = Some(handle);
-            *ai_state = Some(state);
-        }
-        Err(e) => error!("AI popover failed: {e}"),
-    }
+    (state, init)
 }
 
-#[cfg(any(feature = "clipboard", feature = "lan-share"))]
-pub(super) fn clipboard_text_preset_prompt(preset_id: &str, text: &str) -> (String, String) {
+fn text_preset_prompt(preset_id: &str, text: &str) -> Option<(String, String)> {
     let (sys, instruction) = match preset_id {
         "translate" => (
             "你是一个准确克制的翻译助手。保留技术术语和原有排版。",
@@ -160,15 +222,16 @@ pub(super) fn clipboard_text_preset_prompt(preset_id: &str, text: &str) -> (Stri
             "你是资深研发工程师，先指出核心逻辑或根因，再给出简洁建议。",
             "请解释以下代码、命令或报错信息：",
         ),
-        _ => (
+        "polish" => (
             "你是克制高效的文字润色助手，直接输出润色后的结果。",
             "请润色以下文本，使其更清晰自然、无冗余：",
         ),
+        _ => return None,
     };
-    (
+    Some((
         sys.to_string(),
         format!("{instruction}\n\n```\n{text}\n```"),
-    )
+    ))
 }
 
 pub(super) fn spawn_ai_request(
@@ -180,18 +243,17 @@ pub(super) fn spawn_ai_request(
     system_prompt: String,
     user_prompt: String,
 ) {
-    let Some(provider_cfg) = config.active_provider().cloned() else {
+    let Some(state) = ai_state.as_mut() else {
         return;
     };
-    let Some(state) = ai_state.as_mut() else {
+    let Some((provider_cfg, req)) = state.prepare_request(config, system_prompt, user_prompt)
+    else {
         return;
     };
     let request = state.start_request();
     if let Some(pop) = ai_popover {
-        pop.start_prompt(&user_prompt);
+        pop.start_prompt(&req.user_prompt);
     }
-    let image = state.image_bytes.clone();
-    let mime_type = state.mime_type;
     let p = proxy.clone();
     rt.spawn(async move {
         if request.is_cancelled() {
@@ -217,12 +279,6 @@ pub(super) fn spawn_ai_request(
                 });
                 return;
             }
-        };
-        let req = AiRequest {
-            image_bytes: image,
-            mime_type,
-            system_prompt,
-            user_prompt,
         };
         let response = tokio::select! {
             biased;
@@ -290,6 +346,87 @@ async fn forward_ai_stream(
 mod tests {
     use super::*;
 
+    fn text_session(text: &str) -> (AiContextState, AiPopoverInit) {
+        let config = AppConfig::default();
+        prepare_session(
+            &config,
+            config.active_provider().unwrap(),
+            AiInput::Text(text.into()),
+            "polish".into(),
+        )
+    }
+
+    #[test]
+    fn text_requires_confirmation_and_replaces_context() {
+        for draft in ["", "删除我"] {
+            let (mut state, init) = text_session(draft);
+            assert!(init.is_text && init.active_preset.is_empty());
+            assert_eq!(init.initial_text.as_deref(), Some(draft));
+            assert_eq!(init.presets.len(), 5);
+            assert!(state.cancel.is_none());
+            assert!(state.run_text("unknown", "删除我".into()).is_none());
+            assert!(state.run_text("polish", "  \n".into()).is_none());
+            assert!(state.followup_prompt("追问".into()).is_none());
+            let edited = "  </script>\n中文 👋 ``` ";
+            for preset in init.presets {
+                let (_, prompt) = state.run_text(&preset.id, edited.into()).unwrap();
+                assert!(prompt.contains(edited) && !prompt.contains("删除我"));
+            }
+            state.run_text("translate", "仅保留".into()).unwrap();
+            let prompt = state.followup_prompt("追问".into()).unwrap();
+            assert!(prompt.contains("仅保留") && prompt.ends_with("追问"));
+            assert!(!prompt.contains(edited) && !prompt.contains("删除我"));
+        }
+    }
+
+    #[test]
+    fn simulated_requests_use_displayed_provider_and_only_confirmed_text() {
+        let (mut state, init) = text_session("已删除");
+        let mut config = AppConfig::default();
+        config.ai.providers.clear();
+        assert!(state
+            .prepare_request(&config, String::new(), "提前发送".into())
+            .is_none());
+        let first = state.run_text("polish", "第一次".into()).unwrap();
+        let second = state.run_text("translate", "第二次".into()).unwrap();
+        let retry = state.run_text("polish", "第二次".into()).unwrap();
+        let followup = (String::new(), state.followup_prompt("再问".into()).unwrap());
+        for (index, (sys, user)) in [first, second, retry, followup].into_iter().enumerate() {
+            let (provider, req) = state.prepare_request(&config, sys, user).unwrap();
+            assert_eq!(provider.label, init.provider_label);
+            assert_eq!(provider.is_local, init.is_local);
+            assert!(req.image_bytes.is_empty());
+            let payload = inkcap_ai::openai_compat::build_openai_payload(&provider.model, &req);
+            assert_eq!(payload["model"], init.model);
+            let body = payload.to_string();
+            assert!(!body.contains("已删除"));
+            assert_eq!(body.contains("第一次"), index == 0);
+            assert_eq!(body.contains("第二次"), index > 0);
+        }
+    }
+
+    #[test]
+    fn image_presets_and_followups_keep_the_image() {
+        let config = AppConfig::default();
+        let image = PreparedImage {
+            bytes: vec![1, 2],
+            width: 1,
+            height: 1,
+            mime_type: "image/png",
+        };
+        let (mut state, init) = prepare_session(
+            &config,
+            config.active_provider().unwrap(),
+            AiInput::Image(image),
+            "ocr".into(),
+        );
+        assert!(!init.is_text && init.initial_text.is_none());
+        assert_eq!(init.active_preset, "ocr");
+        assert!(state.run_text("polish", "文字".into()).is_none());
+        assert_eq!(state.followup_prompt("问".into()).as_deref(), Some("问"));
+        assert_eq!(&*state.image_bytes, &[1, 2]);
+    }
+
     #[tokio::test]
     async fn ai_stream_flushes_before_terminal_events_and_drops_cancelled_output() {
         for terminal in [
@@ -321,14 +458,7 @@ mod tests {
 
     #[test]
     fn switching_and_closing_invalidates_queued_ai_events() {
-        let mut state = AiContextState {
-            session: CancellationToken::new(),
-            image_bytes: Arc::default(),
-            mime_type: "text/plain",
-            cancel: None,
-            #[cfg(any(feature = "clipboard", feature = "lan-share"))]
-            text_context: None,
-        };
+        let (mut state, _) = text_session("");
         let queued = state.start_request().clone();
         let current = state.start_request();
         assert!(queued.is_cancelled());

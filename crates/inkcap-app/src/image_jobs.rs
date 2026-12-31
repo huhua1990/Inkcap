@@ -12,7 +12,8 @@ use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::{save_rgba_file, AppEvent};
+use crate::{save_rgba_file, write_unique_file, AppEvent, TextPinIpc};
+use base64::Engine;
 
 #[derive(Clone, Debug)]
 pub struct Screenshot {
@@ -49,8 +50,27 @@ pub struct Save {
     pub keep_history: bool,
 }
 
+fn save_text_pin(dir: PathBuf, action: TextPinIpc) -> Result<PathBuf, String> {
+    let (bytes, ext) = match action {
+        TextPinIpc::SaveText { text } => (text.into_bytes(), "txt"),
+        TextPinIpc::SaveImage { png } => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(png)
+                .map_err(|_| "图片数据无效")?;
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err("图片格式无效".into());
+            }
+            (bytes, "png")
+        }
+        _ => return Err("不支持的保存操作".into()),
+    };
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    write_unique_file(dir.join(format!("Inkcap-Text-{timestamp}.{ext}")), &bytes, ext)
+}
+
 pub struct Saves {
     queue: VecDeque<Save>,
+    text_exports: usize,
     seq: u32,
     runtime: Handle,
     proxy: EventLoopProxy<AppEvent>,
@@ -60,6 +80,7 @@ impl Saves {
     pub fn new(runtime: Handle, proxy: EventLoopProxy<AppEvent>) -> Self {
         Self {
             queue: VecDeque::new(),
+            text_exports: 0,
             seq: 1,
             runtime,
             proxy,
@@ -67,14 +88,38 @@ impl Saves {
     }
 
     pub fn shutdown(&mut self, event: Event<'_, AppEvent>) -> ControlFlow {
-        if let Event::UserEvent(AppEvent::Saved(result)) = event {
-            self.complete(result);
+        match event {
+            Event::UserEvent(AppEvent::Saved(result)) => { self.complete(result); }
+            Event::UserEvent(AppEvent::TextSaved(result)) => { self.finish_text_export(result); }
+            _ => {}
         }
-        if self.queue.is_empty() {
+        if self.queue.is_empty() && self.text_exports == 0 {
             ControlFlow::Exit
         } else {
             ControlFlow::Wait
         }
+    }
+
+    pub fn export_text_pin(&mut self, dir: PathBuf, action: TextPinIpc) {
+        if self.text_exports >= 3 {
+            inkcap_platform::show_error("保存队列已满，请稍后重试。");
+            return;
+        }
+        self.text_exports += 1;
+        let proxy = self.proxy.clone();
+        self.runtime.spawn_blocking(move || {
+            let result = save_text_pin(dir, action);
+            let _ = proxy.send_event(AppEvent::TextSaved(result));
+        });
+    }
+
+    pub fn finish_text_export(&mut self, result: Result<PathBuf, String>) -> bool {
+        self.text_exports -= 1;
+        if let Err(err) = result {
+            inkcap_platform::show_error(&format!("文字贴图保存失败：{err}"));
+            return false;
+        }
+        true
     }
 
     pub fn forget_history(&mut self) {
@@ -219,6 +264,8 @@ pub struct ImageJobs {
     runtime: Handle,
     proxy: EventLoopProxy<AppEvent>,
     clipboard: CancellationToken,
+    #[cfg(feature = "clipboard")]
+    history_ocr: bool,
     vision: CancellationToken,
     #[cfg(feature = "lan-share")]
     edit: CancellationToken,
@@ -232,10 +279,19 @@ impl ImageJobs {
             runtime,
             proxy,
             clipboard: CancellationToken::new(),
+            #[cfg(feature = "clipboard")]
+            history_ocr: false,
             vision: CancellationToken::new(),
             #[cfg(feature = "lan-share")]
             edit: CancellationToken::new(),
             slots: Arc::new(Semaphore::new(2)),
+        }
+    }
+
+    #[cfg(feature = "clipboard")]
+    pub fn cancel_clipboard_write(&self) {
+        if self.history_ocr {
+            self.clipboard.cancel();
         }
     }
 
@@ -264,6 +320,11 @@ impl ImageJobs {
             ImageAction::Ocr | ImageAction::Copy => {
                 self.clipboard.cancel();
                 self.clipboard = request.clone();
+                #[cfg(feature = "clipboard")]
+                {
+                    self.history_ocr = matches!(source, ImageSource::Clipboard(_))
+                        && matches!(action, ImageAction::Ocr);
+                }
                 change_count = Some(pasteboard_change_count());
             }
             ImageAction::Vision(_) => {
@@ -353,5 +414,25 @@ impl ImageJobs {
                 });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_pin_exports_preserve_bytes_and_reject_invalid_image() {
+        let dir = std::env::temp_dir().join(format!("inkcap-text-{}", std::process::id()));
+        let text = "\t一行\r\n    第二行\n".repeat(10_000);
+        let file = save_text_pin(dir.clone(), TextPinIpc::SaveText { text: text.clone() }).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), text.as_bytes());
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+        let image = save_text_pin(dir.clone(), TextPinIpc::SaveImage { png: png.into() }).unwrap();
+        assert_eq!(base64::engine::general_purpose::STANDARD.encode(std::fs::read(&image).unwrap()), png);
+        assert!(save_text_pin(dir.clone(), TextPinIpc::SaveImage { png: "YWJj".into() }).is_err());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_file(image).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

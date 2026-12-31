@@ -38,7 +38,6 @@ pub struct PinItem {
     pub base_logical_h: f64,
     pub scale: f64,
     pub alpha: f64,
-    pub text_content: Option<String>,
     last_click: Option<(Instant, PhysicalPosition<i32>, PhysicalPosition<f64>)>,
     pub cursor: PhysicalPosition<f64>,
     surface_size: (u32, u32),
@@ -126,10 +125,8 @@ impl PinItem {
         let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_COPY, format!("复制内容    {modifier}C"), true, None));
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_SAVE, format!("保存图片    {modifier}S"), true, None));
-        if self.text_content.is_none() {
-            let _ = menu.append(&MenuItem::with_id(PIN_CTX_OCR, "系统 OCR 提取", true, None));
-            let _ = menu.append(&MenuItem::with_id(PIN_CTX_AI, "✦ 问 AI", true, None));
-        }
+        let _ = menu.append(&MenuItem::with_id(PIN_CTX_OCR, "系统 OCR 提取", true, None));
+        let _ = menu.append(&MenuItem::with_id(PIN_CTX_AI, "✦ 问 AI", true, None));
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_RESET, format!("重置大小和透明度    {modifier}0"), true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_CLOSE, "关闭贴图", true, None));
@@ -184,7 +181,6 @@ impl PinManager {
         image: Screenshot,
         base_logical_w: f64,
         base_logical_h: f64,
-        text_content: Option<String>,
     ) -> Result<u64, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -221,7 +217,6 @@ impl PinManager {
             base_logical_h,
             scale: 1.0,
             alpha: 1.0,
-            text_content,
             last_click: None,
             cursor: PhysicalPosition::new(0.0, 0.0),
             surface_size: (0, 0),

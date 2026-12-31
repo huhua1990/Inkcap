@@ -20,6 +20,8 @@ pub struct ClipboardEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_hex: Option<String>,
@@ -45,6 +47,8 @@ pub struct ClipboardEntryView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_hex: Option<String>,
@@ -68,6 +72,8 @@ impl From<&ClipboardEntry> for ClipboardEntryView {
             kind: e.kind,
             preview: e.preview.clone(),
             text: e.text.clone(),
+            // Only the store knows whether OCR may be sent to the panel.
+            ocr_text: None,
             files: e.files.clone(),
             color_hex: e.color_hex.clone(),
             image_width: e.image_width,

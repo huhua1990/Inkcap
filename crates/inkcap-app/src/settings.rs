@@ -20,6 +20,8 @@ pub(super) enum Change {
         provider: String,
         key: String,
     },
+    #[cfg(feature = "clipboard")]
+    OcrSearch { enabled: bool, image: Option<inkcap_clipboard::ClipboardImageLoader> },
     Folder(String),
     ToggleLogin,
     Open,
@@ -30,6 +32,8 @@ pub(super) enum Change {
 pub(super) enum Saved {
     General(u64),
     Ai { key_changed: bool },
+    #[cfg(feature = "clipboard")]
+    OcrSearch { image: Option<inkcap_clipboard::ClipboardImageLoader> },
     Folder,
     Login,
 }
@@ -133,6 +137,11 @@ fn persist(change: Change, current: &AppConfig) -> (Saved, Result<AppConfig, &'s
             login_changed,
         } => {
             config.ai.clone_from(&current.ai);
+            #[cfg(feature = "clipboard")]
+            {
+                config.clipboard.ocr_search_enabled = current.clipboard.ocr_search_enabled;
+                config.clipboard.ocr_search_prompted = current.clipboard.ocr_search_prompted;
+            }
             config
                 .general
                 .save_dir
@@ -153,6 +162,13 @@ fn persist(change: Change, current: &AppConfig) -> (Saved, Result<AppConfig, &'s
                 },
                 result.map(|_| next),
             );
+        }
+        #[cfg(feature = "clipboard")]
+        Change::OcrSearch { enabled, image } => {
+            let mut next = current.clone();
+            next.clipboard.ocr_search_enabled = enabled;
+            next.clipboard.ocr_search_prompted = true;
+            (Saved::OcrSearch { image }, next)
         }
         Change::Folder(path) => {
             let mut next = current.clone();

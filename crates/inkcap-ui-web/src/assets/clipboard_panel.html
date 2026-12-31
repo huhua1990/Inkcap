@@ -314,6 +314,8 @@
   dialog p { margin: 0 0 16px; line-height: 1.6; font-size: 13px; }
   dialog form { display: flex; justify-content: flex-end; gap: 10px; }
   dialog #confirmAction { color: var(--danger); }
+  #ocrDialog { width: 380px; }
+  #ocrDialog form { flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -377,7 +379,18 @@
     </form>
   </dialog>
 
+  <dialog id="ocrDialog" aria-labelledby="ocrTitle" aria-describedby="ocrDescription">
+    <p id="ocrTitle"><strong>用图片里的文字搜索剪贴板？</strong></p>
+    <p id="ocrDescription">开启后，本次和今后手动识别的文字会随图片以明文保存在本机历史索引和备份中。选择“仅本次识别”只复制文字。</p>
+    <form method="dialog">
+      <button class="act-btn" value="cancel">取消</button>
+      <button class="act-btn" value="once" autofocus>仅本次识别</button>
+      <button class="act-btn primary" value="enable">开启图片搜索并识别</button>
+    </form>
+  </dialog>
+
 <script>
+  const ocrDialog = document.getElementById("ocrDialog");
   const confirmation = document.getElementById("confirmDialog");
   function askConfirmation(message, label, onConfirm) {
     if (confirmation.open) return;
@@ -408,6 +421,8 @@
     quicklinks: [],
     paused: false,
     accessibility_trusted: false,
+    ocr_search_enabled: false,
+    ocr_search_prompted: false,
     clipboard_preview: "",
   };
   let tab = "history"; // history | snippets | quicklinks
@@ -526,7 +541,10 @@
     }));
   }
 
+  const ocrHits = new Set();
+
   function filteredEntries() {
+    ocrHits.clear();
     if (!sortedHistory) {
       sortedHistory = state.entries.slice().sort((a, b) =>
         (b.pinned - a.pinned) || (b.created_at - a.created_at));
@@ -535,7 +553,13 @@
     return sortedHistory.filter(e => {
       if (filter === "pinned" && !e.pinned) return false;
       if (filter !== "all" && filter !== "pinned" && e.kind !== filter) return false;
-      return !terms.length || matchesFields([e.preview, e.source_app, e.color_hex, ...(e.files || []), e.text]);
+      if (!terms.length) return true;
+      const fields = [e.preview, e.source_app, e.color_hex, ...(e.files || []), e.text];
+      if (matchesFields(fields)) return true;
+      if (!state.ocr_search_enabled || e.kind !== "image" || !e.ocr_text) return false;
+      if (!matchesFields([...fields, e.ocr_text])) return false;
+      ocrHits.add(e.id);
+      return true;
     });
   }
 
@@ -604,6 +628,7 @@
     if (tab === "history") {
       icon = kindBadgeIcon(item);
       subtitle = (item.pinned ? '<span class="pin-mark">★</span>' : "") +
+        (ocrHits.has(item.id) ? '<span class="kw-pill">OCR 命中</span>' : "") +
         '<span>' + esc(item.source_app || "系统") + '</span><span class="time">· ' + relTime(item.created_at) + '</span>';
     } else if (tab === "snippets") {
       icon = "S";
@@ -780,7 +805,20 @@
     actSnippet: openSaveSnippetSheet,
     actOpenUrl: sel => sendIpc({ action: "open_url", url: sel.text || "" }),
     actAi: sel => sendIpc({ action: "send_to_ai", id: sel.id }),
-    actOcr: sel => sendIpc({ action: "run_ocr", id: sel.id }),
+    actOcr: ({ id }) => {
+      if (state.ocr_search_enabled || state.ocr_search_prompted) {
+        sendIpc({ action: "run_ocr", id });
+        return;
+      }
+      ocrDialog.returnValue = "";
+      ocrDialog.onclose = () => {
+        const choice = ocrDialog.returnValue;
+        if (choice !== "once" && choice !== "enable") return;
+        if (!state.entries.some(entry => entry.id === id && entry.kind === "image")) return;
+        sendIpc({ action: "ocr_choice", id, enable: choice === "enable" });
+      };
+      ocrDialog.showModal();
+    },
     actPinScreen: sel => sendIpc({ action: "pin_to_screen", id: sel.id }),
     actDel: sel => sendIpc({ action: "delete_entry", id: sel.id }),
   };
@@ -1119,7 +1157,7 @@
   };
 
   window.addEventListener("keydown", (e) => {
-    if (confirmation.open || e.isComposing || e.keyCode === 229) return;
+    if (confirmation.open || ocrDialog.open || e.isComposing || e.keyCode === 229) return;
     const menu = document.querySelector(".more[open]");
     if (menu && e.key === "Escape") {
       e.preventDefault();
@@ -1231,7 +1269,7 @@
       historyActions.actAi(sel);
     } else if (k === "o" && tab === "history" && sel.kind === "image") {
       e.preventDefault();
-      historyActions.actOcr(sel);
+      if (!e.repeat) historyActions.actOcr(sel);
     } else if (e.key === "Backspace" || e.key === "Delete") {
       if (document.activeElement === search && search.value) return;
       e.preventDefault();
@@ -1300,6 +1338,7 @@
 
   window.__inkcapClipboardFocusSearch = () => {
     if (confirmation.open) confirmation.close("cancel");
+    if (ocrDialog.open) ocrDialog.close("cancel");
     closeMore();
     if (editingForm || savingSnippet || editingEntryId || document.getElementById("inlineEditArea")) {
       clearEditing();

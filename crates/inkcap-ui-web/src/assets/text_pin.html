@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>文字贴图</title>
+<style>
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+/* Keep the body's paint inside its opacity layer instead of the root canvas. */
+html { background:linear-gradient(transparent,transparent) }
+body {
+  margin:0; height:100vh; overflow:hidden; display:flex; flex-direction:column;
+  background:#fffdf6; color:#282922; border:1px solid #cfcbb9; border-radius:10px;
+  font:13px system-ui,sans-serif; user-select:none; -webkit-user-select:none;
+}
+header { display:flex; align-items:center; padding:6px 7px 5px 12px; background:#f6f2e4; gap:2px }
+#handle { flex:1; align-self:stretch; display:flex; align-items:center; gap:7px; cursor:move; touch-action:none }
+#handle::before { content:""; width:9px; height:16px; background:radial-gradient(#938b72 1px,transparent 1.3px) 0 0/4px 5px }
+#status { font-size:12px; color:#756e59; font-variant-numeric:tabular-nums }
+button { border:0; border-radius:6px; background:transparent; color:inherit; padding:5px 7px; font:inherit; cursor:pointer; white-space:nowrap }
+button:hover, button:focus-visible { background:#e7e1cd }
+button:disabled { opacity:.45; cursor:default }
+#confirm, #ask { color:#146256; font-weight:600 }
+#close, #more { font:18px/18px system-ui }
+#close:hover { color:#b13727; background:#fae2d5 }
+main { flex:1; min-height:0; position:relative; margin:10px 8px 12px 15px }
+textarea, #layout {
+  padding:0; margin:0; border:none; outline:none; width:100%; height:100%;
+  font:var(--size,17px)/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  letter-spacing:normal; tab-size:4; white-space:pre-wrap; overflow-wrap:anywhere;
+  color:inherit; background:transparent; resize:none; overflow:auto; overflow-x:hidden;
+  user-select:text; -webkit-user-select:text; border-radius:0;
+}
+textarea:read-write { caret-color:#137768 }
+body.editing { border-color:#328778 }
+#layout { position:absolute; top:0; left:0; visibility:hidden; overflow:visible; height:auto }
+#menu {
+  position:fixed; z-index:3; width:196px; max-height:calc(100vh - 12px); overflow:auto;
+  background:#fffefa; padding:5px; border:1px solid #dedaca; border-radius:10px;
+  box-shadow:0 5px 20px #332c191f;
+}
+#menu button { text-align:left; width:100%; padding:6px 10px }
+#menu small { display:block; padding:6px 10px; color:#746f63; line-height:1.7; border-top:1px solid #eee9da }
+.edge { position:fixed; touch-action:none }
+[data-edge*=n] { top:0; height:5px }
+[data-edge*=s] { bottom:0; height:5px }
+[data-edge*=w] { left:0; width:5px }
+[data-edge*=e] { right:0; width:5px }
+[data-edge=n], [data-edge=s] { left:9px; right:9px }
+[data-edge=w], [data-edge=e] { top:9px; bottom:9px }
+.corner { width:10px; height:10px }
+</style>
+<body>
+<header>
+  <div id="handle" title="拖动贴图 · Shift + 滚轮调整字号 · Alt + 滚轮调整透明度"><span id="status"></span></div>
+  <button id="copy" title="复制选区或全文">复制</button>
+  <button id="ask" title="用选区或全文问 AI">问 AI</button>
+  <button id="confirm" hidden title="Ctrl / ⌘ + Enter">完成</button>
+  <button id="cancel" hidden title="Esc">取消</button>
+  <button id="more" aria-label="更多操作" aria-haspopup="true">···</button>
+  <button id="close" aria-label="关闭">×</button>
+</header>
+<main>
+  <textarea id="note" readonly spellcheck="false" autocorrect="off" autocapitalize="off"
+    aria-label="文字贴图，双击编辑" placeholder="双击编辑文字"></textarea>
+  <div id="layout" aria-hidden="true"></div>
+</main>
+<div id="menu" hidden>
+  <button id="copyMenu">复制</button>
+  <button id="askMenu">问 AI</button>
+  <button id="edit">编辑文字</button>
+  <button id="restore">恢复创建时原文</button>
+  <button id="image">保存可见区域为 PNG</button>
+  <button id="save">导出全文为 TXT</button>
+  <small>Shift + 滚轮　字号<br>Alt / ⌥ + 滚轮　透明度</small>
+</div>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const note = byId('note');
+const menu = byId('menu');
+const original = window.pinOriginal ?? '';
+delete window.pinOriginal;
+let committed = original;
+note.value = committed;
+let composing = false;
+let beforeEdit;
+let fontSize = 17;
+let opacity = 100;
+function post(action, data = {}) {
+  window.ipc.postMessage(JSON.stringify({action, ...data}));
+}
+function current() {
+  // textarea normalizes CRLF. Preserve the source bytes for unmodified exports.
+  return note.readOnly || note.value === beforeEdit.value ? committed : note.value;
+}
+function selected() {
+  return note.selectionStart === note.selectionEnd
+    ? current() : note.value.slice(note.selectionStart, note.selectionEnd);
+}
+function editing(active) {
+  note.readOnly = !active;
+  document.body.classList.toggle('editing', active);
+  for (const id of ['copy','ask']) byId(id).hidden = active;
+  for (const id of ['confirm','cancel']) byId(id).hidden = !active;
+  note.placeholder = active ? '输入文字' : '双击编辑文字';
+  note.focus({preventScroll:true});
+}
+function beginEdit() {
+  if (!note.readOnly) return;
+  beforeEdit = {value:note.value, top:note.scrollTop, start:note.selectionStart, end:note.selectionEnd};
+  editing(true);
+}
+function finish(save) {
+  if (note.readOnly || composing) return;
+  if (save) committed = current();
+  else {
+    note.value = committed;
+    note.setSelectionRange(beforeEdit.start, beforeEdit.end);
+  }
+  editing(false);
+  if (!save) note.scrollTop = beforeEdit.top;
+  beforeEdit = null;
+}
+note.ondblclick = beginEdit;
+note.oncompositionstart = () => composing = true;
+note.oncompositionend = () => composing = false;
+byId('confirm').onclick = () => finish(true);
+byId('cancel').onclick = () => finish(false);
+byId('close').onclick = () => post('close');
+byId('edit').onclick = () => note.readOnly ? beginEdit() : finish(true);
+byId('restore').onclick = () => {
+  if (note.readOnly) committed = original;
+  note.value = original;
+  note.setSelectionRange(0,0);
+  note.scrollTop = 0;
+};
+byId('copy').onclick = byId('copyMenu').onclick = () => post('copy', {text:selected()});
+byId('ask').onclick = byId('askMenu').onclick = () => post('ask', {text:selected()});
+byId('save').onclick = () => post('saveText', {text:current()});
+function showMenu(x,y) {
+  const scope = note.selectionStart === note.selectionEnd ? '全文' : '选区';
+  byId('copyMenu').textContent = '复制' + scope;
+  byId('askMenu').textContent = '问 AI · ' + scope;
+  byId('edit').textContent = note.readOnly ? '编辑文字' : '完成编辑';
+  byId('restore').disabled = current() === original;
+  menu.hidden = false;
+  menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px';
+  menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
+  menu.scrollTop = 0;
+}
+// WebKit can select a word between secondary mouse-down and contextmenu.
+let priorSelection;
+note.onpointerdown = event => {
+  priorSelection = event.button === 2 || event.ctrlKey
+    ? [note.selectionStart, note.selectionEnd, note.selectionDirection] : null;
+};
+document.oncontextmenu = event => {
+  event.preventDefault();
+  if (event.target === note && priorSelection) note.setSelectionRange(...priorSelection);
+  priorSelection = null;
+  showMenu(event.clientX,event.clientY);
+};
+byId('more').onclick = () => menu.hidden ? showMenu(innerWidth,36) : menu.hidden = true;
+document.addEventListener('mousedown', event => {
+  if (event.target.closest('button') || event.button === 2) event.preventDefault();
+  if (!menu.contains(event.target) && event.target !== byId('more')) menu.hidden = true;
+});
+menu.onclick = event => {
+  if (event.target.closest('button')) menu.hidden = true;
+};
+window.onblur = () => menu.hidden = true;
+document.onkeydown = event => {
+  if (composing || event.isComposing || event.keyCode === 229) return;
+  const command = event.ctrlKey || event.metaKey;
+  if (event.key === 'Escape') {
+    if (!menu.hidden) menu.hidden = true;
+    else if (!note.readOnly) finish(false);
+    else if (!event.repeat) post('close');
+  } else if (command && event.key === 'Enter') finish(true);
+  else if (command && event.key.toLowerCase() === 'c') post('copy', {text:selected()});
+  else if (command && event.key.toLowerCase() === 'a') {
+    note.focus();
+    note.select();
+  } else return;
+  event.preventDefault();
+};
+function appearance() {
+  document.body.style.setProperty('--size', fontSize + 'px');
+  document.body.style.opacity = opacity / 100;
+  byId('status').textContent = fontSize + ' px · ' + opacity + '%';
+}
+appearance();
+window.addEventListener('wheel', event => {
+  if (!event.shiftKey && !event.altKey) return;
+  event.preventDefault();
+  const step = -Math.sign(event.deltaY || event.deltaX);
+  if (event.altKey) opacity = Math.min(100, Math.max(25, opacity + step * 5));
+  else fontSize = Math.min(72, Math.max(10, fontSize + step));
+  appearance();
+}, {passive:false});
+
+function drag(element, edge) {
+  element.onpointerdown = event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    menu.hidden = true;
+    element.setPointerCapture(event.pointerId);
+    post('begin', {edge});
+    element.onpointermove = move => {
+      if (move.buttons & 1) post('move', {dx:move.screenX-event.screenX, dy:move.screenY-event.screenY});
+    };
+    element.onlostpointercapture = () => element.onpointermove = null;
+  };
+}
+drag(byId('handle'), '');
+for (const edge of ['n','s','e','w','ne','nw','se','sw']) {
+  const grip = document.createElement('div');
+  grip.className = edge.length === 2 ? 'edge corner' : 'edge';
+  grip.dataset.edge = edge;
+  grip.style.cursor = edge + '-resize';
+  document.body.append(grip);
+  drag(grip, edge);
+}
+
+// Measure actual browser line breaks with the textarea's content width (excluding
+// the scrollbar). Binary search jumps over offscreen text even in a long paragraph.
+function visiblePng() {
+  const layout = byId('layout');
+  const width = note.clientWidth, height = note.clientHeight;
+  const style = getComputedStyle(note);
+  const lineHeight = parseFloat(style.lineHeight);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width * devicePixelRatio);
+  canvas.height = Math.round(height * devicePixelRatio);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(devicePixelRatio,devicePixelRatio);
+  ctx.fillStyle = getComputedStyle(document.body).backgroundColor;
+  ctx.fillRect(0,0,width,height);
+  ctx.font = style.fontSize + ' ' + style.fontFamily;
+  ctx.fillStyle = style.color;
+  ctx.textBaseline = 'middle';
+  const value = note.value;
+  const node = document.createTextNode(value);
+  layout.style.width = width + 'px';
+  layout.replaceChildren(node);
+  const range = document.createRange();
+  const top = layout.getBoundingClientRect().top + note.scrollTop;
+  const left = layout.getBoundingClientRect().left;
+  function rect(index) {
+    range.setStart(node,index);
+    range.setEnd(node,index+1);
+    return range.getBoundingClientRect();
+  }
+  function firstBelow(start, y) {
+    let end = value.length;
+    while (start < end) {
+      const middle = Math.floor((start + end) / 2);
+      if (rect(middle).top < y) start = middle + 1;
+      else end = middle;
+    }
+    return start;
+  }
+  try {
+    let start = firstBelow(0, top - lineHeight);
+    while (start < value.length) {
+      const box = rect(start);
+      if (box.top >= top + height) break;
+      const end = firstBelow(start + 1, box.top + lineHeight / 2);
+      // Tabs advance to CSS tab stops, which canvas.fillText does not implement.
+      for (const run of value.slice(start,end).matchAll(/[^\t\n]+/g)) {
+        const pos = rect(start + run.index);
+        ctx.fillText(run[0], pos.left - left, pos.top - top + pos.height / 2);
+      }
+      start = end;
+    }
+    return canvas.toDataURL('image/png').split(',')[1];
+  } finally {
+    layout.replaceChildren();
+  }
+}
+byId('image').onclick = () => {
+  const png = visiblePng();
+  if (png) post('saveImage', {png});
+};
+note.focus();
+</script>
+</body>
+</html>

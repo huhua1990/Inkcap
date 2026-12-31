@@ -18,6 +18,7 @@ pub enum HotkeyAction {
     PinClipboard,
     DelayCapture,
     InstantOcr,
+    AiText,
     Record,
     #[cfg(feature = "clipboard")]
     ClipboardHistory,
@@ -88,6 +89,7 @@ impl HotkeyController {
             ),
             ("instant_ocr", &cfg.instant_ocr, HotkeyAction::InstantOcr),
             ("record", &cfg.record, HotkeyAction::Record),
+            ("ai_text", &cfg.ai_text, HotkeyAction::AiText),
         ];
 
         #[cfg(feature = "clipboard")]

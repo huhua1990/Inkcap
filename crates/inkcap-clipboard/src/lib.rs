@@ -308,6 +308,119 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn record_test_image(store: &mut ClipboardStore) -> String {
+        let mut png = Vec::new();
+        RgbaImage::new(8, 8)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        store
+            .record_image_png(png, Some("Preview".into()), None, ClipboardLimits::default())
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn ocr_search_and_both_panel_views_require_opt_in_after_restart() {
+        let dir = temp_dir("ocr_views");
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        let id = record_test_image(&mut store);
+        store.flush().unwrap();
+        drop(store);
+        let legacy = std::fs::read_to_string(dir.join("history.json")).unwrap();
+        assert!(!legacy.contains("ocr_text"));
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        let note = store
+            .record_text("note".into(), None, None, ClipboardLimits::default())
+            .unwrap()
+            .unwrap();
+        assert!(!store.set_ocr_text(&note.id, "ignored".into()));
+        assert!(!store.set_ocr_text(&id, "  ".into()));
+        store.set_ocr_search_enabled(true);
+        let text = "发票\nInvoice ABC";
+        assert!(store.set_ocr_text(&id, text.into()));
+        assert!(!store.set_ocr_text(&id, text.into()));
+        assert_eq!(record_test_image(&mut store), id);
+        store.toggle_pin(&id);
+        store.set_ocr_search_enabled(false);
+        store.flush().unwrap();
+        drop(store);
+
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        let assert_hidden = |store: &ClipboardStore| {
+            assert!(store.search_history("invoice", "all").is_empty());
+            assert_eq!(store.search_history("preview", "image").len(), 1);
+            let raw = store.get_entry(&id).unwrap();
+            assert_eq!(raw.ocr_text.as_deref(), Some(text));
+            for view in [
+                ClipboardEntryView::from(raw),
+                store.history_views().remove(0),
+                store.get_entry_view(&id).unwrap(),
+            ] {
+                assert!(serde_json::to_value(view).unwrap().get("ocr_text").is_none());
+            }
+        };
+        assert_hidden(&store);
+        store.set_ocr_search_enabled(true);
+        assert_eq!(store.get_entry_view(&id).unwrap().ocr_text.as_deref(), Some(text));
+        assert_eq!(store.history_views()[0].ocr_text.as_deref(), Some(text));
+        for filter in ["all", "image", "pinned"] {
+            let hits = store.search_history("  abc 发票  PREVIEW\tinvoice ", filter);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, id);
+            assert_eq!(hits[0].kind, ClipboardKind::Image);
+            assert!(hits[0].text.is_none());
+        }
+        assert!(store.search_history("发票", "text").is_empty());
+        assert!(store.search_history("发票 missing", "all").is_empty());
+        store.set_ocr_search_enabled(false);
+        assert_hidden(&store);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ocr_clear_supersedes_failed_write_and_survives_backup_recovery() {
+        let dir = temp_dir("ocr_retry");
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        let id = record_test_image(&mut store);
+        let loader = store.image_loader(&id).unwrap();
+        store.toggle_pin(&id);
+        store.set_ocr_search_enabled(true);
+        assert!(store.set_ocr_text(&id, "original".into()));
+        store.flush().unwrap();
+        let blocked = dir.join("history.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(store.set_ocr_text(&id, "replacement".into()));
+        assert!(store.flush().is_err());
+        store.set_ocr_search_enabled(false);
+        store.clear_ocr_text();
+        assert!(!store.is_current_image(&loader));
+        assert!(store.flush().is_err());
+        std::fs::remove_dir(blocked).unwrap();
+        store.flush().unwrap();
+        drop(store);
+        for name in ["history.json", "history.json.bak"] {
+            assert!(!std::fs::read_to_string(dir.join(name)).unwrap().contains("ocr_text"));
+        }
+        std::fs::write(dir.join("history.json"), b"broken").unwrap();
+        let mut store = ClipboardStore::open_in_dir(dir.clone()).unwrap();
+        store.set_ocr_search_enabled(true);
+        assert!(store.get_entry(&id).unwrap().pinned);
+        assert!(store.get_entry(&id).unwrap().ocr_text.is_none());
+        assert!(store.read_image_png(&id).is_ok());
+        assert!(store.set_ocr_text(&id, "again".into()));
+        store.clear_history(true);
+        assert_eq!(store.search_history("again", "pinned").len(), 1);
+        assert!(store.delete_entry(&id));
+        assert!(!store.set_ocr_text(&id, "late".into()));
+        store.flush().unwrap();
+        drop(store);
+        std::fs::write(dir.join("history.json"), b"broken").unwrap();
+        assert!(ClipboardStore::open_in_dir(dir.clone()).unwrap().history().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn image_cleanup_waits_for_both_indexes() {
         let dir = temp_dir("deferred_cleanup");
@@ -353,6 +466,7 @@ mod tests {
             max_image_mb: 10,
         };
         let mut first_loader = None;
+        store.set_ocr_search_enabled(true);
         for i in 0..7u8 {
             let mut img = RgbaImage::new(16, 16);
             for p in img.pixels_mut() {
@@ -366,8 +480,10 @@ mod tests {
                 .unwrap();
             if i == 0 {
                 first_loader = store.image_loader(&store.history()[0].id);
+                assert!(store.set_ocr_text(first_loader.as_ref().unwrap().id(), "evicted".into()));
             }
         }
+        assert!(store.search_history("evicted", "all").is_empty());
         assert!(!store.is_current_image(&first_loader.unwrap()));
         let img_count = store
             .history()
