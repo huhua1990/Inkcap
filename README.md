@@ -37,28 +37,24 @@ Inkcap 使用 Rust 编写，复用系统的文字识别、音视频编码和 Web
 
 **Base** 支持截图、标注、贴图、OCR、AI 和录屏。**Full** 额外提供局域网互传、剪贴板历史、片段和快链。Full 首次启动时默认开启剪贴板监听。
 
-### v1.8.0 发布候选版
+### 正式版 v1.8.0
 
 - **文字贴图**　双击编辑，选中一段即可复制或问 AI。可以把当前可见区域保存为 PNG，也可以导出完整 TXT。
 - **AI 文本处理**　先检查文字和目标模型，点击预设后发送。支持润色精简、中英互译、总结要点、结构化整理和解释代码或报错。
 - **图片文字搜索（Full）**　开启后，在剪贴板历史里手动识别图片，下次输入图里的关键词就能找回原图。
 
-本版也包含 v1.7 的截图性能、历史内存、录屏和快剪改进。查看 [v1.7 验收记录](docs/V1.7_QA.md)、[v1.8 验收记录](docs/V1.8_QA.md)和[双平台构建产物](https://github.com/huhua1990/Inkcap/actions/workflows/release.yml?query=event%3Aworkflow_dispatch)。
-
-### 正式版 v1.6.1
-
-下表提供 v1.6.1 正式版下载。上方三项新功能需使用 v1.8.0 或更高版本。
+本版也包含 v1.7 的截图性能、历史内存、录屏和快剪改进。查看 [v1.7 验收记录](docs/V1.7_QA.md)、[v1.8 验收记录](docs/V1.8_QA.md)。
 
 Apple 芯片 Mac 推荐 ARM64，Intel Mac 请选择通用版。Windows 可以直接安装，也可以下载 ZIP 解压使用。
 
 | 系统 | Base 基础版 | Full 全量版 |
 | --- | --- | --- |
-| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-full-arm64.dmg) |
-| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-full-universal.dmg) |
-| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-full-windows-x64-setup.exe) |
-| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/Inkcap-1.6.1-full-windows-x64.zip) |
+| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-full-arm64.dmg) |
+| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-full-universal.dmg) |
+| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-full-windows-x64-setup.exe) |
+| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-full-windows-x64.zip) |
 
-[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.6.1) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.6.1/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
+[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.8.0) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
 
 <details>
 <summary><strong>macOS 安装与权限</strong></summary>
