@@ -92,7 +92,7 @@ char *inkcap_macos_pasteboard_read_files(void) {
 int64_t inkcap_macos_pasteboard_write_files(const char *newline_paths) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        if (!newline_paths) return (int64_t)[pb changeCount];
+        if (!newline_paths) return -1;
         NSString *raw = [NSString stringWithUTF8String:newline_paths];
         NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
         NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:lines.count];
@@ -101,10 +101,9 @@ int64_t inkcap_macos_pasteboard_write_files(const char *newline_paths) {
                 [urls addObject:[NSURL fileURLWithPath:line]];
             }
         }
-        if (urls.count > 0) {
-            [pb clearContents];
-            [pb writeObjects:urls];
-        }
+        if (!urls.count) return -1;
+        [pb clearContents];
+        if (![pb writeObjects:urls]) return -1;
         return (int64_t)[pb changeCount];
     }
 }
@@ -155,7 +154,7 @@ int64_t inkcap_macos_pasteboard_write_png(const uint8_t *bytes, size_t len) {
         if (bytes && len > 0) {
             NSData *data = [NSData dataWithBytes:bytes length:len];
             [pb clearContents];
-            [pb setData:data forType:NSPasteboardTypePNG];
+            if (![pb setData:data forType:NSPasteboardTypePNG]) return -1;
         }
         return (int64_t)[pb changeCount];
     }
@@ -176,7 +175,7 @@ int64_t inkcap_macos_pasteboard_write_text(const char *utf8) {
         if (utf8) {
             NSString *str = [NSString stringWithUTF8String:utf8];
             [pb clearContents];
-            [pb setString:(str ?: @"") forType:NSPasteboardTypeString];
+            if (![pb setString:(str ?: @"") forType:NSPasteboardTypeString]) return -1;
         }
         return (int64_t)[pb changeCount];
     }

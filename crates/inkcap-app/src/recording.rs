@@ -115,10 +115,14 @@ pub(super) fn spawn_recorder_subprocess(
 fn read_shared_export(stdout: impl std::io::Read) -> Option<std::path::PathBuf> {
     use std::io::Read;
     let mut message = String::new();
-    stdout.take(128 * 1024).read_to_string(&mut message).ok()?;
+    const LIMIT: u64 = 128 * 1024;
+    if stdout.take(LIMIT + 1).read_to_string(&mut message).ok()? as u64 > LIMIT {
+        return None;
+    }
     let path = std::path::PathBuf::from(message.strip_prefix("INKCAP_SHARE:")?.strip_suffix('\0')?);
     let ext = path.extension()?.to_str()?;
-    (matches!(ext, "mp4" | "gif") && path.is_file()).then_some(path)
+    let metadata = path.metadata().ok()?;
+    (matches!(ext, "mp4" | "gif") && metadata.is_file() && metadata.len() > 0).then_some(path)
 }
 
 #[cfg(all(test, feature = "lan-share"))]
@@ -127,6 +131,8 @@ fn only_complete_share_messages_select_an_existing_export() {
     let path = std::env::temp_dir().join(format!("录屏 测试-{}.gif", std::process::id()));
     let file = std::fs::File::create_new(&path).unwrap();
     let message = format!("INKCAP_SHARE:{}\0", path.display());
+    assert!(read_shared_export(message.as_bytes()).is_none());
+    file.set_len(1).unwrap();
     assert_eq!(read_shared_export(message.as_bytes()), Some(path.clone()));
     assert!(read_shared_export(&message.as_bytes()[..message.len() - 1]).is_none());
     assert!(read_shared_export(path.to_string_lossy().as_bytes()).is_none());

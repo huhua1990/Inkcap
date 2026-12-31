@@ -124,14 +124,14 @@ pub fn read_pasteboard_text_only() -> Option<String> {
 
 pub fn write_pasteboard_text(text: &str) -> i64 {
     let Ok(c) = CString::new(text) else {
-        return pasteboard_change_count();
+        return -1;
     };
     unsafe { inkcap_macos_pasteboard_write_text(c.as_ptr()) }
 }
 
 pub fn write_pasteboard_png(png_bytes: &[u8]) -> i64 {
     if png_bytes.is_empty() {
-        return pasteboard_change_count();
+        return -1;
     }
     unsafe { inkcap_macos_pasteboard_write_png(png_bytes.as_ptr(), png_bytes.len()) }
 }
@@ -139,7 +139,7 @@ pub fn write_pasteboard_png(png_bytes: &[u8]) -> i64 {
 pub fn write_pasteboard_files(paths: &[String]) -> i64 {
     let joined = paths.join("\n");
     let Ok(c) = CString::new(joined) else {
-        return pasteboard_change_count();
+        return -1;
     };
     unsafe { inkcap_macos_pasteboard_write_files(c.as_ptr()) }
 }

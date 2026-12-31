@@ -247,9 +247,16 @@ fn main() {
         }
         // Reap finished recording subprocess cleanly so tray label reverts to idle.
         if let Some(child) = rec_child.as_mut() {
-            if let Ok(Some(_)) = child.try_wait() {
+            if let Ok(Some(status)) = child.try_wait() {
                 rec_child = None;
                 tray.set_recording(&history, &config.hotkeys, false);
+                if !status.success() {
+                    error!("Recorder exited with {status}");
+                    inkcap_platform::show_error(match status.code() {
+                        Some(3) => "无法捕获选中的窗口或屏幕，请检查目标后重新选择。",
+                        _ => "录屏未能完成，请检查录屏权限和可用磁盘空间后重试。",
+                    });
+                }
             }
         }
 
@@ -485,10 +492,10 @@ fn main() {
                                 enumerate_windows(&session, &rt, &proxy);
                                 overlay = Some(session);
                             }
-                            Err(e) => error!("record overlay open failed: {e}"),
+                            Err(e) => inkcap_platform::show_error(&format!("无法打开截屏，请重试。\n{e}")),
                         }
                     }
-                    Err(e) => error!("record screen capture failed: {e}"),
+                    Err(e) => inkcap_platform::show_error(&format!("无法打开截屏，请重试。\n{e}")),
                 }
             }
             Event::UserEvent(AppEvent::StartCapture { ocr_only }) => {
@@ -498,8 +505,10 @@ fn main() {
                 }
                 overlay = None;
                 overlay_ocr_only = ocr_only;
+                let started = Instant::now();
                 match platform.capture_all_displays() {
                     Ok(frames) => {
+                        let capture_ms = started.elapsed().as_millis() as u64;
                         let remember = if !ocr_only && config.general.remember_last_selection {
                             last_selection
                         } else {
@@ -514,13 +523,18 @@ fn main() {
                             &text_renderer,
                         ) {
                             Ok(session) => {
+                                tracing::debug!(
+                                    capture_ms,
+                                    total_ms = started.elapsed().as_millis() as u64,
+                                    "capture overlay opened"
+                                );
                                 enumerate_windows(&session, &rt, &proxy);
                                 overlay = Some(session);
                             }
-                            Err(e) => error!("overlay open failed: {e}"),
+                            Err(e) => inkcap_platform::show_error(&format!("无法打开截屏，请重试。\n{e}")),
                         }
                     }
-                    Err(e) => error!("screen capture failed: {e}"),
+                    Err(e) => inkcap_platform::show_error(&format!("无法打开截屏，请重试。\n{e}")),
                 }
             }
             Event::UserEvent(action @ (AppEvent::CaptureFullscreen | AppEvent::RepeatArea | AppEvent::CaptureActiveWindow)) => {
@@ -552,7 +566,7 @@ fn main() {
                         rgba, w, h, sf, &config, &platform, &mut history, &tray, &mut jobs,
                         elwt, &text_renderer, &mut thumbnail, &mut editor, &mut feedback, None,
                     ),
-                    Err(e) => error!("Screen capture failed: {e}"),
+                    Err(e) => inkcap_platform::show_error(&format!("无法打开截屏，请重试。\n{e}")),
                 }
             }
             Event::UserEvent(AppEvent::Saved(result)) => {
@@ -1615,7 +1629,7 @@ fn enumerate_windows(
     let id = display.window.id();
     let proxy = proxy.clone();
     rt.spawn_blocking(move || {
-        if let Ok(windows) = DefaultPlatform::default().list_visible_windows() {
+        if let Ok(windows) = DefaultPlatform::default().snap_windows() {
             let _ = proxy.send_event(AppEvent::WindowsEnumerated(id, windows));
         }
     });

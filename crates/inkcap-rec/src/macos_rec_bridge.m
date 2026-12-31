@@ -1096,12 +1096,6 @@ static BOOL exportGifFromAsset(
     self.fmtSeg.enabled = enabled;
 }
 
-- (void)writeFileURLToPasteboard:(NSURL *)fileURL {
-    NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    [pb clearContents];
-    [pb writeObjects:@[fileURL]];
-}
-
 - (void)cleanupAndExit {
     if (self.timeObserver && self.player) {
         [self.player removeTimeObserver:self.timeObserver];
@@ -1129,6 +1123,44 @@ static BOOL exportGifFromAsset(
 }
 #endif
 
+- (void)exportFailed:(NSString *)reason {
+    self.exporting = NO;
+    [self setButtonsEnabled:YES];
+    self.sizeLabel.stringValue = reason ?: @"导出失败，请重试";
+}
+
+- (void)finishExport:(NSURL *)staged destination:(NSString *)path copyToClipboard:(BOOL)copy {
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSURL *destination = [NSURL fileURLWithPath:path];
+    NSError *error = nil;
+    NSUInteger suffix = 1;
+    while (![files moveItemAtURL:staged toURL:destination error:&error]) {
+        if (![error.domain isEqualToString:NSCocoaErrorDomain] || error.code != NSFileWriteFileExistsError) {
+            if (![staged isEqual:self.rawURL]) [files removeItemAtURL:staged error:nil];
+            [self exportFailed:error.localizedDescription];
+            return;
+        }
+        NSString *next = [NSString stringWithFormat:@"%@-%lu.%@", path.stringByDeletingPathExtension,
+                          (unsigned long)suffix++, path.pathExtension];
+        destination = [NSURL fileURLWithPath:next];
+        error = nil;
+    }
+#ifdef INKCAP_LAN_SHARE
+    [self reportSharedExport:destination];
+#endif
+    if (copy) {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        if (![pb writeObjects:@[destination]]) {
+            NSAlert *alert = [[NSAlert alloc] init];
+            alert.messageText = @"文件已导出，写入剪贴板失败";
+            alert.informativeText = destination.path;
+            [alert runModal];
+        }
+    }
+    [self cleanupAndExit];
+}
+
 - (void)exportToDirectory:(NSString *)targetDir
            copyToClipboard:(BOOL)copyToPb {
     if (self.exporting) return;
@@ -1140,77 +1172,57 @@ static BOOL exportGifFromAsset(
 
     NSString *ext = self.isGif ? @"gif" : @"mp4";
     NSString *outPath = [targetDir stringByAppendingPathComponent:timestampFilename(self.prefix, ext)];
-    NSURL *dstURL = [NSURL fileURLWithPath:outPath];
-    [[NSFileManager defaultManager] createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:nil error:nil];
-    [[NSFileManager defaultManager] removeItemAtURL:dstURL error:nil];
-
-    BOOL fullRange = (self.trimStart <= 0.05 && self.trimEnd >= self.duration - 0.05);
+    NSError *error = nil;
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:nil error:&error]) {
+        [self exportFailed:error.localizedDescription];
+        return;
+    }
     double tStart = self.trimStart;
     double tEnd = self.trimEnd;
     NSURL *src = self.rawURL;
+    if (!self.isGif && tStart == 0 && tEnd == self.duration) {
+        [self finishExport:src destination:outPath copyToClipboard:copyToPb];
+        return;
+    }
 
+    NSString *temporary = [NSString stringWithFormat:@".inkcap-%@.%@", NSUUID.UUID.UUIDString, ext];
+    NSURL *dstURL = [NSURL fileURLWithPath:[targetDir stringByAppendingPathComponent:temporary]];
+    void (^complete)(BOOL, NSError *) = ^(BOOL ok, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (ok) {
+                [self finishExport:dstURL destination:outPath copyToClipboard:copyToPb];
+            } else {
+                [[NSFileManager defaultManager] removeItemAtURL:dstURL error:nil];
+                [self exportFailed:err.localizedDescription];
+            }
+        });
+    };
     if (self.isGif) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSError *err = nil;
             BOOL ok = exportGifFromAsset(src, dstURL, tStart, tEnd, &err);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (ok) {
-#ifdef INKCAP_LAN_SHARE
-                    [self reportSharedExport:dstURL];
-#endif
-                    if (copyToPb) [self writeFileURLToPasteboard:dstURL];
-                    [self cleanupAndExit];
-                } else {
-                    self.exporting = NO;
-                    [self setButtonsEnabled:YES];
-                    self.sizeLabel.stringValue = [NSString stringWithFormat:@"GIF 失败: %@", err.localizedDescription ?: @"未知错误"];
-                }
-            });
+            complete(ok, err);
         });
-        return;
-    }
-
-    if (fullRange) {
-        NSError *mvErr = nil;
-        if ([[NSFileManager defaultManager] moveItemAtURL:src toURL:dstURL error:&mvErr] ||
-            [[NSFileManager defaultManager] copyItemAtURL:src toURL:dstURL error:&mvErr]) {
-#ifdef INKCAP_LAN_SHARE
-            [self reportSharedExport:dstURL];
-#endif
-            if (copyToPb) [self writeFileURLToPasteboard:dstURL];
-            [self cleanupAndExit];
-        } else {
-            self.exporting = NO;
-            [self setButtonsEnabled:YES];
-            self.sizeLabel.stringValue = [NSString stringWithFormat:@"保存失败: %@", mvErr.localizedDescription ?: @"未知错误"];
-        }
         return;
     }
 
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:src options:nil];
     AVAssetExportSession *session = [[AVAssetExportSession alloc] initWithAsset:asset presetName:AVAssetExportPresetPassthrough];
+    if (!session) {
+        [self exportFailed:@"无法创建裁剪任务，请重试"];
+        return;
+    }
     session.outputURL = dstURL;
     session.outputFileType = AVFileTypeMPEG4;
     session.shouldOptimizeForNetworkUse = YES;
-    CMTime start = CMTimeMakeWithSeconds(tStart, 600);
-    CMTime dur = CMTimeMakeWithSeconds(MAX(0.1, tEnd - tStart), 600);
-    session.timeRange = CMTimeRangeMake(start, dur);
-
+    session.timeRange = CMTimeRangeFromTimeToTime(CMTimeMakeWithSeconds(tStart, 600), CMTimeMakeWithSeconds(tEnd, 600));
     [session exportAsynchronouslyWithCompletionHandler:^{
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (session.status == AVAssetExportSessionStatusCompleted) {
-#ifdef INKCAP_LAN_SHARE
-                [self reportSharedExport:dstURL];
-#endif
-                if (copyToPb) [self writeFileURLToPasteboard:dstURL];
-                [self cleanupAndExit];
-            } else {
-                self.exporting = NO;
-                [self setButtonsEnabled:YES];
-                self.sizeLabel.stringValue = [NSString stringWithFormat:@"裁剪失败: %@", session.error.localizedDescription ?: @"未知错误"];
-            }
-        });
+        complete(session.status == AVAssetExportSessionStatusCompleted, session.error);
     }];
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    return !self.exporting;
 }
 
 - (void)onCopyFile:(id)sender {
@@ -1222,7 +1234,7 @@ static BOOL exportGifFromAsset(
 }
 
 - (void)onDiscard:(id)sender {
-    [self cleanupAndExit];
+    if (!self.exporting) [self cleanupAndExit];
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -1483,6 +1495,21 @@ static BOOL exportGifFromAsset(
     self.hudPanel = panel;
 }
 
+- (void)failCaptureStart {
+    if (_stopping) return;
+    _stopping = YES;
+    [self.borderWindow orderOut:nil];
+    [self.hudPanel orderOut:nil];
+    if (self.writer.status == AVAssetWriterStatusWriting) [self.writer cancelWriting];
+    NSString *path = [NSString stringWithUTF8String:_params.raw_mp4_path];
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"无法开始录屏";
+    alert.informativeText = @"请确认目标窗口或屏幕仍可用，检查录屏权限和磁盘空间后重新选择。";
+    [alert runModal];
+    [NSApp terminate:nil];
+}
+
 - (void)beginCaptureInCocoaRect:(CGRect)cocoaCapture {
     [self buildHudPanelForCaptureRect:cocoaCapture];
 
@@ -1495,12 +1522,12 @@ static BOOL exportGifFromAsset(
         if (error || !content) {
             NSLog(@"inkcap-rec SCShareableContent error: %@", error);
             dispatch_async(dispatch_get_main_queue(), ^{
-                [NSApp terminate:nil];
+                [self failCaptureStart];
             });
             return;
         }
 
-        SCDisplay *targetDisp = content.displays.firstObject;
+        SCDisplay *targetDisp = self->_params.display_id == 0 ? content.displays.firstObject : nil;
         for (SCDisplay *d in content.displays) {
             if (d.displayID == self->_params.display_id) {
                 targetDisp = d;
@@ -1509,7 +1536,7 @@ static BOOL exportGifFromAsset(
         }
         if (!targetDisp) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [NSApp terminate:nil];
+                [self failCaptureStart];
             });
             return;
         }
@@ -1534,8 +1561,14 @@ static BOOL exportGifFromAsset(
                     break;
                 }
             }
-        }
-        if (!filter) {
+            if (!filter) {
+                // A desktop crop would include whatever replaced the selected window.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self failCaptureStart];
+                });
+                return;
+            }
+        } else {
             filter = [[SCContentFilter alloc] initWithDisplay:targetDisp excludingApplications:selfApps exceptingWindows:@[]];
         }
 
@@ -1552,7 +1585,7 @@ static BOOL exportGifFromAsset(
         if (!self.writer || wErr) {
             NSLog(@"inkcap-rec AVAssetWriter init error: %@", wErr);
             dispatch_async(dispatch_get_main_queue(), ^{
-                [NSApp terminate:nil];
+                [self failCaptureStart];
             });
             return;
         }
@@ -1584,9 +1617,11 @@ static BOOL exportGifFromAsset(
         };
         self.videoAdaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:self.videoInput
                                                                                            sourcePixelBufferAttributes:pbAttrs];
-        if ([self.writer canAddInput:self.videoInput]) {
-            [self.writer addInput:self.videoInput];
+        if (![self.writer canAddInput:self.videoInput]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self failCaptureStart]; });
+            return;
         }
+        [self.writer addInput:self.videoInput];
 
         if (self->_params.sys_audio || self->_params.mic) {
             NSDictionary *audioSettings = @{
@@ -1597,15 +1632,17 @@ static BOOL exportGifFromAsset(
             };
             self.audioInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:audioSettings];
             self.audioInput.expectsMediaDataInRealTime = YES;
-            if ([self.writer canAddInput:self.audioInput]) {
-                [self.writer addInput:self.audioInput];
+            if (![self.writer canAddInput:self.audioInput]) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [self failCaptureStart]; });
+                return;
             }
+            [self.writer addInput:self.audioInput];
         }
 
         if (![self.writer startWriting]) {
             NSLog(@"inkcap-rec startWriting failed: %@", self.writer.error);
             dispatch_async(dispatch_get_main_queue(), ^{
-                [NSApp terminate:nil];
+                [self failCaptureStart];
             });
             return;
         }
@@ -1633,21 +1670,26 @@ static BOOL exportGifFromAsset(
 
         self.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
         NSError *addErr = nil;
-        [self.stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self.sampleQueue error:&addErr];
-        if (self->_params.sys_audio) {
-            [self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.sampleQueue error:&addErr];
+        BOOL ready = [self.stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self.sampleQueue error:&addErr];
+        if (ready && self->_params.sys_audio) {
+            ready = [self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.sampleQueue error:&addErr];
         }
         if (@available(macOS 15.0, *)) {
-            if (self->_params.mic) {
-                [self.stream addStreamOutput:self type:SCStreamOutputTypeMicrophone sampleHandlerQueue:self.sampleQueue error:&addErr];
+            if (ready && self->_params.mic) {
+                ready = [self.stream addStreamOutput:self type:SCStreamOutputTypeMicrophone sampleHandlerQueue:self.sampleQueue error:&addErr];
             }
+        }
+        if (!ready) {
+            NSLog(@"inkcap-rec addStreamOutput failed: %@", addErr);
+            dispatch_async(dispatch_get_main_queue(), ^{ [self failCaptureStart]; });
+            return;
         }
 
         [self.stream startCaptureWithCompletionHandler:^(NSError *startErr) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (startErr) {
                     NSLog(@"inkcap-rec startCapture failed: %@", startErr);
-                    [NSApp terminate:nil];
+                    [self failCaptureStart];
                     return;
                 }
                 self.lastTickTime = CACurrentMediaTime();
@@ -1754,6 +1796,14 @@ static BOOL exportGifFromAsset(
                     [self.hudPanel orderOut:nil];
 
                     NSURL *rawURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:self->_params.raw_mp4_path]];
+                    if (self.writer.status != AVAssetWriterStatusCompleted) {
+                        NSAlert *alert = [[NSAlert alloc] init];
+                        alert.messageText = @"录屏文件写入失败";
+                        alert.informativeText = self.writer.error.localizedDescription ?: @"请检查可用磁盘空间";
+                        [alert runModal];
+                        [NSApp terminate:nil];
+                        return;
+                    }
                     self.trimController = [[InkcapTrimController alloc] init];
 #ifdef INKCAP_LAN_SHARE
                     self.trimController.shareEnabled = self->_params.lan_share;

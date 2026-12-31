@@ -11,6 +11,7 @@ use inkcap_render::{
     HudLayout, OverlayPurpose, TextRenderer,
 };
 use softbuffer::{Context, Surface};
+#[cfg(not(target_os = "windows"))]
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder, WindowId};
@@ -151,10 +152,12 @@ impl OverlaySession {
                     disp.frame.logical_rect.x + local_pt.x,
                     disp.frame.logical_rect.y + local_pt.y,
                 );
-                if let Some((wid, rect)) = inkcap_core::find_window_snap(
+                let scale = if cfg!(windows) { disp.frame.scale_factor } else { 1.0 };
+                if let Some((wid, rect)) = inkcap_core::geometry::find_window_snap_scaled(
                     &self.last_windows,
                     global,
                     disp.frame.logical_rect,
+                    scale,
                 ) {
                     disp.state.hover_window = Some(rect);
                     disp.state.hover_window_id = Some(wid);

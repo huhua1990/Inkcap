@@ -60,6 +60,10 @@ impl WindowEnumerator for WindowsPlatform {
     fn list_visible_windows(&self) -> Result<Vec<WindowRect>, PlatformError> {
         capture::list_visible_windows()
     }
+
+    fn snap_windows(&self) -> Result<Vec<WindowRect>, PlatformError> {
+        capture::snap_windows()
+    }
 }
 
 impl NativeOcr for WindowsPlatform {

@@ -221,12 +221,24 @@ pub fn find_window_snap(
     global_point: Point,
     display_bounds: Rect,
 ) -> Option<(u32, Rect)> {
+    find_window_snap_scaled(windows, global_point, display_bounds, 1.0)
+}
+
+/// Convert native bounds using the hovered display's scale before clipping.
+pub fn find_window_snap_scaled(
+    windows: &[WindowRect],
+    global_point: Point,
+    display_bounds: Rect,
+    scale: f64,
+) -> Option<(u32, Rect)> {
     for win in windows {
-        if win.rect.w < 24.0 || win.rect.h < 24.0 {
+        let r = win.rect;
+        let rect = Rect::new(r.x / scale, r.y / scale, r.w / scale, r.h / scale);
+        if rect.w < 24.0 || rect.h < 24.0 {
             continue;
         }
-        if win.rect.contains(global_point) {
-            if let Some(clipped) = win.rect.intersect(display_bounds) {
+        if rect.contains(global_point) {
+            if let Some(clipped) = rect.intersect(display_bounds) {
                 return Some((
                     win.id,
                     Rect::new(

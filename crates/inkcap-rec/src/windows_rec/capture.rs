@@ -90,13 +90,8 @@ fn find_monitor(display_id: u32, global_rect: (f64, f64, f64, f64), scale_hint: 
         let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut mons as *mut _ as isize));
     }
     if display_id != 0 {
-        if let Some((_, m)) = mons.iter().find(|(id, _)| *id == display_id) {
-            return Some(MonitorMatch {
-                hmon: m.hmon,
-                phys_rect: m.phys_rect,
-                scale: m.scale,
-            });
-        }
+        // A disconnected display must never redirect capture to a different screen.
+        return mons.into_iter().find(|(id, _)| *id == display_id).map(|(_, m)| m);
     }
     let gx = (global_rect.0 * scale_hint).round() as i32;
     let gy = (global_rect.1 * scale_hint).round() as i32;
@@ -107,36 +102,6 @@ fn find_monitor(display_id: u32, global_rect: (f64, f64, f64, f64), scale_hint: 
                 && gx < m.phys_rect.right
                 && gy >= m.phys_rect.top
                 && gy < m.phys_rect.bottom
-        })
-        .or_else(|| {
-            // Fall back to first monitor
-            let mut first: Option<MonitorMatch> = None;
-            unsafe extern "system" fn cb_first(
-                hmon: HMONITOR,
-                _hdc: HDC,
-                _rc: *mut RECT,
-                lparam: LPARAM,
-            ) -> BOOL {
-                let out = unsafe { &mut *(lparam.0 as *mut Option<MonitorMatch>) };
-                let mut info = MONITORINFOEXW::default();
-                info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-                if unsafe { GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut _ as *mut _) }.as_bool() {
-                    let mut dpi_x = 96u32;
-                    let mut dpi_y = 96u32;
-                    let _ = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
-                    *out = Some(MonitorMatch {
-                        hmon,
-                        phys_rect: info.monitorInfo.rcMonitor,
-                        scale: (dpi_x as f64 / 96.0).clamp(1.0, 4.0),
-                    });
-                    return BOOL(0);
-                }
-                BOOL(1)
-            }
-            unsafe {
-                let _ = EnumDisplayMonitors(None, None, Some(cb_first), LPARAM(&mut first as *mut _ as isize));
-            }
-            first
         })
 }
 
@@ -167,12 +132,15 @@ pub fn resolve_capture_phys_rect(opts: &CliOptions) -> RECT {
 }
 
 pub struct WgcCaptureHandle {
+    item: GraphicsCaptureItem,
+    closed_token: i64,
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
 }
 
 impl WgcCaptureHandle {
     pub fn stop(self) {
+        let _ = self.item.RemoveClosed(self.closed_token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
@@ -217,21 +185,18 @@ pub fn start_wgc_capture(
             .map_err(|e| format!("IGraphicsCaptureItemInterop: {e}"))?;
 
         let is_window_capture = opts.window_id != 0;
+        let monitor = find_monitor(opts.display_id, opts.global_rect, opts.scale);
+        if opts.display_id != 0 && monitor.is_none() {
+            return Err("selected monitor disconnected".into());
+        }
         let (item, crop_box) = if is_window_capture {
             let hwnd = HWND(opts.window_id as usize as *mut _);
             let item: GraphicsCaptureItem = interop
                 .CreateForWindow(hwnd)
-                .or_else(|_| {
-                    let mon = find_monitor(opts.display_id, opts.global_rect, opts.scale)
-                        .ok_or_else(|| "no monitor".to_string())?;
-                    interop
-                        .CreateForMonitor(mon.hmon)
-                        .map_err(|e| format!("CreateForMonitor: {e}"))
-                })?;
+                .map_err(|e| format!("CreateForWindow: {e}"))?;
             (item, None)
         } else {
-            let mon = find_monitor(opts.display_id, opts.global_rect, opts.scale)
-                .ok_or_else(|| "no monitor found".to_string())?;
+            let mon = monitor.ok_or_else(|| "no monitor found".to_string())?;
             let item: GraphicsCaptureItem = interop
                 .CreateForMonitor(mon.hmon)
                 .map_err(|e| format!("CreateForMonitor: {e}"))?;
@@ -245,6 +210,15 @@ pub fn start_wgc_capture(
             };
             (item, Some(bx))
         };
+
+        // The HUD timer observes this flag and follows the normal finalize/trim path.
+        let stop_state = state.clone();
+        let closed_token = item.Closed(&TypedEventHandler::<GraphicsCaptureItem, _>::new(
+            move |_, _| {
+                stop_state.stop_requested.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )).map_err(|e| format!("capture target Closed: {e}"))?;
 
         let size = item.Size().map_err(|e| format!("item.Size: {e}"))?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -415,7 +389,7 @@ pub fn start_wgc_capture(
             .StartCapture()
             .map_err(|e| format!("StartCapture: {e}"))?;
 
-        Ok(WgcCaptureHandle { session, pool })
+        Ok(WgcCaptureHandle { item, closed_token, session, pool })
     }
 }
 

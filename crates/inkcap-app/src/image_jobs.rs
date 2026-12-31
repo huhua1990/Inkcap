@@ -306,6 +306,9 @@ impl ImageJobs {
             let token = request.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
+                if token.is_cancelled() {
+                    return Err("已取消".to_string());
+                }
                 let unavailable = match &source {
                     #[cfg(feature = "lan-share")]
                     ImageSource::Shared(..) => "图片过大、格式不支持或文件已移动，请直接查看原文件",

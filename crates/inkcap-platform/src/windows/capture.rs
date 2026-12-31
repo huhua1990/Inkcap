@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use inkcap_core::{DisplayFrame, MmapFrameBuffer, Rect, WindowRect};
 use windows::core::{Interface, BOOL, PWSTR};
@@ -34,6 +35,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::PlatformError;
+
+const DXGI_WAIT_BUDGET: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone)]
 pub struct MonitorInfo {
@@ -133,7 +136,10 @@ pub fn capture_all_displays() -> Result<Vec<DisplayFrame>, PlatformError> {
         return Err(PlatformError::Capture("no displays detected".into()));
     }
 
-    monitors.iter().map(capture_monitor).collect()
+    // Share one refresh interval of DXGI waiting across all displays. A
+    // monitor with no fresh frame still has the synchronous GDI fallback.
+    let deadline = Instant::now() + DXGI_WAIT_BUDGET;
+    monitors.iter().map(|mon| capture_monitor(mon, deadline)).collect()
 }
 
 pub(super) fn capture_display_by_id(display_id: u32) -> Result<DisplayFrame, PlatformError> {
@@ -141,7 +147,7 @@ pub(super) fn capture_display_by_id(display_id: u32) -> Result<DisplayFrame, Pla
         .into_iter()
         .find(|m| m.id == display_id)
         .ok_or_else(|| PlatformError::Capture(format!("display {display_id} unavailable")))?;
-    capture_monitor(&monitor)
+    capture_monitor(&monitor, Instant::now() + DXGI_WAIT_BUDGET)
 }
 
 pub(super) fn capture_display_under_cursor() -> Result<DisplayFrame, PlatformError> {
@@ -161,12 +167,12 @@ pub(super) fn capture_display_under_cursor() -> Result<DisplayFrame, PlatformErr
         // The Windows virtual desktop places the primary monitor at (0, 0).
         .or_else(|| at_point(POINT::default()))
         .ok_or_else(|| PlatformError::Capture("no displays detected".into()))?;
-    capture_monitor(monitor)
+    capture_monitor(monitor, Instant::now() + DXGI_WAIT_BUDGET)
 }
 
 /// DXGI Desktop Duplication, with transparent GDI `BitBlt` fallback.
-fn capture_monitor(mon: &MonitorInfo) -> Result<DisplayFrame, PlatformError> {
-    let buffer = capture_monitor_dxgi(mon)
+fn capture_monitor(mon: &MonitorInfo, deadline: Instant) -> Result<DisplayFrame, PlatformError> {
+    let buffer = capture_monitor_dxgi(mon, deadline)
         .or_else(|_| capture_monitor_gdi(mon))
         .map_err(PlatformError::Capture)?;
     Ok(DisplayFrame {
@@ -180,7 +186,7 @@ fn capture_monitor(mon: &MonitorInfo) -> Result<DisplayFrame, PlatformError> {
     })
 }
 
-fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
+fn capture_monitor_dxgi(mon: &MonitorInfo, deadline: Instant) -> Result<MmapFrameBuffer, String> {
     unsafe {
         let factory: IDXGIFactory1 =
             CreateDXGIFactory1().map_err(|e| format!("CreateDXGIFactory1: {e}"))?;
@@ -250,7 +256,8 @@ fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
         for _ in 0..5 {
             let mut frame_info = Default::default();
             resource = None;
-            match dupl.AcquireNextFrame(60, &mut frame_info, &mut resource) {
+            let wait_ms = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+            match dupl.AcquireNextFrame(wait_ms, &mut frame_info, &mut resource) {
                 Ok(()) => {
                     // On first acquisition or pointer-only updates, DXGI may return S_OK with
                     // LastPresentTime == 0 and an uninitialized zero surface. Release and retry
@@ -263,7 +270,7 @@ fn capture_monitor_dxgi(mon: &MonitorInfo) -> Result<MmapFrameBuffer, String> {
                     acquired = true;
                     break;
                 }
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => break,
                 Err(e) => return Err(format!("AcquireNextFrame: {e}")),
             }
         }
@@ -585,6 +592,16 @@ fn window_scale(rect: RECT, monitors: &[MonitorInfo]) -> f64 {
 /// Enumerate visible top-level windows in Z-order using `DWMWA_EXTENDED_FRAME_BOUNDS`
 /// so hover snapping matches the visible frame without invisible Win10/11 drop shadow margins.
 pub fn list_visible_windows() -> Result<Vec<WindowRect>, PlatformError> {
+    enumerate_windows(enumerate_monitors())
+}
+
+pub(super) fn snap_windows() -> Result<Vec<WindowRect>, PlatformError> {
+    // Keep physical coordinates until the overlay knows which monitor
+    // contains the pointer. A single window can span different DPI scales.
+    enumerate_windows(Vec::new())
+}
+
+fn enumerate_windows(monitors: Vec<MonitorInfo>) -> Result<Vec<WindowRect>, PlatformError> {
     struct EnumCtx {
         my_pid: u32,
         monitors: Vec<MonitorInfo>,
@@ -593,7 +610,7 @@ pub fn list_visible_windows() -> Result<Vec<WindowRect>, PlatformError> {
 
     let mut ctx = EnumCtx {
         my_pid: std::process::id(),
-        monitors: enumerate_monitors(),
+        monitors,
         out: Vec::new(),
     };
 

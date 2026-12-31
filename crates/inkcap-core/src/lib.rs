@@ -38,6 +38,29 @@ mod tests {
     }
 
     #[test]
+    fn spanning_window_snaps_in_each_monitors_own_coordinates() {
+        let windows = [WindowRect {
+            id: 7,
+            title: String::new(),
+            app_name: String::new(),
+            rect: Rect::new(-300.0, 150.0, 450.0, 300.0),
+        }];
+        let left = geometry::find_window_snap_scaled(
+            &windows,
+            Point::new(-100.0, 150.0),
+            Rect::new(-1280.0, 0.0, 1280.0, 720.0),
+            1.5,
+        );
+        assert_eq!(left, Some((7, Rect::new(1080.0, 100.0, 200.0, 200.0))));
+        let right = find_window_snap(
+            &windows,
+            Point::new(120.0, 200.0),
+            Rect::new(0.0, 0.0, 1920.0, 1080.0),
+        );
+        assert_eq!(right, Some((7, Rect::new(0.0, 150.0, 150.0, 300.0))));
+    }
+
+    #[test]
     fn selection_resize_and_window_snap() {
         let bounds = Rect::new(0.0, 0.0, 1440.0, 900.0);
         let windows = vec![

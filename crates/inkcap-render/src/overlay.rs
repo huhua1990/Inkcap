@@ -265,8 +265,15 @@ pub fn render_overlay_into(
     let ph = display.physical_height;
     let scale = display.scale_factor;
     let s = scale as f32;
-    buf.clear();
-    buf.extend_from_slice(display.buffer.as_slice());
+    let active_rect = sm.selection.or(sm.hover_window);
+    let has_annotations = !sm.scene.is_empty() || sm.draft.is_some();
+    let dim_on_copy = active_rect.is_none() && !has_annotations;
+    if dim_on_copy {
+        copy_dimmed(buf, display.buffer.as_slice());
+    } else {
+        buf.clear();
+        buf.extend_from_slice(display.buffer.as_slice());
+    }
     let is_record = matches!(purpose, OverlayPurpose::Record(_));
     let accent = if is_record {
         Color::from_rgba8(255, 59, 48, 255)
@@ -276,7 +283,7 @@ pub fn render_overlay_into(
     let accent_rgb = if is_record { [255u8, 59, 48] } else { [0u8, 122, 255] };
 
     // 1. Optional live annotations if any exist in scene.
-    if !sm.scene.is_empty() || sm.draft.is_some() {
+    if has_annotations {
         rasterize_scene_rgba(
             buf,
             pw,
@@ -293,14 +300,13 @@ pub fn render_overlay_into(
     // 2. Soft Shottr 28% dim outside the active selection or hovered window.
     let layout = HudLayout::compute_for(sm, purpose, text_renderer);
     let mut size_badge = None;
-    let active_rect = sm.selection.or(sm.hover_window);
     if let Some(sel) = active_rect {
         let (sx, sy, sw, sh) = sel.to_physical(scale);
         let x1 = (sx + sw).min(pw);
         let y1 = (sy + sh).min(ph);
         dim_outside_soft(buf, pw, ph, sx, sy, x1, y1);
-    } else {
-        dim_outside_soft(buf, pw, ph, 0, 0, 0, 0);
+    } else if !dim_on_copy {
+        dim(buf);
     }
 
     // 3. Signature full-screen 1px hairline crosshair in Selecting mode.
@@ -780,14 +786,26 @@ pub fn render_pin_text_card(text: &str, max_width: u32, text_renderer: &TextRend
     (buf, w, h)
 }
 
-fn dim_outside_soft(buf: &mut [u8], pw: u32, ph: u32, sx0: u32, sy0: u32, sx1: u32, sy1: u32) {
-    fn dim(pixels: &mut [u8]) {
-        for px in pixels.chunks_exact_mut(4) {
-            px[0] = ((px[0] as u16 * 72) / 100) as u8;
-            px[1] = ((px[1] as u16 * 72) / 100) as u8;
-            px[2] = ((px[2] as u16 * 74) / 100) as u8;
-        }
+// Dim each block while it is still in cache on the initial full-screen frame.
+fn copy_dimmed(buf: &mut Vec<u8>, source: &[u8]) {
+    buf.clear();
+    buf.reserve(source.len());
+    for block in source.chunks(64 * 1024) {
+        let start = buf.len();
+        buf.extend_from_slice(block);
+        dim(&mut buf[start..]);
     }
+}
+
+fn dim(pixels: &mut [u8]) {
+    for px in pixels.chunks_exact_mut(4) {
+        px[0] = ((px[0] as u16 * 72) / 100) as u8;
+        px[1] = ((px[1] as u16 * 72) / 100) as u8;
+        px[2] = ((px[2] as u16 * 74) / 100) as u8;
+    }
+}
+
+fn dim_outside_soft(buf: &mut [u8], pw: u32, ph: u32, sx0: u32, sy0: u32, sx1: u32, sy1: u32) {
     if sx0 >= sx1 || sy0 >= sy1 {
         dim(buf);
         return;
@@ -849,6 +867,17 @@ mod tests {
         assert!(badge.right() <= bounds.right() && badge.bottom() <= bounds.bottom());
         assert!(badge.intersect(toolbar).is_none());
         assert!(badge.intersect(selection).is_none());
+    }
+
+    #[test]
+    fn first_frame_matches_full_dimming_across_block_boundaries() {
+        let mut buf = vec![255; 1024];
+        for width in [16385, 16384, 17] {
+            let mut expected: Vec<u8> = (0..width * 4).map(|i| i as u8).collect();
+            copy_dimmed(&mut buf, &expected);
+            dim_outside_soft(&mut expected, width, 1, 0, 0, 0, 0);
+            assert_eq!(buf, expected);
+        }
     }
 
     #[test]

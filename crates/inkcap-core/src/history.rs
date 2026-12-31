@@ -29,6 +29,20 @@ impl Pixels {
         let Self::Raw(raw) = slot.lock().unwrap().clone() else {
             return;
         };
+        // Sample across the frame before allocating a second near-4K buffer
+        // for noise or other data unlikely to meet the 5% saving threshold.
+        if raw.len() >= LARGE_CAPTURE_BYTES {
+            let sample_size = 32 * 1024;
+            let incompressible = [0, raw.len() / 2, raw.len() - sample_size]
+                .into_iter()
+                .all(|start| {
+                    let sample = &raw[start..start + sample_size];
+                    miniz_oxide::deflate::compress_to_vec(sample, 1).len() >= sample_size
+                });
+            if incompressible {
+                return;
+            }
+        }
         // Stream off-lock and stop if evicted or if compression cannot save space.
         let mut encoder = CompressorOxide::default();
         encoder.set_format_and_level(DataFormat::Zlib, 1);
@@ -241,14 +255,17 @@ impl MemoryHistory {
     }
 
     fn queue_compression(&self, large_bytes: usize) {
-        // Keep the newest capture raw. Large frames can fill the budget before
-        // a third capture arrives, so enqueue them one position earlier.
-        for (index, entry) in self.entries.iter().enumerate().skip(1).take(2) {
+        // Queue a large image once, on arrival, even with a one-entry history.
+        // Small images stay hot until displaced by two newer captures.
+        for index in [0, 2] {
+            let Some(entry) = self.entries.get(index) else {
+                break;
+            };
             let large = match &*entry.pixels.lock().unwrap() {
                 Pixels::Raw(data) => data.capacity() >= large_bytes,
                 Pixels::Compressed { .. } => continue,
             };
-            let cold_index = if large { 1 } else { 2 };
+            let cold_index = if large { 0 } else { 2 };
             if index == cold_index {
                 CompressionQueue::enqueue(&self.compressor, &entry.pixels, large);
             }
@@ -325,17 +342,15 @@ mod tests {
     }
 
     #[test]
-    fn large_frames_compress_before_the_third_capture() {
-        let mut history = MemoryHistory::new(2);
-        let rgba = Arc::new(vec![42; 64 * 64 * 4]);
-        let first = history.push("first", 64, 64, rgba.clone());
-        let latest = history.push("latest", 64, 64, rgba.clone());
-        history.queue_compression(rgba.len());
+    fn latest_large_capture_round_trips_even_with_a_single_history_slot() {
+        let mut history = MemoryHistory::new(1);
+        let rgba = Arc::new([42, 100, 155, 255].repeat(2048 * 2048));
+        let id = history.push("latest", 2048, 2048, rgba.clone());
+        let entry = history.get(id).unwrap();
+        assert_eq!(entry.rgba().unwrap(), rgba);
         wait_for_worker(&history);
-        let old = history.get(first).unwrap();
-        assert!(old.pixels.lock().unwrap().retained_bytes() < rgba.len());
-        assert_eq!(old.rgba().unwrap(), rgba);
-        assert!(Arc::ptr_eq(&history.get(latest).unwrap().rgba().unwrap(), &rgba));
+        assert!(entry.pixels.lock().unwrap().retained_bytes() < rgba.len());
+        assert_eq!(entry.rgba().unwrap(), rgba);
     }
 
     #[test]

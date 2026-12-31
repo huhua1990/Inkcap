@@ -345,6 +345,43 @@ fn prune_stale_files(dir: &Path, max_age: Duration) {
     }
 }
 
+/// Reserve a unique destination before invoking the Windows encoder. Only
+/// this attempt's output may be removed if the encoder fails partway.
+#[cfg(any(windows, test))]
+fn export_recording(
+    dir: &Path,
+    stem: &str,
+    extension: &str,
+    encode: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    for index in 0..=u32::MAX {
+        let name = if index == 0 {
+            format!("{stem}.{extension}")
+        } else {
+            format!("{stem}-{index}.{extension}")
+        };
+        let path = dir.join(name);
+        match fs::File::create_new(&path) {
+            Ok(file) => drop(file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+        let result = encode(&path).and_then(|_| {
+            if fs::metadata(&path).map_err(|e| e.to_string())?.len() == 0 {
+                return Err("empty export".into());
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        return Ok(path);
+    }
+    Err("无法分配录屏文件名".into())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opts = match parse_args(&args) {
@@ -428,6 +465,27 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_export_preserves_previous_file_and_allows_retry() {
+        let dir = std::env::temp_dir().join(format!("inkcap-export-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("clip.mp4"), b"previous").unwrap();
+        let failed = export_recording(&dir, "clip", "mp4", |path| {
+            fs::write(path, b"partial").unwrap();
+            Err("encoder failed".into())
+        });
+        assert!(failed.is_err());
+        assert!(!dir.join("clip-1.mp4").exists());
+        assert!(export_recording(&dir, "clip", "mp4", |_| Ok(())).is_err());
+        let path = export_recording(&dir, "clip", "mp4", |path| {
+            fs::write(path, b"selected").map_err(|e| e.to_string())
+        }).unwrap();
+        assert_eq!(path, dir.join("clip-1.mp4"));
+        assert_eq!(fs::read(path).unwrap(), b"selected");
+        assert_eq!(fs::read(dir.join("clip.mp4")).unwrap(), b"previous");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn share_requires_both_build_support_and_explicit_opt_in() {

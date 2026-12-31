@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use image::{ImageFormat, RgbaImage};
 use windows::core::{w, BOOL, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HGLOBAL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, GlobalFree, HGLOBAL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -37,13 +37,33 @@ use crate::{FrontmostApp, KeyMonitorEvent, PasteboardSnapshot};
 
 const INKCAP_EVENT_TAG: usize = 0x494E_4B43;
 
-struct ClipboardGuard;
+struct ClipboardGuard(Option<HWND>);
 
 impl ClipboardGuard {
     fn open() -> Option<Self> {
+        Self::acquire(None)
+    }
+
+    fn for_write() -> Option<Self> {
+        // EmptyClipboard requires a non-null owner for SetClipboardData.
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
+        let owner = unsafe {
+            CreateWindowExW(
+                Default::default(), w!("STATIC"), w!("Inkcap"), Default::default(),
+                0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None,
+            ).ok()?
+        };
+        let guard = Self::acquire(Some(owner));
+        if guard.is_none() {
+            unsafe { let _ = DestroyWindow(owner); }
+        }
+        guard
+    }
+
+    fn acquire(owner: Option<HWND>) -> Option<Self> {
         for _ in 0..6 {
-            if unsafe { OpenClipboard(None) }.is_ok() {
-                return Some(Self);
+            if unsafe { OpenClipboard(owner) }.is_ok() {
+                return Some(Self(owner));
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -55,6 +75,9 @@ impl Drop for ClipboardGuard {
     fn drop(&mut self) {
         unsafe {
             let _ = CloseClipboard();
+            if let Some(owner) = self.0 {
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(owner);
+            }
         }
     }
 }
@@ -297,6 +320,7 @@ unsafe fn alloc_global_copy(bytes: &[u8]) -> Option<HGLOBAL> {
     let hg = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
     let ptr = GlobalLock(hg) as *mut u8;
     if ptr.is_null() {
+        let _ = GlobalFree(Some(hg));
         return None;
     }
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
@@ -304,67 +328,78 @@ unsafe fn alloc_global_copy(bytes: &[u8]) -> Option<HGLOBAL> {
     Some(hg)
 }
 
+// Called with ClipboardGuard held. Allocate before discarding the old
+// contents. Ownership transfers to the OS only on successful publication.
+fn publish_format(format: u32, bytes: &[u8], clear: bool) -> bool {
+    if format == 0 || bytes.is_empty() {
+        return false;
+    }
+    unsafe {
+        let Some(hg) = alloc_global_copy(bytes) else {
+            return false;
+        };
+        let handle = windows::Win32::Foundation::HANDLE(hg.0);
+        if (clear && EmptyClipboard().is_err()) || SetClipboardData(format, Some(handle)).is_err() {
+            let _ = GlobalFree(Some(hg));
+            return false;
+        }
+        true
+    }
+}
+
 pub fn write_pasteboard_text(text: &str) -> i64 {
-    let Some(_guard) = ClipboardGuard::open() else {
-        return pasteboard_change_count();
+    let Some(_guard) = ClipboardGuard::for_write() else {
+        return -1;
     };
     let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = unsafe { std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2) };
-    unsafe {
-        let _ = EmptyClipboard();
-        if let Some(hg) = alloc_global_copy(bytes) {
-            let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(windows::Win32::Foundation::HANDLE(hg.0)));
-        }
+    if !publish_format(CF_UNICODETEXT.0 as u32, bytes, true) {
+        return -1;
     }
     pasteboard_change_count()
 }
 
 pub fn write_pasteboard_png(png_bytes: &[u8]) -> i64 {
-    let Some(_guard) = ClipboardGuard::open() else {
-        return pasteboard_change_count();
+    let Some(_guard) = ClipboardGuard::for_write() else {
+        return -1;
     };
-    unsafe {
-        let _ = EmptyClipboard();
-        // 1. Write raw PNG registered format (Chrome/Discord/Figma/VS Code).
-        if let Some(hg) = alloc_global_copy(png_bytes) {
-            let _ = SetClipboardData(png_format_id(), Some(windows::Win32::Foundation::HANDLE(hg.0)));
-        }
-        // 2. Also write CF_DIB (WeChat/QQ/Office/Paint).
-        if let Ok(img) = image::load_from_memory(png_bytes) {
-            let rgba = img.to_rgba8();
-            let w = rgba.width();
-            let h = rgba.height();
-            let row_bytes = (w as usize) * 4;
-            let mut dib = vec![0u8; 40 + row_bytes * (h as usize)];
-            dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
-            dib[4..8].copy_from_slice(&(w as i32).to_le_bytes()); // biWidth
-            dib[8..12].copy_from_slice(&(h as i32).to_le_bytes()); // biHeight (bottom-up)
-            dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
-            dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
-            dib[20..24].copy_from_slice(&((row_bytes * h as usize) as u32).to_le_bytes());
-            let raw = rgba.as_raw();
-            for y in 0..h as usize {
-                let src_y = (h as usize) - 1 - y;
-                let srow = &raw[src_y * row_bytes..(src_y + 1) * row_bytes];
-                let drow = &mut dib[40 + y * row_bytes..40 + (y + 1) * row_bytes];
-                for x in 0..w as usize {
-                    drow[x * 4] = srow[x * 4 + 2];
-                    drow[x * 4 + 1] = srow[x * 4 + 1];
-                    drow[x * 4 + 2] = srow[x * 4];
-                    drow[x * 4 + 3] = srow[x * 4 + 3];
-                }
-            }
-            if let Some(hg) = alloc_global_copy(&dib) {
-                let _ = SetClipboardData(CF_DIB.0 as u32, Some(windows::Win32::Foundation::HANDLE(hg.0)));
+    let mut published = publish_format(png_format_id(), png_bytes, true);
+    // Also write CF_DIB (WeChat/QQ/Office/Paint).
+    if let Ok(img) = image::load_from_memory(png_bytes) {
+        let rgba = img.to_rgba8();
+        let w = rgba.width();
+        let h = rgba.height();
+        let row_bytes = (w as usize) * 4;
+        let mut dib = vec![0u8; 40 + row_bytes * (h as usize)];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+        dib[4..8].copy_from_slice(&(w as i32).to_le_bytes()); // biWidth
+        dib[8..12].copy_from_slice(&(h as i32).to_le_bytes()); // biHeight (bottom-up)
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+        dib[20..24].copy_from_slice(&((row_bytes * h as usize) as u32).to_le_bytes());
+        let raw = rgba.as_raw();
+        for y in 0..h as usize {
+            let src_y = (h as usize) - 1 - y;
+            let srow = &raw[src_y * row_bytes..(src_y + 1) * row_bytes];
+            let drow = &mut dib[40 + y * row_bytes..40 + (y + 1) * row_bytes];
+            for x in 0..w as usize {
+                drow[x * 4] = srow[x * 4 + 2];
+                drow[x * 4 + 1] = srow[x * 4 + 1];
+                drow[x * 4 + 2] = srow[x * 4];
+                drow[x * 4 + 3] = srow[x * 4 + 3];
             }
         }
+        published |= publish_format(CF_DIB.0 as u32, &dib, !published);
+    }
+    if !published {
+        return -1;
     }
     pasteboard_change_count()
 }
 
 pub fn write_pasteboard_files(paths: &[String]) -> i64 {
-    let Some(_guard) = ClipboardGuard::open() else {
-        return pasteboard_change_count();
+    let Some(_guard) = ClipboardGuard::for_write() else {
+        return -1;
     };
     let mut wide_list: Vec<u16> = Vec::new();
     for p in paths {
@@ -372,6 +407,9 @@ pub fn write_pasteboard_files(paths: &[String]) -> i64 {
             wide_list.extend(p.encode_utf16());
             wide_list.push(0);
         }
+    }
+    if wide_list.is_empty() {
+        return -1;
     }
     wide_list.push(0); // double null terminator
 
@@ -389,10 +427,9 @@ pub fn write_pasteboard_files(paths: &[String]) -> i64 {
             buf.as_mut_ptr().add(header_len),
             wide_list.len() * 2,
         );
-        let _ = EmptyClipboard();
-        if let Some(hg) = alloc_global_copy(&buf) {
-            let _ = SetClipboardData(CF_HDROP.0 as u32, Some(windows::Win32::Foundation::HANDLE(hg.0)));
-        }
+    }
+    if !publish_format(CF_HDROP.0 as u32, &buf, true) {
+        return -1;
     }
     pasteboard_change_count()
 }

@@ -251,7 +251,10 @@ impl WindowEnumerator for MacPlatform {
             }
             let x = win.x().unwrap_or(0) as f64;
             let y = win.y().unwrap_or(0) as f64;
-            let id = win.id().unwrap_or(0);
+            let Ok(id) = win.id() else { continue };
+            if id == 0 {
+                continue;
+            }
             let title = win.title().unwrap_or_default();
             let app_name = win.app_name().unwrap_or_default();
 

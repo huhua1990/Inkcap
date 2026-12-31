@@ -439,16 +439,15 @@ impl ClipboardController {
                 return;
             }
         }
+        if self.panel.as_ref().is_some_and(|panel| panel.is_visible()) {
+            self.hide_panel(cfg);
+            return;
+        }
+        // A failed lookup must not reuse a target from the previous session.
+        self.previous_app_pid = frontmost_app()
+            .map(|app| app.pid)
+            .filter(|pid| *pid > 0 && *pid != std::process::id() as i32);
         if let Some(panel) = self.panel.as_mut() {
-            if panel.is_visible() {
-                self.hide_panel(cfg);
-                return;
-            }
-            if let Some(app) = frontmost_app() {
-                if app.pid != std::process::id() as i32 {
-                    self.previous_app_pid = Some(app.pid);
-                }
-            }
             ensure_edit_menu(true);
             panel.show_and_focus();
             self.panel_hidden_at = None;
@@ -457,11 +456,6 @@ impl ClipboardController {
             return;
         }
 
-        if let Some(app) = frontmost_app() {
-            if app.pid != std::process::id() as i32 {
-                self.previous_app_pid = Some(app.pid);
-            }
-        }
         ensure_edit_menu(true);
         let state = self.build_panel_state();
         let p = proxy.clone();
@@ -655,13 +649,21 @@ impl ClipboardController {
         }
     }
 
-    pub fn write_entry_to_clipboard(&self, id: &str, edited_text: Option<&str>) -> bool {
-        let Some(store) = self.store.as_ref() else {
-            return false;
+    fn copy_entry(&mut self, id: &str, edited_text: Option<&str>) -> Option<i64> {
+        let Some(count) = self.write_entry_to_clipboard(id, edited_text) else {
+            inkcap_platform::show_error("未能复制此条目，请稍后重试。");
+            return None;
         };
-        let Some(entry) = store.get_entry(id) else {
-            return false;
-        };
+        if let (Some(text), Some(store)) = (edited_text, self.store.as_mut()) {
+            let _ = store.update_text_entry(id, text.to_owned());
+            self.dirty_since = Some(Instant::now());
+        }
+        Some(count)
+    }
+
+    fn write_entry_to_clipboard(&self, id: &str, edited_text: Option<&str>) -> Option<i64> {
+        let store = self.store.as_ref()?;
+        let entry = store.get_entry(id)?;
         let new_cc = if let Some(txt) = edited_text {
             write_pasteboard_text(txt)
         } else {
@@ -670,7 +672,7 @@ impl ClipboardController {
                     Ok(png) => write_pasteboard_png(&png),
                     Err(e) => {
                         warn!("read image blob failed: {e}");
-                        return false;
+                        return None;
                     }
                 },
                 ClipboardKind::Files => {
@@ -680,11 +682,14 @@ impl ClipboardController {
                 _ => write_pasteboard_text(entry.text.as_deref().unwrap_or("")),
             }
         };
+        if new_cc < 0 {
+            return None;
+        }
         self.ignore_change_count.store(new_cc, Ordering::Relaxed);
-        true
+        Some(new_cc)
     }
 
-    pub fn hide_and_paste_back(&mut self, cfg: &ClipboardConfig) {
+    fn hide_and_paste_back(&mut self, cfg: &ClipboardConfig, expected: i64) {
         let target_pid = self.previous_app_pid;
         self.hide_panel(cfg);
         if let Some(pid) = target_pid {
@@ -693,7 +698,11 @@ impl ClipboardController {
                 activate_app_by_pid(pid);
                 if trusted {
                     thread::sleep(Duration::from_millis(65));
-                    send_paste_cmd_v();
+                    if frontmost_app().is_some_and(|app| app.pid == pid)
+                        && pasteboard_change_count() == expected
+                    {
+                        send_paste_cmd_v();
+                    }
                 }
             });
         }
@@ -711,6 +720,7 @@ impl ClipboardController {
         let Some(snippet) = store.get_snippet(snippet_id).cloned() else {
             return;
         };
+        let previous_count = pasteboard_change_count();
         let prev_text = read_pasteboard_text_only();
         let expanded = expand_snippet_content(
             &snippet.content,
@@ -719,34 +729,51 @@ impl ClipboardController {
         );
         let ignore_cc = self.ignore_change_count.clone();
         let trusted = is_accessibility_trusted(false);
-        let target_pid = if from_panel { self.previous_app_pid } else { None };
+        let target_pid = if from_panel {
+            self.previous_app_pid
+        } else {
+            frontmost_app().map(|app| app.pid)
+        };
 
         thread::spawn(move || {
-            if let Some(pid) = target_pid {
+            if let Some(pid) = target_pid.filter(|_| from_panel) {
                 activate_app_by_pid(pid);
                 thread::sleep(Duration::from_millis(65));
             }
-            if !trusted {
-                let cc = write_pasteboard_text(&expanded.text);
-                ignore_cc.store(cc, Ordering::Relaxed);
+            let focused = || target_pid.is_some_and(|pid| {
+                frontmost_app().is_some_and(|app| app.pid == pid)
+            });
+            if pasteboard_change_count() != previous_count || (keyword_char_len > 0 && !focused()) {
+                return;
+            }
+            let cc = write_pasteboard_text(&expanded.text);
+            if cc < 0 {
+                return;
+            }
+            ignore_cc.store(cc, Ordering::Relaxed);
+            if !trusted || !focused() || pasteboard_change_count() != cc {
                 return;
             }
             if keyword_char_len > 0 {
                 send_backspaces(keyword_char_len);
-                thread::sleep(Duration::from_millis(20));
             }
-            let cc = write_pasteboard_text(&expanded.text);
-            ignore_cc.store(cc, Ordering::Relaxed);
-            thread::sleep(Duration::from_millis(15));
+            thread::sleep(Duration::from_millis(20));
+            if !focused() || pasteboard_change_count() != cc {
+                return;
+            }
             send_paste_cmd_v();
             if expanded.cursor_back_steps > 0 {
                 thread::sleep(Duration::from_millis(25));
-                send_left_arrows(expanded.cursor_back_steps);
+                if focused() {
+                    send_left_arrows(expanded.cursor_back_steps);
+                }
             }
             if let Some(restore) = prev_text {
                 thread::sleep(Duration::from_millis(150));
-                let cc2 = write_pasteboard_text(&restore);
-                ignore_cc.store(cc2, Ordering::Relaxed);
+                if pasteboard_change_count() == cc {
+                    let restored = write_pasteboard_text(&restore);
+                    ignore_cc.store(restored, Ordering::Relaxed);
+                }
             }
         });
     }
@@ -762,25 +789,14 @@ impl ClipboardController {
                 self.hide_panel(cfg);
             }
             ClipboardPanelIpc::PasteEntry { id, edited_text } => {
-                if let Some(txt) = edited_text.as_ref() {
-                    if let Some(store) = self.store.as_mut() {
-                        let _ = store.update_text_entry(&id, txt.clone());
-                        self.dirty_since = Some(Instant::now());
-                    }
-                }
-                if self.write_entry_to_clipboard(&id, edited_text.as_deref()) {
-                    self.hide_and_paste_back(cfg);
+                if let Some(count) = self.copy_entry(&id, edited_text.as_deref()) {
+                    self.hide_and_paste_back(cfg, count);
                 }
             }
             ClipboardPanelIpc::CopyEntry { id, edited_text } => {
-                if let Some(txt) = edited_text.as_ref() {
-                    if let Some(store) = self.store.as_mut() {
-                        let _ = store.update_text_entry(&id, txt.clone());
-                        self.dirty_since = Some(Instant::now());
-                    }
+                if self.copy_entry(&id, edited_text.as_deref()).is_some() {
+                    self.hide_panel(cfg);
                 }
-                let _ = self.write_entry_to_clipboard(&id, edited_text.as_deref());
-                self.hide_panel(cfg);
             }
             ClipboardPanelIpc::TogglePin { id } => {
                 if let Some(store) = self.store.as_mut() {

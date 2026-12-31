@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use chrono::Local;
 use gif::{Encoder as GifEncoder, Frame as GifFrame, Repeat};
 use windows::core::{w, BOOL, HSTRING};
-use windows::Win32::Foundation::{COLORREF, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND,
@@ -97,7 +97,7 @@ pub fn run_trim_modal(
     vid_h: u32,
     duration_sec: f64,
     opts: &CliOptions,
-) {
+) -> bool {
     let dark = is_system_dark_mode();
     let max_prev_w = 720.0;
     let max_prev_h = 460.0;
@@ -170,8 +170,7 @@ pub fn run_trim_modal(
                 let x = loword(lparam.0 as usize);
                 let y = hiword(lparam.0 as usize);
                 let mut close_now = false;
-                #[cfg(feature = "lan-share")]
-                let mut share_failed = false;
+                let mut failure = None;
                 if let Ok(mut guard) = TRIM_CTX.lock() {
                     if let Some(st) = guard.as_mut() {
                         #[cfg(feature = "lan-share")]
@@ -185,7 +184,9 @@ pub fn run_trim_modal(
                                         .map_err(|err| err.to_string())
                                 })
                                 .is_ok();
-                            share_failed = !close_now;
+                            if !close_now {
+                                failure = Some(w!("导出或发送失败，请重试。"));
+                            }
                         }
                         if pt_in(st.btn_play, x, y) {
                             st.playing = !st.playing;
@@ -204,18 +205,27 @@ pub fn run_trim_modal(
                             st.format_gif = true;
                         } else if pt_in(st.btn_discard, x, y) {
                             close_now = true;
-                        } else if pt_in(st.btn_copy, x, y) {
-                            if let Ok(out_path) = export_output(st, ExportAction::Copy) {
-                                copy_file_to_clipboard(&out_path);
-                            }
-                            close_now = true;
-                        } else if pt_in(st.btn_save, x, y) {
-                            if let Ok(out_path) = export_output(st, ExportAction::Save) {
-                                if st.copy_after_save {
-                                    copy_file_to_clipboard(&out_path);
+                        } else if pt_in(st.btn_copy, x, y) || pt_in(st.btn_save, x, y) {
+                            let copy = pt_in(st.btn_copy, x, y);
+                            let action = if copy { ExportAction::Copy } else { ExportAction::Save };
+                            match export_output(st, action) {
+                                Ok(path) => {
+                                    close_now = true;
+                                    if (copy || st.copy_after_save) && !copy_file_to_clipboard(hwnd, &path) {
+                                        if copy {
+                                            let _ = fs::remove_file(path);
+                                            close_now = false;
+                                            failure = Some(w!("复制失败，请稍后重试。"));
+                                        } else {
+                                            failure = Some(w!("文件已保存，但未能复制到剪贴板。"));
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    eprintln!("Export failed: {error}");
+                                    failure = Some(w!("导出失败，已保留原片和裁剪范围。请检查磁盘空间及保存目录后重试。"));
                                 }
                             }
-                            close_now = true;
                         } else if pt_in(st.timeline_rc, x, y) {
                             let tw = (st.timeline_rc.right - st.timeline_rc.left).max(1) as f64;
                             let lx = st.timeline_rc.left + ((st.trim_start / st.duration) * tw) as i32;
@@ -231,10 +241,10 @@ pub fn run_trim_modal(
                         }
                     }
                 }
-                #[cfg(feature = "lan-share")]
-                if share_failed {
+                // A modal message pumps window events. Release TRIM_CTX first.
+                if let Some(message) = failure {
                     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
-                    let _ = MessageBoxW(Some(hwnd), w!("导出或发送失败，请重试。"), w!("局域网发送"), MB_ICONERROR);
+                    let _ = MessageBoxW(Some(hwnd), message, w!("Inkcap — 快速裁剪"), MB_ICONERROR);
                 }
                 if close_now {
                     unsafe {
@@ -359,7 +369,7 @@ pub fn run_trim_modal(
             Some(hinst),
             None,
         ) else {
-            return;
+            return false;
         };
         let dark_val: i32 = if dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
@@ -378,7 +388,12 @@ pub fn run_trim_modal(
         let _ = ShowWindow(hwnd, SW_SHOW);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        loop {
+            match GetMessageW(&mut msg, None, 0, 0).0 {
+                -1 => return false,
+                0 => break,
+                _ => {}
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -386,6 +401,7 @@ pub fn run_trim_modal(
     if let Ok(mut guard) = TRIM_CTX.lock() {
         *guard = None;
     }
+    true
 }
 
 fn scrub_to(st: &mut TrimState, x: i32) {
@@ -654,32 +670,22 @@ fn export_output(st: &TrimState, action: ExportAction) -> Result<PathBuf, String
     } else {
         st.save_dir.clone()
     };
-    let _ = fs::create_dir_all(&dir);
-    let out_path = dir.join(format!("{}-{ts}.{ext}", st.filename_prefix));
-
-    if st.format_gif {
-        export_gif(&st.raw_mp4, &out_path, st.trim_start, st.trim_end)?;
-    } else if st.trim_start == 0.0 && st.trim_end == st.duration {
-        fs::copy(&st.raw_mp4, &out_path).map_err(|e| format!("copy mp4: {e}"))?;
-    } else {
-        let trimmed = export_trimmed_mp4(&st.raw_mp4, &out_path, st.trim_start, st.trim_end);
-        match action {
-            // Never substitute the untrimmed recording for a shared clip.
-            #[cfg(feature = "lan-share")]
-            ExportAction::Share => trimmed?,
-            ExportAction::Save | ExportAction::Copy => {
-                trimmed.or_else(|_| fs::copy(&st.raw_mp4, &out_path).map(|_| ()).map_err(|e| e.to_string()))?;
-            }
+    let stem = format!("{}-{ts}", st.filename_prefix);
+    crate::export_recording(&dir, &stem, ext, |path| {
+        if st.format_gif {
+            export_gif(&st.raw_mp4, path, st.trim_start, st.trim_end)
+        } else if st.trim_start == 0.0 && st.trim_end == st.duration {
+            fs::copy(&st.raw_mp4, path).map(|_| ()).map_err(|e| e.to_string())
+        } else {
+            // Never substitute the original when the user selected a shorter clip.
+            export_trimmed_mp4(&st.raw_mp4, path, st.trim_start, st.trim_end)
         }
-    }
-    if fs::metadata(&out_path).map_err(|e| e.to_string())?.len() == 0 {
-        return Err("empty export".into());
-    }
-    Ok(out_path)
+    })
 }
 
 fn read_clip_sample(
     reader: &IMFSourceReader,
+    stream: u32,
     start: i64,
     end: i64,
 ) -> Result<Option<(i64, IMFSample)>, String> {
@@ -689,7 +695,7 @@ fn read_clip_sample(
         let mut sample = None;
         unsafe {
             reader.ReadSample(
-                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                stream,
                 0,
                 None,
                 Some(&mut flags),
@@ -697,9 +703,9 @@ fn read_clip_sample(
                 Some(&mut sample),
             )
         }
-        .map_err(|e| format!("read video: {e}"))?;
+        .map_err(|e| format!("read sample: {e}"))?;
         if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
-            return Err("video reader failed".into());
+            return Err("media reader failed".into());
         }
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || ts >= end {
             return Ok(None);
@@ -748,6 +754,21 @@ fn export_trimmed_mp4(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> R
         writer
             .SetInputMediaType(out_vid, &input, None)
             .map_err(|e| format!("set vid input: {e}"))?;
+        // Inkcap records at most one AAC stream. Preserve its original timing.
+        use windows::Win32::Media::MediaFoundation::{
+            MF_E_INVALIDSTREAMNUMBER, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+        };
+        let aud_idx = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+        let out_audio = match reader.GetNativeMediaType(aud_idx, 0) {
+            Ok(audio) => {
+                let output = writer.AddStream(&audio).map_err(|e| format!("audio stream: {e}"))?;
+                writer.SetInputMediaType(output, &audio, None)
+                    .map_err(|e| format!("audio input: {e}"))?;
+                Some(output)
+            }
+            Err(e) if e.code() == MF_E_INVALIDSTREAMNUMBER => None,
+            Err(e) => return Err(format!("audio type: {e}")),
+        };
         writer
             .BeginWriting()
             .map_err(|e| format!("begin writing: {e}"))?;
@@ -758,14 +779,29 @@ fn export_trimmed_mp4(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> R
         reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos)
             .map_err(|e| format!("seek video: {e}"))?;
 
-        let mut base_ts = None;
-        while let Some((ts, sample)) = read_clip_sample(&reader, start_100ns, end_100ns)? {
-            let base = *base_ts.get_or_insert(ts);
-            sample.SetSampleTime((ts - base).max(0)).map_err(|e| format!("timestamp: {e}"))?;
-            writer.WriteSample(out_vid, &sample).map_err(|e| format!("write video: {e}"))?;
-        }
-        if base_ts.is_none() {
+        let next = |stream| read_clip_sample(&reader, stream, start_100ns, end_100ns);
+        let mut video = next(vid_idx)?;
+        if video.is_none() {
             return Err("no video frames in selection".into());
+        }
+        let mut audio = out_audio.map(|_| next(aud_idx)).transpose()?.flatten();
+        let write = |output, ts: i64, sample: &IMFSample| -> Result<(), String> {
+            sample.SetSampleTime(ts - start_100ns).map_err(|e| format!("timestamp: {e}"))?;
+            writer.WriteSample(output, sample).map_err(|e| format!("write sample: {e}"))
+        };
+        // Keep at most one pending sample per stream, including the audio tail.
+        while video.is_some() || audio.is_some() {
+            if let (Some(output), Some((ts, sample))) = (out_audio, &audio) {
+                if video.as_ref().map_or(true, |(time, _)| ts <= time) {
+                    write(output, *ts, sample)?;
+                    audio = next(aud_idx)?;
+                    continue;
+                }
+            }
+            if let Some((time, sample)) = video.take() {
+                write(out_vid, time, &sample)?;
+                video = next(vid_idx)?;
+            }
         }
         writer.Finalize().map_err(|e| format!("finalize: {e}"))
     }
@@ -861,7 +897,7 @@ fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<()
     let mut prev_start_sec = start_sec;
     let mut remainder_cs = 0.0f64;
 
-    while let Some((ts, s)) = read_clip_sample(&reader, start_100ns, end_100ns)? {
+    while let Some((ts, s)) = read_clip_sample(&reader, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, start_100ns, end_100ns)? {
         let sec = ts as f64 / 10_000_000.0;
         if prev_rgba.is_some() && sec + 0.005 < next_sample_t {
             continue;
@@ -923,7 +959,7 @@ fn export_gif(src: &Path, dst: &Path, start_sec: f64, end_sec: f64) -> Result<()
     Ok(())
 }
 
-fn copy_file_to_clipboard(path: &Path) {
+fn copy_file_to_clipboard(hwnd: HWND, path: &Path) -> bool {
     let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
     wide.push(0);
     wide.push(0);
@@ -941,21 +977,26 @@ fn copy_file_to_clipboard(path: &Path) {
             buf.as_mut_ptr().add(header_len),
             wide.len() * 2,
         );
-        if OpenClipboard(None).is_ok() {
-            let _ = EmptyClipboard();
-            if let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, buf.len()) {
-                let ptr = GlobalLock(hg) as *mut u8;
-                if !ptr.is_null() {
-                    std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr, buf.len());
-                    let _ = GlobalUnlock(hg);
-                    let _ = SetClipboardData(
-                        CF_HDROP.0 as u32,
-                        Some(windows::Win32::Foundation::HANDLE(hg.0)),
-                    );
-                }
-            }
-            let _ = CloseClipboard();
+        let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, buf.len()) else {
+            return false;
+        };
+        let ptr = GlobalLock(hg) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hg));
+            return false;
         }
+        std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr, buf.len());
+        let _ = GlobalUnlock(hg);
+        let result = OpenClipboard(Some(hwnd)).and_then(|_| {
+            let result = EmptyClipboard().and_then(|_| {
+                SetClipboardData(CF_HDROP.0 as u32, Some(windows::Win32::Foundation::HANDLE(hg.0)))
+            });
+            let _ = CloseClipboard();
+            result
+        });
+        if result.is_err() {
+            let _ = GlobalFree(Some(hg));
+        }
+        result.is_ok()
     }
-    let _ = HGLOBAL(std::ptr::null_mut());
 }

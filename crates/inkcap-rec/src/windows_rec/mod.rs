@@ -191,9 +191,11 @@ fn run_inner(
         enc.clone(),
     ) {
         Ok(h) => h,
-        Err(_) => {
+        Err(error) => {
+            eprintln!("Recording start failed: {error}");
+            drop(enc);
             let _ = fs::remove_file(raw_mp4);
-            return 1;
+            return 3;
         }
     };
 
@@ -241,9 +243,16 @@ fn run_inner(
         state.media_time_100ns() as f64 / 10_000_000.0
     }
     .max(0.2);
-    trim_modal::run_trim_modal(raw_mp4, out_w, out_h, duration_sec, opts);
+    if !trim_modal::run_trim_modal(raw_mp4, out_w, out_h, duration_sec, opts) {
+        use windows::core::{w, HSTRING};
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+        let message = HSTRING::from(format!("无法打开快剪，原片保留在\n{}", raw_mp4.display()));
+        unsafe {
+            let _ = MessageBoxW(None, &message, w!("Inkcap"), MB_ICONERROR);
+        }
+        return 1;
+    }
 
-    // Always clean up temporary raw recording on exit.
     let _ = fs::remove_file(raw_mp4);
     0
 }

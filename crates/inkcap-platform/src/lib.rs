@@ -60,6 +60,11 @@ pub trait ScreenCapturer: Send + Sync {
 
 pub trait WindowEnumerator: Send + Sync {
     fn list_visible_windows(&self) -> Result<Vec<WindowRect>, PlatformError>;
+
+    /// Overlay snapping uses physical pixels on Windows and points on macOS.
+    fn snap_windows(&self) -> Result<Vec<WindowRect>, PlatformError> {
+        self.list_visible_windows()
+    }
 }
 
 /// Synchronous recognition. Call from a worker to keep the UI responsive.
