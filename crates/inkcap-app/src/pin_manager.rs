@@ -15,6 +15,8 @@ use tao::window::{Window, WindowBuilder, WindowId};
 use inkcap_ui_web::window_native_ptr;
 
 pub const PIN_CTX_COPY: &str = "pin_ctx_copy";
+#[cfg(feature = "lan-share")]
+pub const PIN_CTX_SHARE: &str = "pin_ctx_share";
 pub const PIN_CTX_SAVE: &str = "pin_ctx_save";
 pub const PIN_CTX_OCR: &str = "pin_ctx_ocr";
 pub const PIN_CTX_AI: &str = "pin_ctx_ai";
@@ -127,6 +129,8 @@ impl PinItem {
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_SAVE, format!("保存图片    {modifier}S"), true, None));
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_OCR, "系统 OCR 提取", true, None));
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_AI, "✦ 问 AI", true, None));
+        #[cfg(feature = "lan-share")]
+        let _ = menu.append(&MenuItem::with_id(PIN_CTX_SHARE, "局域网互传…", true, None));
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_RESET, format!("重置大小和透明度    {modifier}0"), true, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id(PIN_CTX_CLOSE, "关闭贴图", true, None));

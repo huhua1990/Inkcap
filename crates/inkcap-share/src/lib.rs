@@ -1,5 +1,6 @@
 //! On-demand LAN sharing over HTTP/1.1.
 mod archive;
+pub use archive::Prepared;
 mod auth;
 mod direct;
 mod discovery;
@@ -62,8 +63,8 @@ pub enum Event {
         deadline: Instant,
         reply: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
     },
-    DirectSent,
-    DirectError(String),
+    DirectSent(String),
+    DirectError(String, String),
     Stopped,
 }
 
@@ -263,6 +264,10 @@ impl State {
             if path.starts_with(temp) {
                 // A resent capture and any in-flight readers share one deletion guard.
                 let guard = self.temporary.entry(path.clone()).or_default();
+                if let Some(file) = &item.temporary {
+                    *guard = Arc::downgrade(file);
+                    return;
+                }
                 item.temporary = guard.upgrade().or_else(|| {
                     let file = Arc::new(tempfile::TempPath::try_from_path(path.clone()).ok()?);
                     *guard = Arc::downgrade(&file);
@@ -714,15 +719,24 @@ impl Session {
         ))
     }
 
-    fn add(&self, mut item: Item) -> Result<(), String> {
+    fn add(&self, item: Item) -> Result<(), String> {
         if !self.1.is_empty() {
             return self.send_direct(item);
         }
+        self.publish(item, None)
+    }
+
+    fn publish(&self, mut item: Item, expected: Option<(&str, &str)>) -> Result<(), String> {
         let shared = self.shared();
         {
             let mut state = shared.state.lock().unwrap();
             if !state.available() {
                 return Err("会话已关闭".into());
+            }
+            if let Some((pin, url)) = expected {
+                if state.auth.pin != pin || state.endpoint.url != url {
+                    return Err("扫码会话已变更，请重新确认".into());
+                }
             }
             if !state.capacity(if item.kind == "text" {
                 item.byte_size

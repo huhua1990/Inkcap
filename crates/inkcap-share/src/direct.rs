@@ -227,10 +227,14 @@ impl Session {
             .into_iter()
             .find(|peer| peer.id == self.1)
             .ok_or("目标已离线，请重新选择设备")?;
-        self.queue_direct(peer, item)
+        self.queue_direct(peer, item).map(|_| ())
     }
 
-    pub(super) fn queue_direct(&self, peer: discovery::Peer, mut item: Item) -> Result<(), String> {
+    pub(super) fn queue_direct(
+        &self,
+        peer: discovery::Peer,
+        mut item: Item,
+    ) -> Result<String, String> {
         let shared = self.0.shared.clone();
         let admission = shared
             .downloads
@@ -269,6 +273,7 @@ impl Session {
         (shared.notify)(Event::Changed);
         let tracker = shared.tasks.clone();
         let runtime = shared.runtime.clone();
+        let task_id = id.clone();
         let transfer = async move {
             let _admission = admission;
             let send = async {
@@ -292,15 +297,14 @@ impl Session {
             }
             shared.activity.notify_one();
             shared.stop_if(|s| s.draining && s.transfers.is_empty());
-            if let Some(result) = result {
-                (shared.notify)(match result {
-                    Ok(()) => Event::DirectSent,
-                    Err(message) => Event::DirectError(message),
-                });
-            }
+            (shared.notify)(match result {
+                Some(Ok(())) => Event::DirectSent(id),
+                Some(Err(message)) => Event::DirectError(id, message),
+                None => Event::DirectError(id, "传输已取消".into()),
+            });
             (shared.notify)(Event::Changed);
         };
         tracker.spawn_on(transfer, &runtime);
-        Ok(())
+        Ok(task_id)
     }
 }

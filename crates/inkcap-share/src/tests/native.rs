@@ -26,6 +26,94 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn prepared_export_survives_rejection_and_retries_the_same_bytes() {
+    let from = Fixture::new();
+    let to = Fixture::new();
+    for fixture in [&from, &to] {
+        fixture.start_discovery(true);
+        fixture.session.shared().discovery.disable_mdns();
+    }
+    from.session.add_peer(&to.host).unwrap();
+    until(|| from.session.snapshot()["nearby"][0]["id"] == to.peer().id).await;
+    let peer = to.peer();
+    let path = from.dir.path().join("快剪.mp4");
+    fs::write(&path, b"finished video").unwrap();
+    let draft = from.session.prepare_file(path.clone()).unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(draft.summary().contains("快剪.mp4"));
+    let send = |addr: &str| {
+        from.session
+            .confirm_direct(&draft, &peer.id, "Test Mac", addr)
+    };
+    assert!(send("127.0.0.1:1").is_err());
+    assert!(!from.session.has_transfers());
+    let rejected = send(&to.host).unwrap();
+    to.decide(false).await;
+    until(|| {
+        from.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::DirectError(id, _) if id == &rejected))
+    })
+    .await;
+    let retried = send(&to.host).unwrap();
+    drop(draft);
+    to.decide(true).await;
+    until(|| {
+        from.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::DirectSent(id) if id == &retried))
+    })
+    .await;
+    assert_eq!(
+        fs::read(to.session.path(&to.id()).unwrap()).unwrap(),
+        b"finished video"
+    );
+    assert_eq!(from.session.snapshot()["items"], json!([]));
+    until(|| fs::read_dir(from.session.temp_dir()).unwrap().count() == 1).await;
+}
+
+#[tokio::test]
+async fn prepared_content_requires_live_session_and_intact_snapshot() {
+    let from = Fixture::new();
+    let session = &from.session;
+    let before = session.snapshot();
+    let draft = Prepared::text("当前正文".into()).unwrap();
+    session.rotate();
+    assert!(session
+        .confirm_public(
+            &draft,
+            before["pin"].as_str().unwrap(),
+            before["url"].as_str().unwrap()
+        )
+        .is_err());
+    assert_eq!(session.snapshot()["items"], json!([]));
+    let state = session.snapshot();
+    let pin = state["pin"].as_str().unwrap();
+    let url = state["url"].as_str().unwrap();
+    let file = tempfile::NamedTempFile::new_in(session.temp_dir())
+        .unwrap()
+        .into_temp_path();
+    let path = file.to_path_buf();
+    let changed = session.prepare_temp(file).unwrap();
+    fs::write(&path, b"changed").unwrap();
+    assert!(session.confirm_public(&changed, pin, url).is_err());
+    drop(changed);
+    assert!(!path.exists());
+    session.confirm_public(&draft, pin, url).unwrap();
+    let state = session.snapshot();
+    assert_eq!(
+        session
+            .text(state["items"][0]["id"].as_str().unwrap())
+            .unwrap(),
+        "当前正文"
+    );
+}
+
+#[tokio::test]
 async fn direct_stream_never_enters_browser_list_download_or_zip() {
     let from = Fixture::new();
     let to = Fixture::new();
@@ -76,7 +164,12 @@ async fn rejection_cancel_and_offline_never_publish() {
         .unwrap()
         .to_owned();
     from.session.cancel_direct(&task);
-    until(|| !from.session.has_transfers()).await;
+    until(|| {
+        from.events.lock().unwrap().iter().any(|event| {
+        matches!(event, Event::DirectError(id, reason) if id == &task && reason.contains("取消"))
+    })
+    })
+    .await;
     let mut offline = from.session.clone();
     offline.1 = to.peer().id;
     assert!(offline.add(item).is_err());
@@ -180,7 +273,7 @@ async fn native_large_transfer() {
         .lock()
         .unwrap()
         .iter()
-        .any(|e| matches!(e, Event::DirectSent)));
+        .any(|e| matches!(e, Event::DirectSent(_))));
     eprintln!("Native {size} bytes in {:?}", start.elapsed());
 }
 

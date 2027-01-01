@@ -34,7 +34,7 @@ fn copy_checked(
     }
     let meta = input.metadata()?;
     if meta.len() != bytes || meta.modified()? != modified {
-        return Err(io::Error::other("打包时文件已改变"));
+        return Err(io::Error::other("准备时文件已改变"));
     }
     Ok(())
 }
@@ -135,8 +135,124 @@ impl FolderWriter<'_> {
     }
 }
 
+// A draft and a queued transfer share the same deletion guard, even after
+// the editor, clipboard entry or original export disappears.
+pub struct Prepared(Item);
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Prepared").field(&self.0.kind).finish()
+    }
+}
+
+impl Prepared {
+    pub fn text(value: String) -> Result<Self, String> {
+        if value.trim().is_empty() {
+            return Err("文字为空".into());
+        }
+        if value.len() as u64 > MIB {
+            return Err("文本超过 1 MiB".into());
+        }
+        Ok(Self(Item::text(value, "outbound")))
+    }
+
+    pub fn summary(&self) -> String {
+        let item = &self.0;
+        let label = match &item.source {
+            Source::Text(value) => {
+                let preview: String = value.chars().take(48).collect();
+                let end = if preview.len() < value.len() {
+                    "…"
+                } else {
+                    ""
+                };
+                format!("文字「{preview}{end}」")
+            }
+            Source::File(..) => item.name.clone(),
+        };
+        format!("{label} · {} 字节", item.byte_size)
+    }
+
+    fn checked(&self) -> Result<Item, String> {
+        if let Source::File(..) = self.0.source {
+            open_source(&self.0).map_err(|e| format!("待发送文件已不可用：{e}"))?;
+        }
+        Ok(self.0.clone())
+    }
+}
+
 impl Session {
+    pub fn confirm_direct(
+        &self,
+        draft: &Prepared,
+        target: &str,
+        name: &str,
+        address: &str,
+    ) -> Result<String, String> {
+        let peer = self
+            .shared()
+            .discovery
+            .peers()
+            .into_iter()
+            .find(|p| p.id == target && p.name == name && p.addr.to_string() == address)
+            .ok_or("目标已离线或设备信息已变更，请重新选择")?;
+        self.queue_direct(peer, draft.checked()?)
+    }
+
+    pub fn confirm_public(&self, draft: &Prepared, pin: &str, url: &str) -> Result<(), String> {
+        self.publish(draft.checked()?, Some((pin, url)))
+    }
+
+    pub fn prepare_file(&self, path: PathBuf) -> Result<Prepared, String> {
+        let shared = self.shared();
+        let meta = path.metadata().map_err(|e| format!("文件不可用：{e}"))?;
+        if !meta.is_file() || meta.len() > shared.limit() {
+            return Err("请选择大小限制内的普通文件".into());
+        }
+        let suffix = path
+            .extension()
+            .map(|ext| format!(".{}", ext.to_string_lossy()))
+            .unwrap_or_default();
+        let mut output = tempfile::Builder::new()
+            .suffix(&suffix)
+            .tempfile_in(&shared.temp)
+            .map_err(|e| e.to_string())?;
+        let source = File::open(&path).map_err(|e| e.to_string())?;
+        let modified = meta.modified().map_err(|e| e.to_string())?;
+        copy_checked(source, &mut output, meta.len(), modified, &shared.shutdown)
+            .map_err(|e| format!("准备文件失败：{e}"))?;
+        let mut draft = self.prepare_temp(output.into_temp_path())?;
+        draft.0.name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Ok(draft)
+    }
+
+    pub fn prepare_temp(&self, path: tempfile::TempPath) -> Result<Prepared, String> {
+        let metadata = path.metadata().map_err(|e| e.to_string())?;
+        let size = metadata.len();
+        if size > self.shared().limit() {
+            return Err("超过单文件传输上限".into());
+        }
+        let modified = metadata.modified().map_err(|e| e.to_string())?;
+        let mut item = Item::file(
+            path.to_path_buf(),
+            image_type(&path).is_some(),
+            size,
+            modified,
+            "outbound",
+        );
+        item.temporary = Some(Arc::new(path));
+        Ok(Prepared(item))
+    }
+
     pub fn add_folder(&self, path: PathBuf) -> Result<(), String> {
+        self.add(self.prepare_folder(path)?.0)
+    }
+
+    pub fn prepare_folder(&self, path: PathBuf) -> Result<Prepared, String> {
         let name = path.file_name().ok_or("请选择文件夹")?.to_string_lossy();
         let name = fs_util::clean_name(&name);
         let shared = self.shared();
@@ -166,18 +282,9 @@ impl Session {
             folder.zip.finish().map_err(|e| e.to_string())?;
         }
         // Windows finalizes the last write timestamp when the handle closes.
-        let path = output.into_temp_path();
-        let metadata = path.metadata().map_err(|e| e.to_string())?;
-        let size = metadata.len();
-        if size > shared.limit() {
-            return Err("ZIP 超过单文件传输上限".into());
-        }
-        let modified = metadata.modified().map_err(|e| e.to_string())?;
-        let mut item = Item::file(path.to_path_buf(), false, size, modified, "outbound");
-        item.name = format!("{name}.zip");
-        self.add(item)?;
-        path.keep().map_err(|e| e.to_string())?;
-        Ok(())
+        let mut draft = self.prepare_temp(output.into_temp_path())?;
+        draft.0.name = format!("{name}.zip");
+        Ok(draft)
     }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -8,8 +9,8 @@ use std::sync::{
 use image::ImageEncoder;
 use inkcap_core::{AppConfig, LanShareConfig};
 use inkcap_platform::{ClipboardService, DefaultPlatform, PasteboardSnapshot};
-use inkcap_share::{Event, Session};
-use inkcap_ui_web::share::{ShareIpc, SharePanelHandle};
+use inkcap_share::{Event, Prepared, Session};
+use inkcap_ui_web::share::{Destination, ShareIpc, SharePanelHandle};
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
 use tao::window::WindowId;
 use tokio_util::sync::CancellationToken;
@@ -24,10 +25,11 @@ pub enum Action {
     #[cfg(feature = "clipboard")]
     Files(Vec<PathBuf>),
     Image(Screenshot),
+    Product(crate::product::Encoded),
     #[cfg(feature = "clipboard")]
     ClipboardImage(inkcap_clipboard::ClipboardImageLoader),
-    #[cfg(feature = "clipboard")]
     Text(String),
+    Prepared(u64, Result<VecDeque<Prepared>, String>),
     Ipc(u64, ShareIpc),
     Server(u64, Event),
     Added(u64, Result<(), String>, bool),
@@ -54,6 +56,8 @@ pub struct ShareController {
     cancelled: CancellationToken,
     refresh_pending: Arc<AtomicBool>,
     adding: bool,
+    revision: u64,
+    draft: Option<Draft>,
     converting: bool,
 }
 
@@ -121,6 +125,7 @@ impl ShareController {
         self.private_text_change = None;
         self.private_image_copy = false;
         self.adding = false;
+        self.draft = None;
         self.converting = false;
         self.draining = false;
         if let Some(session) = self.session.take() {
@@ -202,6 +207,7 @@ impl ShareController {
                 }
             }
             Action::Server(generation, _)
+            | Action::Prepared(generation, _)
             | Action::Added(generation, ..)
             | Action::Converted(generation, _) => {
                 if self.generation != *generation || self.session.is_none() {
@@ -227,8 +233,6 @@ impl ShareController {
                     return Err("发送目标已变更，请重新选择".into());
                 }
             }
-            #[cfg(feature = "clipboard")]
-            Action::Text(_) if self.target_unavailable => return Err("请重新选择发送目标".into()),
             _ => {}
         }
         match action {
@@ -246,14 +250,53 @@ impl ShareController {
                     proxy,
                 )?;
             }
-            Action::File(path) => self.add(Input::Files(vec![path]), proxy)?,
+            Action::File(path) => self.prepare(Input::File(path), proxy)?,
             #[cfg(feature = "clipboard")]
-            Action::Files(paths) => self.add(Input::Files(paths), proxy)?,
+            Action::Files(paths) => self.prepare(Input::Files(paths), proxy)?,
+            Action::Text(text) => self.prepare(Input::Text(text), proxy)?,
             #[cfg(feature = "clipboard")]
-            Action::Text(text) => session.add_text(text)?,
-            #[cfg(feature = "clipboard")]
-            Action::ClipboardImage(loader) => self.add(Input::Stored(loader), proxy)?,
-            Action::Image(image) => self.add(Input::Pixels(image), proxy)?,
+            Action::ClipboardImage(loader) => self.prepare(Input::Stored(loader), proxy)?,
+            Action::Image(image) => self.prepare(Input::Pixels(image), proxy)?,
+            Action::Product(file) => self.prepare(Input::Encoded(file), proxy)?,
+            Action::Prepared(_, result) => {
+                self.adding = false;
+                self.revision += 1;
+                match result {
+                    Ok(items) => {
+                        self.draft = Some(Draft {
+                            items,
+                            ..Draft::default()
+                        })
+                    }
+                    Err(reason) => {
+                        self.draft = None;
+                        self.refresh();
+                        return Err(reason);
+                    }
+                }
+                self.refresh();
+            }
+            Action::Ipc(_, ShareIpc::DiscardSend { revision }) => {
+                if self.ready(revision) {
+                    self.draft = None;
+                    self.refresh();
+                }
+            }
+            Action::Ipc(
+                _,
+                ShareIpc::ConfirmSend {
+                    revision,
+                    destination,
+                },
+            ) => {
+                if !self.ready(revision) {
+                    return Err("待发送内容已变更或正在发送".into());
+                }
+                if self.target_unavailable || !matches_target(&destination, session.target()) {
+                    return Err("请重新选择发送目标".into());
+                }
+                return self.advance(destination);
+            }
             Action::Converted(_, result) => {
                 self.converting = false;
                 result?;
@@ -293,8 +336,20 @@ impl ShareController {
                     let _ = sender.send(accepted);
                 }
             }
-            Action::Server(_, Event::DirectSent) => return Ok(Effect::Feedback("直传完成")),
-            Action::Server(_, Event::DirectError(message)) => return Err(message),
+            Action::Server(_, Event::DirectSent(id)) => {
+                if let Some(draft) = self.draft.as_mut().filter(|d| d.owns(&id)) {
+                    draft.items.pop_front();
+                    let (_, destination) = draft.active.take().unwrap();
+                    return self.advance(destination);
+                }
+                return Ok(Effect::Feedback("直传完成"));
+            }
+            Action::Server(_, Event::DirectError(id, message)) => {
+                if self.draft.as_ref().is_some_and(|d| d.owns(&id)) {
+                    self.failed(&message);
+                }
+                return Err(message);
+            }
             Action::Server(_, Event::Stopped) => self.stop(),
             Action::Server(_, Event::Progress) => {
                 if let Some(panel) = &self.panel {
@@ -303,9 +358,7 @@ impl ShareController {
             }
             Action::Ipc(_, ShareIpc::Ready) | Action::Server(_, Event::Changed) => {
                 self.refresh_pending.store(false, Ordering::Release);
-                if let Some(panel) = &self.panel {
-                    panel.update(&session.snapshot());
-                }
+                self.refresh();
             }
             Action::Server(_, Event::Received(id)) => {
                 let private = session.is_private(&id);
@@ -337,16 +390,18 @@ impl ShareController {
             }
             Action::Ipc(_, ShareIpc::SwitchIp { value }) => {
                 if let Err(message) = session.rebind(value) {
-                    if let Some(panel) = &self.panel {
-                        panel.update(&session.snapshot());
-                    }
+                    self.refresh();
                     return Err(message);
                 }
             }
             Action::Ipc(_, ShareIpc::Close) => self.request_close(),
             Action::Ipc(_, ShareIpc::Stop) => self.stop(),
             Action::Ipc(_, ShareIpc::Drain) => {
-                session.drain();
+                // Draining shuts down discovery. Keep it alive until the last
+                // confirmed file has been queued and acknowledged.
+                if !self.draft.as_ref().is_some_and(|d| d.active.is_some()) {
+                    session.drain();
+                }
                 self.draining = true;
                 self.hide();
             }
@@ -458,6 +513,80 @@ impl ShareController {
         Ok(Effect::None)
     }
 
+    fn refresh(&self) {
+        if let (Some(panel), Some(session)) = (&self.panel, &self.session) {
+            let mut state = session.snapshot();
+            if let Some(draft) = &self.draft {
+                state["draft"] = serde_json::json!({
+                    "revision": self.revision,
+                    "summary": draft.items.iter().map(Prepared::summary).collect::<Vec<_>>(),
+                    "active": draft.active.as_ref().map(|(id, _)| id),
+                    "error": draft.error,
+                });
+            }
+            panel.update(&state);
+        }
+    }
+
+    fn ready(&self, revision: u64) -> bool {
+        self.revision == revision
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|d| !d.items.is_empty() && d.active.is_none())
+    }
+
+    fn prepare(&mut self, input: Input, proxy: &EventLoopProxy<AppEvent>) -> Result<(), String> {
+        if self.adding || self.draft.is_some() {
+            return Err("请先处理上一批待发送内容".into());
+        }
+        let session = self.session.clone().ok_or("会话已关闭")?;
+        self.adding = true;
+        self.draft = Some(Draft::default());
+        self.refresh();
+        let generation = self.generation;
+        let proxy = proxy.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = input.prepare(&session);
+            let _ = proxy.send_event(AppEvent::Share(Action::Prepared(generation, result)));
+        });
+        Ok(())
+    }
+
+    fn failed(&mut self, reason: &str) {
+        self.draining = false;
+        self.revision += 1;
+        if let Some(draft) = &mut self.draft {
+            draft.active = None;
+            draft.error = reason.into();
+        }
+        self.refresh();
+    }
+
+    fn advance(&mut self, destination: Destination) -> Result<Effect, String> {
+        let session = self.session.as_ref().ok_or("会话已关闭")?;
+        let draft = self.draft.as_mut().ok_or("没有待发送内容")?;
+        match draft.send(session, destination) {
+            Ok(()) if draft.items.is_empty() => {
+                self.draft = None;
+                if self.draining {
+                    session.drain();
+                }
+                self.refresh();
+                Ok(Effect::Feedback("发送完成"))
+            }
+            Ok(()) => {
+                self.revision += 1;
+                self.refresh();
+                Ok(Effect::None)
+            }
+            Err(message) => {
+                self.failed(&message);
+                Err(message)
+            }
+        }
+    }
+
     fn add(&mut self, input: Input, proxy: &EventLoopProxy<AppEvent>) -> Result<(), String> {
         if matches!(&input, Input::Files(paths) if paths.is_empty()) {
             return Ok(());
@@ -567,7 +696,47 @@ fn copy_item_text(text: &str, private: bool) -> Result<Option<i64>, String> {
     Ok(private.then(inkcap_platform::pasteboard_change_count))
 }
 
+#[derive(Default)]
+struct Draft {
+    items: VecDeque<Prepared>,
+    active: Option<(String, Destination)>,
+    error: String,
+}
+
+fn matches_target(destination: &Destination, target: &str) -> bool {
+    match destination {
+        Destination::Peer { id, .. } => !id.is_empty() && id == target,
+        Destination::Session { .. } => target.is_empty(),
+    }
+}
+
+impl Draft {
+    fn owns(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|(task, _)| task == id)
+    }
+
+    fn send(&mut self, session: &Session, destination: Destination) -> Result<(), String> {
+        self.error.clear();
+        while let Some(item) = self.items.front() {
+            match &destination {
+                Destination::Peer { id, name, addr } => {
+                    let task = session.confirm_direct(item, id, name, addr)?;
+                    self.active = Some((task, destination));
+                    break;
+                }
+                Destination::Session { pin, url } => {
+                    session.confirm_public(item, pin, url)?;
+                    self.items.pop_front();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 enum Input {
+    File(PathBuf),
+    Text(String),
     Paste,
     QuickPaste {
         change: i64,
@@ -576,11 +745,36 @@ enum Input {
     Files(Vec<PathBuf>),
     #[cfg(feature = "clipboard")]
     Stored(inkcap_clipboard::ClipboardImageLoader),
+    Encoded(crate::product::Encoded),
     Pixels(Screenshot),
     Png(Vec<u8>),
 }
 
 impl Input {
+    fn prepare(self, session: &Session) -> Result<VecDeque<Prepared>, String> {
+        let item = match self {
+            Self::Text(value) => Prepared::text(value)?,
+            Self::File(path) => session.prepare_file(path)?,
+            Self::Files(paths) => {
+                if paths.is_empty() {
+                    return Err("文件列表为空".into());
+                }
+                return paths
+                    .into_iter()
+                    .map(|path| {
+                        if path.is_dir() {
+                            session.prepare_folder(path)
+                        } else {
+                            session.prepare_file(path)
+                        }
+                    })
+                    .collect();
+            }
+            image => session.prepare_temp(image.save(&session.temp_dir())?)?,
+        };
+        Ok(VecDeque::from([item]))
+    }
+
     fn publish(self, session: &Session, cancelled: &CancellationToken) -> Result<(), String> {
         if cancelled.is_cancelled() {
             return Ok(());
@@ -645,9 +839,17 @@ impl Input {
     }
 
     fn save(self, dir: &Path) -> Result<tempfile::TempPath, String> {
+        let prefix = match &self {
+            Self::Pixels(image) => format!("Inkcap-{}x{}-", image.width, image.height),
+            _ => "Inkcap-".to_owned(),
+        };
+        let suffix = match &self {
+            Self::Encoded(file) if file.ext == "jpg" => ".jpg",
+            _ => ".png",
+        };
         let file = tempfile::Builder::new()
-            .prefix("Inkcap-")
-            .suffix(".png")
+            .prefix(&prefix)
+            .suffix(suffix)
             .tempfile_in(dir)
             .map_err(|e| e.to_string())?;
         let (mut output, path) = file.into_parts();
@@ -656,6 +858,9 @@ impl Input {
             Self::Stored(loader) => {
                 drop(output);
                 loader.copy_image_png_to(&path).map_err(|e| e.to_string())?;
+            }
+            Self::Encoded(file) => {
+                output.write_all(&file.bytes).and_then(|_| output.sync_all()).map_err(|e| e.to_string())?;
             }
             Self::Png(bytes) => output.write_all(&bytes).map_err(|e| e.to_string())?,
             Self::Pixels(image) => {
@@ -693,6 +898,38 @@ pub fn load_image(path: &Path, cancelled: &CancellationToken) -> Option<Screensh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_rejects_stale_clicks_and_unrelated_completions() {
+        let peer = Destination::Peer {
+            id: "pc".into(),
+            name: "电脑".into(),
+            addr: "127.0.0.1:80".into(),
+        };
+        assert!(matches_target(&peer, "pc"));
+        assert!(!matches_target(&peer, ""));
+        assert!(!matches_target(&peer, "other"));
+        let mut controller = ShareController {
+            revision: 3,
+            draft: Some(Draft {
+                items: VecDeque::from([Prepared::text("当前内容".into()).unwrap()]),
+                active: Some(("job".into(), peer)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!controller.ready(3));
+        assert!(!controller.draft.as_ref().unwrap().owns("older"));
+        controller.hide();
+        controller.failed("已拒收");
+        assert!(!controller.ready(3));
+        assert!(controller.ready(4));
+        assert!(controller.draft.as_ref().unwrap().items[0]
+            .summary()
+            .contains("当前内容"));
+        controller.stop();
+        assert!(!controller.ready(4));
+    }
 
     #[test]
     fn hiding_drops_panel_work_but_allows_folder_transfers_to_finish() {
@@ -756,6 +993,32 @@ mod tests {
         assert_eq!(first.extension().unwrap(), "svg");
         assert_eq!(std::fs::read_to_string(first).unwrap(), "<svg/>");
         assert_eq!(std::fs::read_to_string(second).unwrap(), "<svg></svg>");
+    }
+
+    #[test]
+    fn editor_files_use_the_saved_bytes_in_the_session_directory() {
+        use crate::product::{prepare, Crop, Format, Settings};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.general.save_dir = root.path().to_string_lossy().into_owned();
+        config.general.downscale_retina_1x = true;
+        for format in [Format::Png, Format::Jpeg(500_000)] {
+            let settings = Settings {
+                crop: Crop { x: 2, y: 5, w: 40, h: 20 },
+                size: (32, 16),
+                format,
+            };
+            let source = Screenshot::new([50, 90, 180, 255].repeat(80 * 40), 80, 40, 2.);
+            let product = prepare(source, Default::default(), Some(settings), &config, &CancellationToken::new()).unwrap();
+            let saved = product.save(&config, 1).unwrap();
+            let session = Input::Encoded(product.file.clone()).save(root.path()).unwrap();
+            assert_eq!(session.extension(), saved.extension());
+            assert_eq!(std::fs::read(&session).unwrap(), std::fs::read(&saved).unwrap());
+            assert_eq!(std::fs::read(&saved).unwrap(), *product.file.bytes);
+            let loaded = load_image(&session, &CancellationToken::new()).unwrap();
+            assert_eq!((loaded.width, loaded.height), (32, 16));
+            assert_eq!(loaded.rgba, product.image.rgba);
+        }
     }
 
     #[test]

@@ -10,9 +10,30 @@ use tao::window::{Window, WindowBuilder, WindowId};
 use wry::{DragDropEvent, WebView, WebViewBuilder};
 
 #[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Destination {
+    Peer {
+        id: String,
+        name: String,
+        addr: String,
+    },
+    Session {
+        pin: String,
+        url: String,
+    },
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ShareIpc {
     Ready,
+    ConfirmSend {
+        revision: u64,
+        destination: Destination,
+    },
+    DiscardSend {
+        revision: u64,
+    },
     Rotate,
     Stop,
     Drain,

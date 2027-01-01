@@ -15,6 +15,8 @@ const MIN_HEIGHT: f64 = 164.0;
 pub enum TextPinIpc {
     Close,
     Copy { text: String },
+    #[cfg(feature = "lan-share")]
+    Share { text: String },
     Ask { text: String },
     SaveText { text: String },
     SaveImage { png: String },
@@ -52,7 +54,17 @@ impl TextPin {
         let window = Rc::new(window);
         let host = Rc::downgrade(&window);
         let drag = Drag::default();
-        let view = WebViewBuilder::new()
+        let view = WebViewBuilder::new();
+        #[cfg(feature = "lan-share")]
+        let view = view.with_initialization_script(r#"
+            window.addEventListener('DOMContentLoaded', () => {
+                const share = document.createElement('button');
+                share.textContent = '局域网互传全文…';
+                share.onclick = () => post('share', {text:current()});
+                byId('save').after(share);
+            });
+        "#);
+        let view = view
             .with_transparent(true)
             .with_accept_first_mouse(true)
             .with_initialization_script(initialization(&text)?)
@@ -204,6 +216,15 @@ mod tests {
         );
         assert_eq!(resize_axis(20., 200., -90., false, true, 164.), (20., 164.));
         assert_eq!(resize_axis(20., 200., 90., false, false, 164.), (20., 200.));
+    }
+
+    #[test]
+    fn sharing_current_text_requires_lan_share() {
+        let message = serde_json::from_str::<TextPinIpc>(r#"{"action":"share","text":"编辑后全文"}"#);
+        #[cfg(feature = "lan-share")]
+        assert_eq!(message.unwrap(), TextPinIpc::Share { text: "编辑后全文".into() });
+        #[cfg(not(feature = "lan-share"))]
+        assert!(message.is_err());
     }
 
     #[test]

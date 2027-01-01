@@ -431,6 +431,14 @@ fn main() {
                                 jobs.load(&config, action, ImageSource::History(entry));
                             }
                         } else if let Some(pin_id) = pins.active_menu_pin {
+                            #[cfg(feature = "lan-share")]
+                            if other == pin_manager::PIN_CTX_SHARE {
+                                if let Some(pin) = pins.find_by_id(pin_id) {
+                                    let image = Screenshot::new(pin.rgba.clone(), pin.width, pin.height, pin.image_scale);
+                                    let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::Image(image)));
+                                }
+                                return;
+                            }
                             if let Some(message) = handle_pin_context_action(
                                 other,
                                 pin_id,
@@ -753,6 +761,10 @@ fn main() {
                         if copied(platform.write_text(&text)) {
                             feedback = Feedback::show(elwt, &text_renderer, "文字已复制");
                         }
+                    }
+                    #[cfg(feature = "lan-share")]
+                    TextPinIpc::Share { text } => {
+                        let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::Text(text)));
                     }
                     TextPinIpc::Ask { text } => {
                         let _ = proxy.send_event(AppEvent::OpenAiText(text));
