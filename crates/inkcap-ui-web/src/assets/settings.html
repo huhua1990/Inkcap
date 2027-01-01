@@ -106,6 +106,9 @@
   .group .form-row + .form-row { border-top: 1px solid var(--sep); }
   .group .form-row.note { border: none; padding: 0 0 9px; min-height: 0; }
   .group .form-row.note .help-note { margin-top: -3px; }
+  /* lan-share */
+  #pane-lan-share .form-row:not(.note) { min-height: 39px; padding: 5px 0; }
+  /* end */
   .fr > .chk:only-child .box {
     width: 31px; height: 18px; border-radius: 10px;
     display: flex; align-items: center; padding: 2px; border: none;
@@ -445,6 +448,7 @@
       </div>
       <div class="prov-grid" id="provGrid"></div>
       <section class="group">
+        <div id="aiTextHotkey" class="form-row"></div>
         <div class="form-row"><div class="fl">Base URL</div><div class="fr"><input class="mac-in mono" id="provUrl" style="width:100%" /></div></div>
         <div class="form-row"><div class="fl">模型名称</div><div class="fr"><input class="mac-in mono" id="provModel" style="width:100%" /></div></div>
         <div class="form-row"><div class="fl">API Key</div><div class="fr"><input class="mac-in mono" id="provKey" type="password" style="width:100%" placeholder="留空保持不变" /></div></div>
@@ -1044,6 +1048,10 @@
     }
   }, true);
 
+  function defaultAiTextHotkey() {
+    return isMac ? "Control+Alt+Super+T" : "Control+Alt+T";
+  }
+
   function renderHotkeys() {
     const defs = [
       ["fullscreen", "全屏截图"],
@@ -1082,6 +1090,21 @@
               </span>
             </button>
           </div>`;
+    }
+    const aiRow = document.getElementById("aiTextHotkey");
+    aiRow.innerHTML = hotkeyControls("ai_text", "AI 文本处理快捷键");
+    if (!cfg.hotkeys.ai_text && recKey !== "ai_text") {
+      const restore = document.createElement("button");
+      restore.className = "soft-btn";
+      restore.textContent = "默认";
+      restore.title = "使用默认键 " + fmtHotkey(defaultAiTextHotkey());
+      restore.onclick = () => {
+        cfg.hotkeys.ai_text = defaultAiTextHotkey();
+        renderHotkeys();
+        commitCfg("快捷键已更新");
+      };
+      aiRow.lastElementChild.classList.add("fr");
+      aiRow.lastElementChild.append(restore);
     }
     document.getElementById("hkCard").innerHTML = defs.map(([key, label]) =>
       `<div class="hk-row">${hotkeyControls(key, label)}</div>`
@@ -1346,7 +1369,7 @@
     cfg.hotkeys.capture = isMac ? "Alt+Super+A" : "Control+Shift+A";
     cfg.hotkeys.repeat_area = "";
     cfg.hotkeys.active_window = "";
-    cfg.hotkeys.ai_text = "";
+    cfg.hotkeys.ai_text = defaultAiTextHotkey();
     cfg.hotkeys.pin_clipboard = "F3";
     cfg.hotkeys.delay_capture = "";
     cfg.hotkeys.instant_ocr = isMac ? "Control+Alt+Super+O" : "Control+Alt+O";

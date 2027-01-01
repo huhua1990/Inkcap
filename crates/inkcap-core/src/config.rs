@@ -20,6 +20,14 @@ fn default_fullscreen_hotkey() -> String {
     }
 }
 
+fn default_ai_text_hotkey() -> String {
+    if cfg!(target_os = "macos") {
+        "Control+Alt+Super+T".to_string()
+    } else {
+        "Control+Alt+T".to_string()
+    }
+}
+
 fn default_instant_ocr_hotkey() -> String {
     if cfg!(target_os = "macos") {
         "Control+Alt+Super+O".to_string()
@@ -250,7 +258,7 @@ pub struct HotkeyConfig {
     pub delay_capture: String,
     #[serde(default = "default_instant_ocr_hotkey")]
     pub instant_ocr: String,
-    #[serde(default)]
+    #[serde(default = "default_ai_text_hotkey")]
     pub ai_text: String,
     pub record: String,
 }
@@ -417,7 +425,7 @@ impl Default for AppConfig {
                 pin_clipboard: "F3".to_string(),
                 delay_capture: String::new(),
                 instant_ocr: default_instant_ocr_hotkey(),
-                ai_text: String::new(),
+                ai_text: default_ai_text_hotkey(),
                 record: if cfg!(target_os = "macos") {
                     "Alt+Super+R".to_string()
                 } else {
@@ -683,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_preferences_leave_ai_shortcut_and_ocr_search_opt_in() {
+    fn missing_ai_shortcut_uses_default_and_ocr_search_stays_opt_in() {
         let mut legacy = toml::Table::try_from(AppConfig::default()).unwrap();
         legacy["hotkeys"].as_table_mut().unwrap().remove("ai_text");
         #[cfg(feature = "clipboard")]
@@ -693,9 +701,20 @@ mod tests {
             clipboard.remove("ocr_search_prompted");
         }
         let config: AppConfig = legacy.try_into().unwrap();
-        assert!(config.hotkeys.ai_text.is_empty());
+        assert_eq!(config.hotkeys.ai_text, default_ai_text_hotkey());
         #[cfg(feature = "clipboard")]
         assert!(!config.clipboard.ocr_search_enabled && !config.clipboard.ocr_search_prompted);
+    }
+
+    #[test]
+    fn ai_shortcut_preserves_cleared_and_custom_bindings() {
+        let mut hotkeys = AppConfig::default().hotkeys;
+        assert_eq!(hotkeys.ai_text, default_ai_text_hotkey());
+        for spec in ["", "Alt+F8"] {
+            hotkeys.ai_text = spec.to_string();
+            let saved = toml::to_string(&hotkeys).unwrap();
+            assert_eq!(toml::from_str::<HotkeyConfig>(&saved).unwrap().ai_text, spec);
+        }
     }
 
     #[test]

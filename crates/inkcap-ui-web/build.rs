@@ -12,7 +12,7 @@ fn main() {
             "<!-- clipboard -->" | "// clipboard" | "/* clipboard */" => {
                 assert!(block.replace(cfg!(feature = "clipboard")).is_none());
             }
-            "<!-- lan-share -->" | "// lan-share" => {
+            "<!-- lan-share -->" | "// lan-share" | "/* lan-share */" => {
                 assert!(block.replace(cfg!(feature = "lan-share")).is_none());
             }
             "<!-- end -->" | "// end" | "/* end */" => assert!(block.take().is_some()),
