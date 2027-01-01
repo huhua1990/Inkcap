@@ -13,9 +13,7 @@ default = []
 full = ["clipboard", "lan-share"]
 lan-share = [
     "dep:inkcap-share",
-    "dep:tempfile",
     "dep:serde_json",
-    "dep:image",
     "inkcap-core/lan-share",
     "inkcap-platform/lan-share",
     "inkcap-render/lan-share",
@@ -30,9 +28,9 @@ clipboard = [
 ]
 
 [dependencies]
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 inkcap-share = { workspace = true, optional = true }
-image = { workspace = true, optional = true }
+image.workspace = true
 base64.workspace = true
 inkcap-core.workspace = true
 inkcap-clipboard = { workspace = true, optional = true }

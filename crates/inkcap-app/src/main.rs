@@ -8,6 +8,7 @@ mod ai_session;
 mod recording;
 mod settings;
 mod editor_window;
+mod product;
 mod feedback;
 mod hotkeys;
 mod image_jobs;
