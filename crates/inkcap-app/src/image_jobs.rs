@@ -211,10 +211,50 @@ impl Saves {
 }
 
 #[derive(Debug)]
+pub struct OcrResult {
+    pub original: String,
+    joined: Option<String>,
+}
+
+impl OcrResult {
+    fn new(original: String, join_lines: bool) -> Self {
+        // Keep the V1.8 clipboard and search representation separate from the preview.
+        let joined = join_lines.then(|| {
+            original
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        Self { original, joined }
+    }
+
+    pub fn quick_text(&self) -> &str {
+        self.joined.as_deref().unwrap_or(&self.original)
+    }
+
+    pub fn into_quick_text(self) -> String {
+        self.joined.unwrap_or(self.original)
+    }
+}
+
+#[test]
+fn ocr_quick_copy_keeps_original_for_preview() {
+    let raw = "  中文\r\n\r\n    ID 0004  ";
+    for (join, expected) in [(false, raw), (true, "中文 ID 0004")] {
+        let result = OcrResult::new(raw.into(), join);
+        assert_eq!(result.quick_text(), expected);
+        assert_eq!(result.original, raw);
+        assert_eq!(result.into_quick_text(), expected);
+    }
+}
+
+#[derive(Debug)]
 pub enum ImageResult {
     #[cfg(feature = "lan-share")]
     Edit(Screenshot),
-    Ocr(String),
+    Ocr(OcrResult),
     Copy(Screenshot),
     Pin(Screenshot),
     Vision(PreparedImage, String),
@@ -389,8 +429,8 @@ impl ImageJobs {
                     #[cfg(feature = "lan-share")]
                     ImageAction::Edit => Ok(ImageResult::Edit(image)),
                     ImageAction::Ocr => DefaultPlatform::default()
-                        .recognize_text_with_options(rgba, width, height, &language, join_lines)
-                        .map(ImageResult::Ocr)
+                        .recognize_text_with_options(rgba, width, height, &language, false)
+                        .map(|raw| ImageResult::Ocr(OcrResult::new(raw, join_lines)))
                         .map_err(|e| e.to_string()),
                     ImageAction::Vision(preset) => {
                         prepare_vision_image(rgba, width, height, max_edge, quality, png)

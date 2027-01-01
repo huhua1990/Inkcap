@@ -645,6 +645,10 @@ impl ClipboardController {
         if !copy {
             return false;
         }
+        self.copy_ocr(text)
+    }
+
+    pub fn copy_ocr(&self, text: &str) -> bool {
         let cc = write_pasteboard_text(text);
         if cc < 0 {
             inkcap_platform::show_error("识别文字复制失败");

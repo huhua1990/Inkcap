@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>OCR 离线整理</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+  body { box-sizing: border-box; height: 100vh; margin: 0; padding: 16px;
+         display: flex; flex-direction: column; gap: 12px; background: Canvas; color: CanvasText; }
+  nav, footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button, textarea { color: inherit; border: 1px solid #8886; border-radius: 7px; }
+  button { font: inherit; padding: 6px 10px; background: #8881; cursor: pointer; }
+  button:hover:enabled { background: #8883; }
+  button:disabled { opacity: .5; cursor: default; }
+  #restore, #selection { margin-left: auto; }
+  #all { background: #1863cf; color: white; }
+  #all:hover { background: #1052b3; }
+  textarea { flex: 1; min-height: 48px; resize: none; background: #8881;
+             font: 15px/1.65 ui-monospace, monospace; padding: 12px; tab-size: 4; }
+  output { font-size: 13px; }
+</style>
+<nav aria-label="整理全文">
+  <button id="merge">合并断行</button>
+  <button id="clean">清理空格</button>
+  <button id="urls">提取网址</button>
+  <button id="numbers">提取数字</button>
+  <button id="restore" disabled>恢复原文</button>
+</nav>
+<textarea id="preview" readonly spellcheck="false" aria-label="OCR 预览"></textarea>
+<output id="status" aria-live="polite">识别原文</output>
+<footer>
+  <button id="ask">AI 处理</button>
+  <button id="selection" disabled>复制选区</button>
+  <button id="all">复制全文</button>
+</footer>
+<script>
+  const byId = id => document.getElementById(id);
+  const preview = byId('preview');
+  const original = window.ocrOriginal;
+  let current = original;
+  preview.value = current;
+
+  function mergeLines(text) {
+    const lines = text.split(/\r\n?|\n/);
+    const result = [lines[0]];
+    for (let i = 1; i < lines.length; i++) {
+      const previous = lines[i - 1];
+      const next = lines[i];
+      // Keep paragraph boundaries and both sides of indented lines.
+      if (!previous || !next || /^\s/u.test(previous) || /^\s/u.test(next)) {
+        result.push('\n', next);
+        continue;
+      }
+      const space = /[\p{L}\p{N},.;:!?]$/u.test(previous) && /^[\p{L}\p{N}]/u.test(next)
+        && !/\p{Script=Han}$/u.test(previous) && !/^\p{Script=Han}/u.test(next);
+      result.push(space ? ' ' : '', next);
+    }
+    return result.join('');
+  }
+
+  function cleanSpaces(text) {
+    return text.split(/\r\n?|\n/).map(line => {
+      const indent = line.match(/^\s*/u)[0];
+      const body = line.slice(indent.length).trimEnd().replace(/\s+/gu, ' ')
+        .replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu, '$1');
+      return body ? indent + body : '';
+    }).join('\n');
+  }
+
+  function extractUrls(text) {
+    const matches = text.match(/(?:https?:\/\/|www\.)[^\s<>"'，。！？；：、（）【】「」“”]+/giu) || [];
+    return matches.map(value => value.replace(/[.,!?;:]+$/, ''))
+      .map(value => value.includes('(') ? value : value.replace(/\)+$/, ''))
+      .filter(value => {
+        try {
+          const url = new URL(/^www\./i.test(value) ? 'https://' + value : value);
+          return !!url.hostname && url.hostname !== 'www.';
+        } catch {
+          return false;
+        }
+      }).join('\n');
+  }
+
+  function show(message) {
+    byId('status').textContent = message;
+  }
+
+  function updateSelection() {
+    byId('selection').disabled = preview.selectionStart === preview.selectionEnd;
+  }
+
+  function apply(text, emptyMessage) {
+    if (!text) {
+      show(emptyMessage);
+      return;
+    }
+    current = text;
+    preview.value = text;
+    preview.setSelectionRange(0, 0);
+    preview.scrollTop = 0;
+    updateSelection();
+    byId('restore').disabled = current === original;
+    show(current === original ? '识别原文' : '整理预览');
+  }
+
+  byId('merge').onclick = () => apply(mergeLines(current));
+  byId('clean').onclick = () => apply(cleanSpaces(current));
+  byId('urls').onclick = () => apply(extractUrls(current), '未找到网址，已保留当前内容');
+  byId('numbers').onclick = () => apply((current.match(/\p{Nd}+/gu) || []).join('\n'),
+    '未找到数字，已保留当前内容');
+  byId('restore').onclick = () => apply(original);
+
+  function selected() {
+    return preview.value.slice(preview.selectionStart, preview.selectionEnd);
+  }
+
+  function send(action, text) {
+    window.ipc.postMessage(JSON.stringify({ action, text }));
+  }
+
+  preview.onselect = updateSelection;
+  document.addEventListener('selectionchange', updateSelection);
+  byId('selection').onclick = () => {
+    const text = selected();
+    if (text) send('copy', text);
+  };
+  byId('all').onclick = () => send('copy', current);
+  byId('ask').onclick = () => send('ask', selected() || current);
+  window.copyResult = success => show(success ? '已复制' : '复制失败，请重试');
+  document.addEventListener('copy', event => {
+    event.preventDefault();
+    if (selected()) send('copy', selected());
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') send('close');
+    if (event.metaKey || event.ctrlKey) {
+      if (event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        preview.focus();
+        preview.select();
+      } else if (event.key.toLowerCase() === 'c' && selected()) {
+        event.preventDefault();
+        send('copy', selected());
+      }
+    }
+  });
+</script>
+</html>

@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ai_session::{cancel_ai, open_ai, spawn_ai_request, AiContextState, AiInput};
+use inkcap_ui_web::ocr::{OcrIpc, OcrPanel};
 use inkcap_ui_web::text_pin::{TextPin, TextPinIpc};
 use recording::spawn_recorder_subprocess;
 use settings::{Change, Saved, SettingsWriter};
@@ -101,6 +102,7 @@ enum AppEvent {
         result: Result<ImageResult, String>,
     },
     AiIpc(CancellationToken, AiPopoverIpc),
+    OcrPanel(WindowId, OcrIpc),
     OpenAiText(String),
     OpenTextPin(String),
     TextPin(WindowId, TextPinIpc),
@@ -241,6 +243,7 @@ fn main() {
     let mut modifiers = ModifiersState::default();
     let mut jobs = ImageJobs::new(rt.handle().clone(), proxy.clone());
     let mut quitting = false;
+    let mut ocr_panel: Option<OcrPanel> = None;
     let mut feedback: Option<Feedback> = None;
 
     info!("Inkcap started in menu-bar accessory mode");
@@ -676,19 +679,20 @@ fn main() {
                             feedback = Feedback::show(elwt, &text_renderer, "图片已复制");
                         }
                     }
-                    Ok(ImageResult::Ocr(text)) => {
+                    Ok(ImageResult::Ocr(result)) => {
+                        let text = result.quick_text();
                         if text.trim().is_empty() {
                             feedback = Feedback::show(elwt, &text_renderer, "未识别到文字");
                             return;
                         }
                         #[cfg(feature = "clipboard")]
                         if let Some(image) = loader {
-                            let did_copy = clipboard_ctrl.associate_ocr(image.id(), &text, !changed);
-                            feedback = Feedback::show_ocr(elwt, &text_renderer, text, did_copy);
+                            let did_copy = clipboard_ctrl.associate_ocr(image.id(), text, !changed);
+                            feedback = Feedback::show_ocr(elwt, &text_renderer, result, did_copy);
                             return;
                         }
-                        let did_copy = !changed && copied(platform.write_text(&text));
-                        feedback = Feedback::show_ocr(elwt, &text_renderer, text, did_copy);
+                        let did_copy = !changed && copied(platform.write_text(text));
+                        feedback = Feedback::show_ocr(elwt, &text_renderer, result, did_copy);
                     }
                     Ok(ImageResult::Vision(prepared, preset)) => {
                         open_ai(&config, &proxy, elwt, &mut ai_popover, &mut ai_state,
@@ -705,6 +709,22 @@ fn main() {
             Event::UserEvent(AppEvent::WindowsEnumerated(id, wins)) => {
                 if let Some(ov) = overlay.as_mut().filter(|ov| ov.index_for_window(id).is_some()) {
                     ov.apply_window_list(wins);
+                }
+            }
+            Event::UserEvent(AppEvent::OcrPanel(id, action)) => {
+                let Some(panel) = ocr_panel.as_ref().filter(|p| p.id() == id) else { return };
+                match action {
+                    OcrIpc::Close => ocr_panel = None,
+                    OcrIpc::Copy { text } => {
+                        #[cfg(feature = "clipboard")]
+                        let success = clipboard_ctrl.copy_ocr(&text);
+                        #[cfg(not(feature = "clipboard"))]
+                        let success = copied(platform.write_text(&text));
+                        panel.copy_result(success);
+                    }
+                    OcrIpc::Ask { text } => {
+                        let _ = proxy.send_event(AppEvent::OpenAiText(text));
+                    }
                 }
             }
             Event::UserEvent(AppEvent::OpenAiText(text)) => {
@@ -1139,12 +1159,33 @@ fn main() {
                     }
                     return;
                 }
+                if ocr_panel.as_ref().is_some_and(|p| p.id() == window_id) {
+                    if matches!(event, WindowEvent::CloseRequested) {
+                        ocr_panel = None;
+                    }
+                    return;
+                }
                 if let Some(f) = feedback.as_mut().filter(|f| f.window_id() == window_id) {
-                    if matches!(event, WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. }) {
-                        if let Some(text) = f.ocr_text.take() {
+                    match event {
+                        WindowEvent::CursorMoved { position, .. } => f.cursor_moved(position.x),
+                        WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                            let Some(result) = f.ocr.take() else { return };
+                            let ask = f.over_ai;
                             feedback = None;
-                            let _ = proxy.send_event(AppEvent::OpenAiText(text));
+                            if ask {
+                                let _ = proxy.send_event(AppEvent::OpenAiText(result.into_quick_text()));
+                                return;
+                            }
+                            ensure_edit_menu(true);
+                            let sender = proxy.clone();
+                            match OcrPanel::open(elwt, &result.original, move |id, action| {
+                                let _ = sender.send_event(AppEvent::OcrPanel(id, action));
+                            }) {
+                                Ok(panel) => ocr_panel = Some(panel),
+                                Err(err) => inkcap_platform::show_error(&format!("整理文字打开失败：{err}")),
+                            }
                         }
+                        _ => {}
                     }
                     return;
                 }

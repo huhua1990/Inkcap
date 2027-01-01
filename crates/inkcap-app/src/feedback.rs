@@ -8,16 +8,22 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder, WindowId};
 
-/// Keep only the small rendered message alive until its deadline.
+use crate::image_jobs::OcrResult;
 pub struct Feedback {
     window: Rc<Window>,
     surface: Surface<Rc<Window>, Rc<Window>>,
     pixels: Vec<u8>,
     pub expires: Instant,
-    pub ocr_text: Option<String>,
+    pub ocr: Option<OcrResult>,
+    ai_start: f64,
+    pub over_ai: bool,
 }
 
 impl Feedback {
+    pub fn cursor_moved(&mut self, x: f64) {
+        self.over_ai = x / self.window.scale_factor() >= self.ai_start;
+    }
+
     pub fn show<T: 'static>(
         target: &EventLoopWindowTarget<T>,
         text: &TextRenderer,
@@ -29,11 +35,11 @@ impl Feedback {
     pub fn show_ocr<T: 'static>(
         target: &EventLoopWindowTarget<T>,
         text: &TextRenderer,
-        result: String,
+        result: OcrResult,
         copied: bool,
     ) -> Option<Self> {
         let status = if copied { "已复制" } else { "已识别" };
-        let message = format!("{status} {} 个字符   ·   AI 处理 ›", result.chars().count());
+        let message = format!("{status} {} 个字符   ·   整理文字 ›   |   AI 处理 ›", result.quick_text().chars().count());
         Self::build(target, text, &message, Some(result))
     }
 
@@ -41,9 +47,9 @@ impl Feedback {
         target: &EventLoopWindowTarget<T>,
         text: &TextRenderer,
         message: &str,
-        ocr_text: Option<String>,
+        ocr: Option<OcrResult>,
     ) -> Option<Self> {
-        let interactive = ocr_text.is_some();
+        let interactive = ocr.is_some();
         let monitor = target.primary_monitor()?;
         let scale = monitor.scale_factor();
         let pos = monitor.position().to_logical::<f64>(scale);
@@ -138,7 +144,13 @@ impl Feedback {
             surface,
             pixels,
             expires: Instant::now() + Duration::from_millis(if interactive { 5000 } else { 1200 }),
-            ocr_text,
+            ocr,
+            ai_start: if interactive {
+                width - 18.0 - text.measure_width("   AI 处理 ›", 13.0) as f64
+            } else {
+                width
+            },
+            over_ai: false,
         };
         feedback.redraw();
         #[cfg(target_os = "windows")]

@@ -11,6 +11,7 @@ use wry::{WebView, WebViewBuilder};
 
 #[cfg(feature = "lan-share")]
 pub mod share;
+pub mod ocr;
 pub mod text_pin;
 
 const AI_POPOVER_HTML: &str = include_str!("assets/ai_popover.html");
