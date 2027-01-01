@@ -239,10 +239,11 @@ fn build_tray_menu(
         make_menu_icon(IconKind::OcrAFrame, fg),
         parse_accelerator(&hotkeys.instant_ocr),
     ));
-    let _ = menu.append(&MenuItem::with_id(
+    let _ = menu.append(&IconMenuItem::with_id(
         MENU_AI_TEXT,
         "AI 文本处理",
         true,
+        make_menu_icon(IconKind::SparkleAi, fg),
         parse_accelerator(&hotkeys.ai_text),
     ));
     let _ = menu.append(&IconMenuItem::with_id(
@@ -252,7 +253,13 @@ fn build_tray_menu(
         make_menu_icon(IconKind::Pin, fg),
         parse_accelerator(&hotkeys.pin_clipboard),
     ));
-    let _ = menu.append(&MenuItem::with_id(MENU_EDIT_CLIPBOARD, "编辑剪贴板图片", true, None));
+    let _ = menu.append(&IconMenuItem::with_id(
+        MENU_EDIT_CLIPBOARD,
+        "编辑剪贴板图片",
+        true,
+        make_menu_icon(IconKind::PencilEdit, fg),
+        parse_accelerator(&hotkeys.edit_clipboard),
+    ));
     #[cfg(feature = "clipboard")]
     if clipboard_enabled {
         let _ = menu.append(&IconMenuItem::with_id(

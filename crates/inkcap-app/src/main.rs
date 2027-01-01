@@ -325,6 +325,9 @@ fn main() {
                         HotkeyAction::PinClipboard => {
                             pin_from_clipboard(&platform, &proxy, elwt, &mut pins);
                         }
+                        HotkeyAction::EditClipboard => {
+                            jobs.load(&config, ImageAction::Edit, ImageSource::SystemClipboard);
+                        }
                         HotkeyAction::DelayCapture => {
                             let p = proxy.clone();
                             rt.spawn(async move {

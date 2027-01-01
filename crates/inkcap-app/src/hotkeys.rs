@@ -16,6 +16,7 @@ pub enum HotkeyAction {
     RepeatArea,
     ActiveWindow,
     PinClipboard,
+    EditClipboard,
     DelayCapture,
     InstantOcr,
     AiText,
@@ -90,6 +91,7 @@ impl HotkeyController {
             ("instant_ocr", &cfg.instant_ocr, HotkeyAction::InstantOcr),
             ("record", &cfg.record, HotkeyAction::Record),
             ("ai_text", &cfg.ai_text, HotkeyAction::AiText),
+            ("edit_clipboard", &cfg.edit_clipboard, HotkeyAction::EditClipboard),
         ];
 
         #[cfg(feature = "clipboard")]

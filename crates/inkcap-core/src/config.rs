@@ -20,6 +20,14 @@ fn default_fullscreen_hotkey() -> String {
     }
 }
 
+fn default_edit_clipboard_hotkey() -> String {
+    if cfg!(target_os = "macos") {
+        "Control+Alt+Super+E".to_string()
+    } else {
+        "Control+Alt+E".to_string()
+    }
+}
+
 fn default_ai_text_hotkey() -> String {
     if cfg!(target_os = "macos") {
         "Control+Alt+Super+T".to_string()
@@ -256,6 +264,8 @@ pub struct HotkeyConfig {
     #[serde(default)]
     pub active_window: String,
     pub pin_clipboard: String,
+    #[serde(default = "default_edit_clipboard_hotkey")]
+    pub edit_clipboard: String,
     #[serde(default)]
     pub delay_capture: String,
     #[serde(default = "default_instant_ocr_hotkey")]
@@ -438,6 +448,7 @@ impl Default for AppConfig {
                 repeat_area: String::new(),
                 active_window: String::new(),
                 pin_clipboard: "F3".to_string(),
+                edit_clipboard: default_edit_clipboard_hotkey(),
                 delay_capture: String::new(),
                 instant_ocr: default_instant_ocr_hotkey(),
                 ai_text: default_ai_text_hotkey(),
@@ -752,9 +763,10 @@ mod tests {
     }
 
     #[test]
-    fn missing_ai_shortcut_uses_default_and_ocr_search_stays_opt_in() {
+    fn missing_shortcuts_use_defaults_and_ocr_search_stays_opt_in() {
         let mut legacy = toml::Table::try_from(AppConfig::default()).unwrap();
         legacy["hotkeys"].as_table_mut().unwrap().remove("ai_text");
+        legacy["hotkeys"].as_table_mut().unwrap().remove("edit_clipboard");
         #[cfg(feature = "clipboard")]
         {
             let clipboard = legacy["clipboard"].as_table_mut().unwrap();
@@ -763,18 +775,21 @@ mod tests {
         }
         let config: AppConfig = legacy.try_into().unwrap();
         assert_eq!(config.hotkeys.ai_text, default_ai_text_hotkey());
+        assert_eq!(config.hotkeys.edit_clipboard, default_edit_clipboard_hotkey());
         #[cfg(feature = "clipboard")]
         assert!(!config.clipboard.ocr_search_enabled && !config.clipboard.ocr_search_prompted);
     }
 
     #[test]
-    fn ai_shortcut_preserves_cleared_and_custom_bindings() {
+    fn shortcuts_preserve_cleared_and_custom_bindings() {
         let mut hotkeys = AppConfig::default().hotkeys;
         assert_eq!(hotkeys.ai_text, default_ai_text_hotkey());
+        assert_eq!(hotkeys.edit_clipboard, default_edit_clipboard_hotkey());
         for spec in ["", "Alt+F8"] {
             hotkeys.ai_text = spec.to_string();
+            hotkeys.edit_clipboard = spec.to_string();
             let saved = toml::to_string(&hotkeys).unwrap();
-            assert_eq!(toml::from_str::<HotkeyConfig>(&saved).unwrap().ai_text, spec);
+            assert_eq!(toml::from_str::<HotkeyConfig>(&saved).unwrap(), hotkeys);
         }
     }
 

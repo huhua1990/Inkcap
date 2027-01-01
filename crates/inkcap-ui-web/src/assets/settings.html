@@ -1088,6 +1088,7 @@
       ["repeat_area", "重复上次选区"],
       ["active_window", "活动窗口截图"],
       ["pin_clipboard", "剪贴板贴图"],
+      ["edit_clipboard", "编辑剪贴板图片"],
       ["delay_capture", "延迟截图（3 秒）"],
       ["instant_ocr", "快捷文字 OCR"],
       ["ai_text", "AI 文本处理"],
@@ -1404,6 +1405,7 @@
     cfg.hotkeys.active_window = "";
     cfg.hotkeys.ai_text = defaultAiTextHotkey();
     cfg.hotkeys.pin_clipboard = "F3";
+    cfg.hotkeys.edit_clipboard = isMac ? "Control+Alt+Super+E" : "Control+Alt+E";
     cfg.hotkeys.delay_capture = "";
     cfg.hotkeys.instant_ocr = isMac ? "Control+Alt+Super+O" : "Control+Alt+O";
     cfg.hotkeys.record = isMac ? "Alt+Super+R" : "Control+Shift+R";

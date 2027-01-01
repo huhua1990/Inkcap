@@ -1087,7 +1087,7 @@ fn draw_toolbar(
             }
             EditorHitTarget::Process => {
                 if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
-                text.draw_text_vcentered_rgba(buf, pw, ph, ix + 2.0*s, cy, "加工", 12.0*s, theme.accent);
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::Edit, theme.icon_fg);
             }
             EditorHitTarget::Save => {
                 if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
