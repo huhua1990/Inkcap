@@ -5,9 +5,9 @@
   const FETCH_TIMEOUT_MS = 4000;
 
   const FALLBACK_RELEASE = {
-    tag: 'v1.9.0',
-    version: '1.9.0',
-    htmlUrl: 'https://github.com/' + REPO + '/releases/tag/v1.9.0',
+    tag: 'v1.9.1',
+    version: '1.9.1',
+    htmlUrl: 'https://github.com/' + REPO + '/releases/tag/v1.9.1',
     assets: null,
     isLive: false,
   };

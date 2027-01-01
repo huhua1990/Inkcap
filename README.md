@@ -37,7 +37,13 @@ Inkcap 使用 Rust 编写，复用系统的文字识别、音视频编码和 Web
 
 **Base** 支持截图、标注、贴图、OCR、AI 和录屏。**Full** 额外提供局域网互传、剪贴板历史、片段和快链。Full 首次启动时默认开启剪贴板监听。
 
-### 正式版 v1.9.0
+### 正式版 v1.9.1
+
+- **编辑剪贴板图片**　复制图片后，按 macOS `⌃⌥⌘E` 或 Windows `Ctrl+Alt+E` 直接打开编辑器。可在「设置 → 快捷键」中改键、清除或恢复默认。
+- **托盘菜单**　为「AI 文本处理」和「编辑剪贴板图片」增加图标，菜单右侧显示当前快捷键。
+- **截图编辑器**　用双滑杆图标替换「加工」文字，悬停时显示「裁剪与压缩」提示。
+
+#### v1.9 系列主要功能
 
 - **图片加工**　在编辑器中裁剪、等比缩放、导出 PNG 或 JPEG。指定 JPEG 大小时先预览，若需降低分辨率会先征求确认。
 - **标注与遮挡**　新增实心遮挡、编号起点调整和样式记忆。遮挡作用于导出成品，先前保存的原图和历史记录仍可能包含原始信息。
@@ -49,12 +55,12 @@ Apple 芯片 Mac 推荐 ARM64，Intel Mac 请选择通用版。Windows 可以直
 
 | 系统 | Base 基础版 | Full 全量版 |
 | --- | --- | --- |
-| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/Inkcap-1.9.0-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/Inkcap-1.9.0-full-arm64.dmg) |
-| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/Inkcap-1.9.0-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/Inkcap-1.9.0-full-universal.dmg) |
-| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/Inkcap-1.9.0-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/Inkcap-1.9.0-full-windows-x64-setup.exe) |
-| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/Inkcap-1.9.0-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/Inkcap-1.9.0-full-windows-x64.zip) |
+| macOS · Apple 芯片 | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/Inkcap-1.9.1-arm64.dmg) | [ARM64 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/Inkcap-1.9.1-full-arm64.dmg) |
+| macOS · Intel 与 Apple 芯片 | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/Inkcap-1.9.1-universal.dmg) | [通用 DMG](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/Inkcap-1.9.1-full-universal.dmg) |
+| Windows 10 / 11 x64 · 安装版 | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/Inkcap-1.9.1-windows-x64-setup.exe) | [EXE](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/Inkcap-1.9.1-full-windows-x64-setup.exe) |
+| Windows 10 / 11 x64 · 便携版 | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/Inkcap-1.9.1-windows-x64.zip) | [ZIP](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/Inkcap-1.9.1-full-windows-x64.zip) |
 
-[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.9.0) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.9.0/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
+[版本说明](https://github.com/huhua1990/Inkcap/releases/tag/v1.9.1) · [SHA-256 校验清单](https://github.com/huhua1990/Inkcap/releases/download/v1.9.1/SHA256SUMS.txt) · [全部版本](https://github.com/huhua1990/Inkcap/releases)
 
 <details>
 <summary><strong>macOS 安装与权限</strong></summary>
@@ -169,6 +175,7 @@ Full 版可在可信局域网内免登录收发原图、文字和文件，支持
 | 框选截图 | `⌥⌘A` | `Ctrl+Shift+A` |
 | 全屏截图 | `⇧⌘1` | `Ctrl+Shift+1` |
 | 将剪贴板图片或文字置顶 | `F3` | `F3` |
+| 编辑剪贴板图片 | `⌃⌥⌘E` | `Ctrl+Alt+E` |
 | 识别屏幕文字 | `⌃⌥⌘O` | `Ctrl+Alt+O` |
 | AI 文本处理 | `⌃⌥⌘T` | `Ctrl+Alt+T` |
 | 开始或停止录屏 | `⌥⌘R` | `Ctrl+Shift+R` |
