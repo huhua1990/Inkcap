@@ -375,9 +375,6 @@ fn main() {
                     tray::MENU_AI_TEXT => {
                         let _ = proxy.send_event(AppEvent::OpenAiText(String::new()));
                     }
-                    tray::MENU_EDIT_CLIPBOARD => {
-                        jobs.load(&config, ImageAction::Edit, ImageSource::SystemClipboard);
-                    }
                     MENU_PIN_CLIPBOARD => {
                         pin_from_clipboard(&platform, &proxy, elwt, &mut pins);
                     }

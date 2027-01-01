@@ -13,7 +13,6 @@ pub const MENU_ACTIVE_WINDOW: &str = "active_window";
 pub const MENU_REPEAT_AREA: &str = "repeat_area";
 pub const MENU_AI_TEXT: &str = "ai_text";
 pub const MENU_INSTANT_OCR: &str = "instant_ocr";
-pub const MENU_EDIT_CLIPBOARD: &str = "edit_clipboard";
 pub const MENU_HIST_EDIT_PREFIX: &str = "hist_edit:";
 pub const MENU_PIN_CLIPBOARD: &str = "pin_clipboard";
 pub const MENU_DELAY_3S: &str = "delay_3s";
@@ -252,13 +251,6 @@ fn build_tray_menu(
         true,
         make_menu_icon(IconKind::Pin, fg),
         parse_accelerator(&hotkeys.pin_clipboard),
-    ));
-    let _ = menu.append(&IconMenuItem::with_id(
-        MENU_EDIT_CLIPBOARD,
-        "编辑剪贴板图片",
-        true,
-        make_menu_icon(IconKind::PencilEdit, fg),
-        parse_accelerator(&hotkeys.edit_clipboard),
     ));
     #[cfg(feature = "clipboard")]
     if clipboard_enabled {
