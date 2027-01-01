@@ -239,6 +239,14 @@
     font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 11px; font-weight: 600;
   }
 
+  .command-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; }
+  .command-row strong, .command-row span { flex: 1; overflow-wrap: anywhere; }
+  .command-row .soft-btn { padding: 0 9px; }
+  .command-row button:disabled { opacity: .45; cursor: default; }
+  #commandList { max-height: 168px; overflow: auto; }
+  #commandEditor .mac-in { display: block; width: 100%; margin: 5px 0 12px; }
+  #commandPrompt { height: 120px; resize: vertical; font-family: inherit; }
+
   /* AI provider pills */
   .prov-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
   .prov-btn {
@@ -462,6 +470,18 @@
             </select>
           </div>
         </div>
+      </section>
+      <section class="group">
+        <div class="command-row">
+          <strong>自定义快捷指令</strong>
+          <select class="mac-sel" id="commandKind" aria-label="指令分类">
+            <option value="text_commands">文字</option>
+            <option value="image_commands">图片</option>
+          </select>
+          <button class="soft-btn" id="addCommand">新增指令</button>
+        </div>
+        <div id="commandList"></div>
+        <div class="help-note">保存 AI 配置后，新打开的面板将按此顺序显示指令。置顶指令排在内置操作前。</div>
       </section>
       <div style="display:flex;justify-content:flex-end">
         <button class="soft-btn primary" id="saveAiBtn">
@@ -772,6 +792,15 @@
     <span id="toastTxt">已保存</span>
   </div>
 
+  <dialog id="commandEditor" aria-labelledby="commandHeading">
+    <p id="commandHeading"></p>
+    <label>名称<input class="mac-in" id="commandTitle" autofocus /></label>
+    <label>提示词<textarea class="mac-in" id="commandPrompt"></textarea></label>
+    <form method="dialog">
+      <button class="soft-btn" value="cancel">取消</button>
+      <button class="soft-btn primary" value="confirm">确定</button>
+    </form>
+  </dialog>
   <dialog id="confirmDialog" aria-labelledby="confirmText">
     <p id="confirmText"></p>
     <!-- clipboard -->
@@ -1197,6 +1226,10 @@
       providerId = c.ai.providers.find(p => p.id === c.ai.active_provider)?.id || c.ai.providers[0]?.id;
       document.getElementById("maxEdge").value = String(c.ai.max_image_edge);
       renderProviders();
+      for (const kind of ["text_commands", "image_commands"]) {
+        commandDraft[kind] = (c.ai[kind] || []).map(command => ({ ...command }));
+      }
+      renderCommands();
     }
     document.getElementById("recFmt").value = c.recording.default_format;
     document.getElementById("recCodec").value = c.recording.codec || "hevc";
@@ -1382,9 +1415,81 @@
     renderHotkeys();
     commitCfg("已恢复默认快捷键");
   };
+  const commandDraft = {};
+  const commandKind = document.getElementById("commandKind");
+  const commandList = document.getElementById("commandList");
+  const commandEditor = document.getElementById("commandEditor");
+
+  function editCommand(command) {
+    const commands = commandDraft[commandKind.value];
+    const title = document.getElementById("commandTitle");
+    const prompt = document.getElementById("commandPrompt");
+    document.getElementById("commandHeading").textContent =
+      (command ? "编辑" : "新增") + commandKind.selectedOptions[0].textContent + "指令";
+    title.value = command?.title ?? "";
+    prompt.value = command?.prompt ?? "";
+    const confirm = commandEditor.querySelector('[value="confirm"]');
+    title.oninput = prompt.oninput = () => {
+      confirm.disabled = !title.value.trim() || !prompt.value.trim();
+    };
+    title.oninput();
+    commandEditor.returnValue = "";
+    commandEditor.onclose = () => {
+      if (commandEditor.returnValue !== "confirm") return;
+      const fields = { title: title.value.trim(), prompt: prompt.value };
+      if (command) Object.assign(command, fields);
+      else commands.push({ ...fields, pinned: false });
+      renderCommands();
+    };
+    commandEditor.showModal();
+  }
+
+  function renderCommands() {
+    const commands = commandDraft[commandKind.value];
+    commands.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+    commandList.replaceChildren();
+    commands.forEach((command, index) => {
+      const row = document.createElement("div");
+      row.className = "command-row";
+      const name = document.createElement("span");
+      name.textContent = command.title;
+      name.title = command.prompt;
+      row.append(name);
+      function button(label, action, disabled = false) {
+        const control = document.createElement("button");
+        control.className = "soft-btn";
+        control.textContent = label;
+        control.disabled = disabled;
+        control.onclick = action;
+        row.append(control);
+      }
+      function move(label, target) {
+        button(label, () => {
+          [commands[index], commands[target]] = [commands[target], command];
+          renderCommands();
+        }, commands[target]?.pinned !== command.pinned);
+      }
+      move("上移", index - 1);
+      move("下移", index + 1);
+      button(command.pinned ? "取消置顶" : "置顶", () => {
+        command.pinned = !command.pinned;
+        renderCommands();
+      });
+      button("编辑", () => editCommand(command));
+      button("删除", () => askConfirmation("删除指令「" + command.title + "」？", "删除", () => {
+        commands.splice(index, 1);
+        renderCommands();
+      }));
+      commandList.append(row);
+    });
+    if (cfg) requestAnimationFrame(syncWindowHeight);
+  }
+  commandKind.onchange = renderCommands;
+  document.getElementById("addCommand").onclick = () => editCommand();
+
   aiButton.onclick = () => {
     if (pendingAi) return;
-    const ai = JSON.parse(JSON.stringify(cfg.ai));
+    const ai = JSON.parse(JSON.stringify({ ...cfg.ai, ...commandDraft }));
     ai.active_provider = providerId;
     ai.max_image_edge = Number(document.getElementById("maxEdge").value) || 1568;
     const provider = ai.providers.find(x => x.id === providerId);

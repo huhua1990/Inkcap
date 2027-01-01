@@ -775,15 +775,12 @@ fn main() {
                 }
                 AiPopoverIpc::RunText { preset_id, text } => {
                     if let Some((system, user)) = ai_state.as_mut().and_then(|state| state.run_text(&preset_id, text)) {
-                        spawn_ai_request(&config, &rt, &proxy, &ai_popover, &mut ai_state, system, user);
+                        spawn_ai_request(&rt, &proxy, &ai_popover, &mut ai_state, system, user);
                     }
                 }
                 AiPopoverIpc::SelectPreset { preset_id } => {
-                    if ai_state.as_ref().is_some_and(AiContextState::is_text) {
-                        return;
-                    }
-                    if let Some(preset) = config.ai.presets.iter().find(|p| p.id == preset_id).cloned() {
-                        spawn_ai_request(&config, &rt, &proxy, &ai_popover, &mut ai_state, preset.system_prompt, preset.user_prompt);
+                    if let Some((system, user)) = ai_state.as_mut().and_then(|state| state.run_image(&preset_id)) {
+                        spawn_ai_request(&rt, &proxy, &ai_popover, &mut ai_state, system, user);
                     }
                 }
                 AiPopoverIpc::AskFollowup { prompt } => {
@@ -791,7 +788,6 @@ fn main() {
                         return;
                     };
                     spawn_ai_request(
-                        &config,
                         &rt,
                         &proxy,
                         &ai_popover,

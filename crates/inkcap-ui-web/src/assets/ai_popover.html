@@ -70,6 +70,13 @@
   }
   #modelSub, .badge { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .badge { flex-shrink: 0; max-width: 55%; }
+  #sourceImage {
+    flex: none; height: clamp(64px, 26vh, 300px); width: 100%;
+    object-fit: contain; margin-top: 8px; cursor: zoom-in;
+  }
+  #imageDetail { max-width: 96vw; max-height: 96vh; padding: 0; border: none; cursor: zoom-out; }
+  #imageDetail img { display: block; }
+  #imageDetail::backdrop { background: rgba(0,0,0,.65); }
   #sourceText {
     flex: none; height: clamp(60px, 21vh, 180px);
     margin: 10px 16px 0; font-size: 14px;
@@ -197,8 +204,10 @@
       </button>
     </div>
   </div>
+  <img hidden id="sourceImage" alt="待发送图片" title="点击查看原尺寸" tabindex="0" role="button" />
+  <dialog id="imageDetail" aria-label="点击关闭图片预览"><img alt="待发送图片原尺寸" /></dialog>
   <textarea hidden id="sourceText" class="input" aria-label="待处理文字"
-    placeholder="输入或粘贴待处理文字，点击下方预设发送" spellcheck="false"></textarea>
+    placeholder="输入或粘贴待处理文字，点击下方指令发送" spellcheck="false"></textarea>
   <div class="seg-bar">
     <div class="tabs" id="tabs"></div>
   </div>
@@ -235,6 +244,16 @@
   const send = document.getElementById("sendBtn");
   const stop = document.getElementById("stopBtn");
   const source = document.getElementById("sourceText");
+  const preview = document.getElementById("sourceImage");
+  const detail = document.getElementById("imageDetail");
+  preview.onclick = () => {
+    detail.querySelector("img").src = preview.src;
+    detail.showModal();
+  };
+  preview.onkeydown = event => {
+    if (event.key === "Enter" || event.key === " ") preview.click();
+  };
+  detail.onclick = () => detail.close();
   const contextLabel = document.getElementById("contextLabel");
   let confirmed = null;
   let active = null;
@@ -395,24 +414,33 @@
     const dirty = source.value !== confirmed;
     const empty = !source.value.trim();
     input.disabled = send.disabled = dirty;
-    contextLabel.textContent = dirty ? "点击预设确认并发送文字" : "随追问附带已确认文字";
+    contextLabel.textContent = dirty ? "点击指令确认并发送文字" : "随追问附带已确认文字";
     for (const tab of document.querySelectorAll(".tab")) {
       tab.disabled = empty;
       if (dirty) tab.classList.remove("active");
     }
-    for (const retry of document.querySelectorAll(".retry")) retry.disabled = dirty;
+    updateRetry();
+  }
+
+  function updateRetry() {
+    const retry = document.querySelector(".retry");
+    if (!retry) return;
+    const editedQuestion = retry.dataset.prompt !== undefined && input.value.trim() &&
+      input.value.trim() !== retry.dataset.prompt;
+    retry.disabled = (!source.hidden && source.value !== confirmed) || !!editedQuestion;
   }
   source.oninput = updateTextControls;
 
   function requestReply(request) {
     if (!source.hidden && source.value !== confirmed) return;
+    document.querySelector(".retry")?.remove();
     pendingRequests.push(request);
     if (request.preset_id !== undefined) {
       for (const tab of document.querySelectorAll(".tab")) {
         tab.classList.toggle("active", tab.dataset.id === request.preset_id);
       }
     }
-    // Historical actions retain only the preset ID, never a copy of the draft.
+    // A retry is available only until the next confirmation.
     sendIpc(request.action === "run_text" ? { ...request, text: confirmed } : request);
   }
 
@@ -423,11 +451,22 @@
       copy.onclick = () => copyText(copy, text);
       actions.append(copy);
     }
+    if (pendingRequests.length) {
+      if (text) body.append(actions);
+      return;
+    }
     const retry = element("button", "icon-btn retry", failed ? "重试" : "重新生成");
-    retry.disabled = !source.hidden && source.value !== confirmed;
-    retry.onclick = () => requestReply(request);
+    if (request.action === "ask_followup") retry.dataset.prompt = request.prompt;
+    retry.onclick = () => {
+      if (request.action === "ask_followup") {
+        input.value = "";
+        input.style.height = "";
+      }
+      requestReply(request);
+    };
     actions.append(retry);
     body.append(actions);
+    updateRetry();
   }
 
   function finish(error, interrupted = false) {
@@ -441,6 +480,7 @@
     caret.remove();
     if (!text) message.remove();
     if (error) body.append(element("div", "err", error));
+    if (error && request.action === "ask_followup" && !input.value) input.value = request.prompt;
     if (text || !interrupted) responseActions(text, request, !!error || !text);
     if (text) latest = text;
     active = null;
@@ -465,14 +505,23 @@
     const model = document.getElementById("modelSub");
     model.title = model.textContent = payload.model || "";
 
-    if (!isText && !body.childElementCount && payload.active_preset) {
-      pendingRequests.push({ action: "select_preset", preset_id: payload.active_preset });
+    preview.hidden = isText;
+    if (!isText) {
+      input.disabled = send.disabled = true;
+      contextLabel.textContent = "正在加载图片…";
+      preview.onload = () => {
+        contextLabel.textContent = "点击指令发送图片 · 点击图片放大";
+        for (const tab of document.querySelectorAll(".tab")) tab.disabled = false;
+      };
+      preview.onerror = () => { contextLabel.textContent = "预览失败，请重新打开图片"; };
+      preview.src = payload.image_url || "";
     }
     const tabsEl = document.getElementById("tabs");
     tabsEl.replaceChildren();
     (payload.presets || []).forEach(p => {
       const b = document.createElement("button");
       b.className = "tab" + (!isText && p.id === payload.active_preset ? " active" : "");
+      b.disabled = !isText;
       b.textContent = p.title;
       b.dataset.id = p.id;
       b.onclick = () => {
@@ -482,6 +531,8 @@
           updateTextControls();
           requestReply({ action: "run_text", preset_id: p.id });
         } else {
+          input.disabled = send.disabled = false;
+          contextLabel.textContent = "随追问附带已确认图片";
           requestReply({ action: "select_preset", preset_id: p.id });
         }
       };
@@ -517,7 +568,10 @@
     } else if (evt.type === "done") {
       finish();
     } else if (evt.type === "error") {
-      const error = evt.message || "请求失败";
+      let error = evt.message || "请求失败";
+      if (source.hidden && /image|vision|multimodal|图片|图像|视觉/i.test(error)) {
+        error += " 请确认模型支持图片输入。如需切换模型，请保存 AI 配置后重新打开图片。";
+      }
       if (active) finish(error);
       else body.append(element("div", "err", error));
     }
@@ -530,6 +584,7 @@
   document.getElementById("closeBtn").onclick = () => sendIpc({ action: "close" });
   stop.onclick = () => sendIpc({ action: "stop" });
   input.oninput = () => {
+    updateRetry();
     const follow = nearBottom();
     input.style.height = "auto";
     input.style.height = (input.scrollHeight + 2) + "px";

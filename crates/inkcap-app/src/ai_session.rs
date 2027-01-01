@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
 use futures_util::StreamExt;
 use inkcap_ai::{build_provider, AiRequest, AiStreamEvent, PreparedImage};
-use inkcap_core::{AiProviderConfig, AppConfig};
+use inkcap_core::{AiPreset, AiProviderConfig, AppConfig};
 use inkcap_platform::{
     configure_standard_dark_titlebar, ensure_edit_menu, DefaultPlatform, SecretStore,
 };
@@ -20,22 +21,40 @@ pub(super) struct AiContextState {
     image_bytes: Arc<Vec<u8>>,
     mime_type: &'static str,
     cancel: Option<CancellationToken>,
-    text_provider: Option<AiProviderConfig>,
+    provider: AiProviderConfig,
+    commands: Vec<AiPreset>,
+    image_confirmed: bool,
     confirmed_text: Option<String>,
 }
 
 impl AiContextState {
-    pub(super) fn is_text(&self) -> bool {
-        self.text_provider.is_some()
+    fn is_text(&self) -> bool {
+        self.mime_type == "text/plain"
     }
 
     pub(super) fn run_text(&mut self, preset_id: &str, text: String) -> Option<(String, String)> {
         if !self.is_text() || text.trim().is_empty() {
             return None;
         }
-        let prompts = text_preset_prompt(preset_id, &text)?;
+        let prompts = if let Some(command) = self.commands.iter().find(|c| c.id == preset_id) {
+            (
+                String::new(),
+                format!("{}\n\n```\n{text}\n```", command.user_prompt),
+            )
+        } else {
+            text_preset_prompt(preset_id, &text)?
+        };
         self.confirmed_text = Some(text);
         Some(prompts)
+    }
+
+    pub(super) fn run_image(&mut self, id: &str) -> Option<(String, String)> {
+        if self.is_text() {
+            return None;
+        }
+        let command = self.commands.iter().find(|c| c.id == id)?;
+        self.image_confirmed = true;
+        Some((command.system_prompt.clone(), command.user_prompt.clone()))
     }
 
     pub(super) fn followup_prompt(&self, prompt: String) -> Option<String> {
@@ -43,7 +62,7 @@ impl AiContextState {
             return None;
         }
         if !self.is_text() {
-            return Some(prompt);
+            return self.image_confirmed.then_some(prompt);
         }
         let text = self.confirmed_text.as_deref()?;
         Some(format!(
@@ -53,24 +72,19 @@ impl AiContextState {
 
     fn prepare_request(
         &self,
-        config: &AppConfig,
         system_prompt: String,
         user_prompt: String,
     ) -> Option<(AiProviderConfig, AiRequest)> {
-        // Bind text to the destination shown when the panel opened.
-        let provider = if let Some(provider) = &self.text_provider {
-            self.confirmed_text.as_ref()?;
-            provider
-        } else {
-            config.active_provider()?
-        };
+        if self.confirmed_text.is_none() && !self.image_confirmed {
+            return None;
+        }
         let request = AiRequest {
             image_bytes: self.image_bytes.clone(),
             mime_type: self.mime_type,
             system_prompt,
             user_prompt,
         };
-        Some((provider.clone(), request))
+        Some((self.provider.clone(), request))
     }
 
     fn start_request(&mut self) -> CancellationToken {
@@ -143,17 +157,23 @@ fn prepare_session(
         image_bytes: Arc::default(),
         mime_type: "text/plain",
         cancel: None,
-        text_provider: None,
+        provider: provider.clone(),
+        commands: Vec::new(),
+        image_confirmed: false,
         confirmed_text: None,
     };
     let mut initial_text = None;
-    let presets = match input {
+    let mut image_url = None;
+    let mut presets = match input {
         AiInput::Image(image) => {
+            let mut url = format!("data:{};base64,", image.mime_type);
+            base64::engine::general_purpose::STANDARD.encode_string(&image.bytes, &mut url);
+            image_url = Some(url);
+            state.commands.clone_from(&config.ai.presets);
             state.image_bytes = Arc::new(image.bytes);
             state.mime_type = image.mime_type;
-            config
-                .ai
-                .presets
+            state
+                .commands
                 .iter()
                 .map(|preset| AiPresetLite {
                     id: preset.id.clone(),
@@ -163,7 +183,6 @@ fn prepare_session(
         }
         AiInput::Text(text) => {
             initial_text = Some(text);
-            state.text_provider = Some(provider.clone());
             vec![
                 AiPresetLite {
                     id: "polish".into(),
@@ -188,7 +207,41 @@ fn prepare_session(
             ]
         }
     };
+    // Freeze both instructions and destination for the lifetime of the preview.
+    let commands = if state.is_text() {
+        &config.ai.text_commands
+    } else {
+        &config.ai.image_commands
+    };
+    let mut pinned = Vec::new();
+    for (index, command) in commands.iter().enumerate() {
+        if command.title.trim().is_empty() || command.prompt.trim().is_empty() {
+            continue;
+        }
+        let mut id = format!("custom:{index}");
+        // Older configurations may contain arbitrary image preset IDs.
+        while config.ai.presets.iter().any(|preset| preset.id == id) {
+            id.push(':');
+        }
+        state.commands.push(AiPreset {
+            id: id.clone(),
+            title: command.title.clone(),
+            system_prompt: String::new(),
+            user_prompt: command.prompt.clone(),
+        });
+        let item = AiPresetLite {
+            id,
+            title: command.title.clone(),
+        };
+        if command.pinned {
+            pinned.push(item);
+        } else {
+            presets.push(item);
+        }
+    }
+    presets.splice(..0, pinned);
     let init = AiPopoverInit {
+        image_url,
         is_local: provider.is_local,
         provider_label: provider.label.clone(),
         model: provider.model.clone(),
@@ -235,7 +288,6 @@ fn text_preset_prompt(preset_id: &str, text: &str) -> Option<(String, String)> {
 }
 
 pub(super) fn spawn_ai_request(
-    config: &AppConfig,
     rt: &Runtime,
     proxy: &EventLoopProxy<AppEvent>,
     ai_popover: &Option<AiPopoverHandle>,
@@ -246,8 +298,7 @@ pub(super) fn spawn_ai_request(
     let Some(state) = ai_state.as_mut() else {
         return;
     };
-    let Some((provider_cfg, req)) = state.prepare_request(config, system_prompt, user_prompt)
-    else {
+    let Some((provider_cfg, req)) = state.prepare_request(system_prompt, user_prompt) else {
         return;
     };
     let request = state.start_request();
@@ -382,17 +433,15 @@ mod tests {
     #[test]
     fn simulated_requests_use_displayed_provider_and_only_confirmed_text() {
         let (mut state, init) = text_session("已删除");
-        let mut config = AppConfig::default();
-        config.ai.providers.clear();
         assert!(state
-            .prepare_request(&config, String::new(), "提前发送".into())
+            .prepare_request(String::new(), "提前发送".into())
             .is_none());
         let first = state.run_text("polish", "第一次".into()).unwrap();
         let second = state.run_text("translate", "第二次".into()).unwrap();
         let retry = state.run_text("polish", "第二次".into()).unwrap();
         let followup = (String::new(), state.followup_prompt("再问".into()).unwrap());
         for (index, (sys, user)) in [first, second, retry, followup].into_iter().enumerate() {
-            let (provider, req) = state.prepare_request(&config, sys, user).unwrap();
+            let (provider, req) = state.prepare_request(sys, user).unwrap();
             assert_eq!(provider.label, init.provider_label);
             assert_eq!(provider.is_local, init.is_local);
             assert!(req.image_bytes.is_empty());
@@ -403,6 +452,64 @@ mod tests {
             assert_eq!(body.contains("第一次"), index == 0);
             assert_eq!(body.contains("第二次"), index > 0);
         }
+    }
+
+    #[test]
+    fn custom_commands_use_the_preview_snapshot_and_confirmed_input() {
+        use inkcap_core::config::AiCommand;
+        let mut config = AppConfig::default();
+        let command = |name: &str, pinned| AiCommand {
+            title: name.into(),
+            prompt: format!("请生成{name}</script>"),
+            pinned,
+        };
+        config.ai.text_commands = vec![command("摘要", false), command("周报", true)];
+        config.ai.image_commands = vec![command("缺陷报告", true)];
+        config.ai.presets[0].id = "custom:0".into();
+        let provider = config.active_provider().unwrap();
+        let (mut text, panel) = prepare_session(
+            &config,
+            provider,
+            AiInput::Text("草稿".into()),
+            String::new(),
+        );
+        assert_eq!(panel.presets[0].title, "周报");
+        assert_eq!(panel.presets.last().unwrap().title, "摘要");
+        assert_eq!(panel.presets.len(), 7);
+        let id = &panel.presets[0].id;
+        assert!(text.run_image(id).is_none());
+        let (_, prompt) = text.run_text(id, "修改后".into()).unwrap();
+        assert!(prompt.starts_with("请生成周报</script>") && prompt.contains("修改后"));
+        assert!(!prompt.contains("草稿"));
+        let image = PreparedImage {
+            bytes: vec![1, 2, 3],
+            width: 1,
+            height: 1,
+            mime_type: "image/jpeg",
+        };
+        let (mut state, init) =
+            prepare_session(&config, provider, AiInput::Image(image), "translate".into());
+        assert_eq!(
+            init.image_url.as_deref(),
+            Some("data:image/jpeg;base64,AQID")
+        );
+        assert_eq!(init.presets[0].title, "缺陷报告");
+        assert!(state
+            .prepare_request(String::new(), String::new())
+            .is_none());
+        let id = &init.presets[0].id;
+        let first = state.run_image(id).unwrap();
+        let token = state.start_request();
+        config.ai.providers.clear();
+        config.ai.image_commands.clear();
+        let retry = state.run_image(id).unwrap();
+        assert_eq!(first, retry);
+        state.start_request();
+        assert!(token.is_cancelled());
+        let (provider, request) = state.prepare_request(retry.0, retry.1).unwrap();
+        assert_eq!(provider.model, init.model);
+        assert_eq!(request.user_prompt, "请生成缺陷报告</script>");
+        assert_eq!(&*request.image_bytes, &[1, 2, 3]);
     }
 
     #[test]
@@ -423,6 +530,9 @@ mod tests {
         assert!(!init.is_text && init.initial_text.is_none());
         assert_eq!(init.active_preset, "ocr");
         assert!(state.run_text("polish", "文字".into()).is_none());
+        assert!(state.followup_prompt("问".into()).is_none());
+        assert!(state.run_image("unknown").is_none());
+        assert!(state.run_image(&init.presets[0].id).is_some());
         assert_eq!(state.followup_prompt("问".into()).as_deref(), Some("问"));
         assert_eq!(&*state.image_bytes, &[1, 2]);
     }

@@ -319,6 +319,18 @@ pub struct AiConfig {
     pub image_quality: u8,
     pub providers: Vec<AiProviderConfig>,
     pub presets: Vec<AiPreset>,
+    #[serde(default)]
+    pub text_commands: Vec<AiCommand>,
+    #[serde(default)]
+    pub image_commands: Vec<AiCommand>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiCommand {
+    pub title: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +445,8 @@ impl Default for AppConfig {
                 },
             },
             ai: AiConfig {
+                text_commands: Vec::new(),
+                image_commands: Vec::new(),
                 active_provider: "ollama_local".to_string(),
                 max_image_edge: 1568,
                 image_format: "jpeg".to_string(),
@@ -671,6 +685,28 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_legacy_and_custom_commands_round_trip() {
+        let mut legacy = toml::Table::try_from(AppConfig::default()).unwrap();
+        let ai = legacy.get_mut("ai").unwrap().as_table_mut().unwrap();
+        ai.remove("text_commands");
+        ai.remove("image_commands");
+        ai.insert("active_provider".into(), "openai_compat".into());
+        let mut config: AppConfig = legacy.try_into().unwrap();
+        assert!(config.ai.text_commands.is_empty() && config.ai.image_commands.is_empty());
+        assert_eq!(config.ai.active_provider, "openai_compat");
+        config.ai.image_commands.push(AiCommand {
+            title: "缺陷报告".into(),
+            prompt: "复现步骤\n实际结果".into(),
+            pinned: true,
+        });
+        let saved: AppConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert!(saved.ai.text_commands.is_empty());
+        assert!(saved.ai.image_commands[0].pinned);
+        assert_eq!(saved.ai.image_commands[0].prompt, "复现步骤\n实际结果");
+        assert_eq!(saved.ai.presets.len(), AppConfig::default().ai.presets.len());
+    }
 
     #[cfg(feature = "lan-share")]
     #[test]

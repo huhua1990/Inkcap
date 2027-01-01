@@ -142,6 +142,7 @@ pub struct ClipboardPanelState {
 pub struct AiPopoverInit {
     pub is_text: bool,
     pub initial_text: Option<String>,
+    pub image_url: Option<String>,
     pub is_local: bool,
     pub provider_label: String,
     pub model: String,
@@ -150,10 +151,6 @@ pub struct AiPopoverInit {
 }
 
 impl AiPopoverInit {
-    fn automatic_preset(&self) -> Option<String> {
-        (!self.is_text).then(|| self.active_preset.clone())
-    }
-
     fn script_payload(&self) -> String {
         serde_json::to_string(self)
             .expect("AI popover fields are JSON serializable")
@@ -167,7 +164,8 @@ impl AiPopoverInit {
 #[test]
 fn ai_text_init_is_inert_and_run_text_round_trips() {
     let text = "</script><img onerror=alert(1)>\n\"\\\u{2028}\u{2029}";
-    let mut init = AiPopoverInit {
+    let init = AiPopoverInit {
+        image_url: None,
         is_text: true,
         initial_text: Some(text.into()),
         is_local: false,
@@ -176,7 +174,6 @@ fn ai_text_init_is_inert_and_run_text_round_trips() {
         active_preset: "translate".into(),
         presets: vec![],
     };
-    assert_eq!(init.automatic_preset(), None);
     let payload = init.script_payload();
     assert!(!payload.contains(['<', '\u{2028}', '\u{2029}']));
     let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
@@ -184,8 +181,6 @@ fn ai_text_init_is_inert_and_run_text_round_trips() {
     let ipc = serde_json::json!({"action":"run_text","preset_id":"translate","text":text});
     assert!(matches!(serde_json::from_value(ipc).unwrap(),
         AiPopoverIpc::RunText { preset_id, text: body } if preset_id == "translate" && body == text));
-    init.is_text = false;
-    assert_eq!(init.automatic_preset().as_deref(), Some("translate"));
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -232,19 +227,7 @@ impl AiPopoverHandle {
 
         let init_script = format!("window.__INKCAP_AI_INIT__ = {};", init.script_payload());
 
-        // A fast local model can reply before the WebView installs its stream handlers.
-        // Start the preset once, after the initial document has loaded.
-        let on_ipc = std::rc::Rc::new(on_ipc);
-        let on_ready = on_ipc.clone();
-        let preset = std::cell::Cell::new(init.automatic_preset());
         let webview = WebViewBuilder::new()
-            .with_on_page_load_handler(move |event, _| {
-                if matches!(event, wry::PageLoadEvent::Finished) {
-                    if let Some(preset_id) = preset.take() {
-                        on_ready(AiPopoverIpc::SelectPreset { preset_id });
-                    }
-                }
-            })
             .with_initialization_script(&init_script)
             .with_html(AI_POPOVER_HTML)
             .with_ipc_handler(move |req| {
