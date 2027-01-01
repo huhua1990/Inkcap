@@ -87,6 +87,7 @@ pub enum EditorHitTarget {
     Pin,
     Ocr,
     AiToggle,
+    Process,
     Save,
     #[cfg(feature = "lan-share")]
     Share,
@@ -95,6 +96,7 @@ pub enum EditorHitTarget {
     SubShape(ShapeSubTool),
     SubPen(PenSubTool),
     SubPrivacy(PrivacySubTool),
+    StepDelta(i32),
     Color(usize),
     Size(StrokeSize),
     ClearAnnotations,
@@ -111,6 +113,8 @@ impl EditorHitTarget {
             Self::Tool(ToolKind::Arrow) => "Shift 水平或垂直",
             Self::Tool(ToolKind::Text) => "添加文字",
             Self::Tool(ToolKind::Step) => "步骤编号",
+            Self::StepDelta(_) => "调整下一个编号",
+            Self::SubPrivacy(PrivacySubTool::Solid) => "实心遮挡",
             Self::Tool(ToolKind::Shape) => "Shift 等宽高",
             Self::Tool(ToolKind::Privacy) => "隐私打码",
             Self::Tool(ToolKind::Pen) => "画笔与荧光笔",
@@ -121,6 +125,7 @@ impl EditorHitTarget {
             Self::AiToggle => "询问 AI",
             #[cfg(feature = "lan-share")]
             Self::Share => "局域网发送",
+            Self::Process => "裁剪与压缩",
             Self::Save => "保存图片",
             Self::CopyDone => "复制并关闭",
             Self::ColorReadout => "复制色值",
@@ -153,6 +158,7 @@ pub struct EditorRenderState<'a> {
     pub hovered_color: Option<[u8; 4]>,
     pub color_copy_format: ColorCopyFormat,
     pub scene: &'a SceneGraph,
+    pub image_undo: bool,
     pub draft: Option<&'a Annotation>,
     pub active_tool: Option<ToolKind>,
     pub styles: &'a ToolStyleMemory,
@@ -229,6 +235,7 @@ impl EditorLayout {
         let exports = [
             EditorHitTarget::CopyDone,
             EditorHitTarget::Save,
+            EditorHitTarget::Process,
             #[cfg(feature = "lan-share")]
             EditorHitTarget::Share,
             EditorHitTarget::Pin,
@@ -330,9 +337,14 @@ impl EditorLayout {
 
         // Optional 36px contextual parameter strip (sub-tools | 6 swatches | 3 sizes | clear)
         if let Some(tool) = active_tool {
-            let has_sub = matches!(tool, ToolKind::Shape | ToolKind::Pen | ToolKind::Privacy);
-            let sub_btn_w = 60.0;
-            let sub_w = if has_sub { sub_btn_w * 2.0 + 4.0 } else { 0.0 };
+            let has_sub = matches!(tool, ToolKind::Shape | ToolKind::Pen | ToolKind::Privacy | ToolKind::Step);
+            let sub_btn_w = if tool == ToolKind::Privacy { 72.0 } else { 60.0 };
+            let sub_w = match tool {
+                ToolKind::Privacy => sub_btn_w * 3.0 + 8.0,
+                ToolKind::Step => 136.0,
+                _ if has_sub => sub_btn_w * 2.0 + 4.0,
+                _ => 0.0,
+            };
             let privacy = tool == ToolKind::Privacy;
             let colors_w = if privacy { 0.0 } else { PRESET_COLORS.len() as f64 * 21.0 + 3.0 };
             let size_step = if privacy { 44.0 } else { 24.0 };
@@ -353,7 +365,19 @@ impl EditorLayout {
                         layout.items.push(EditorItem { rect: Rect::new(sx, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubPen(PenSubTool::FreePen) });
                         layout.items.push(EditorItem { rect: Rect::new(sx + sub_btn_w + 4.0, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubPen(PenSubTool::Highlighter) });
                     }
+                    ToolKind::Step => {
+                        for (offset, delta) in [(0.0, -1), (sub_w - 24.0, 1)] {
+                            layout.items.push(EditorItem {
+                                rect: Rect::new(sx + offset, sy, 24.0, 24.0),
+                                target: EditorHitTarget::StepDelta(delta),
+                            });
+                        }
+                    }
                     ToolKind::Privacy => {
+                        layout.items.push(EditorItem {
+                            rect: Rect::new(sx + 2.0 * (sub_btn_w + 4.0), sy, sub_btn_w, 24.0),
+                            target: EditorHitTarget::SubPrivacy(PrivacySubTool::Solid),
+                        });
                         layout.items.push(EditorItem { rect: Rect::new(sx, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubPrivacy(PrivacySubTool::Mosaic) });
                         layout.items.push(EditorItem { rect: Rect::new(sx + sub_btn_w + 4.0, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubPrivacy(PrivacySubTool::Blur) });
                     }
@@ -535,7 +559,7 @@ impl Region {
                 Rect::from_points(*start, *end),
                 10.0 + size.line_width() as f64 * 2.2,
             ),
-            Annotation::Blur { rect, .. } | Annotation::Mosaic { rect, .. } => {
+            Annotation::Solid { rect } | Annotation::Blur { rect, .. } | Annotation::Mosaic { rect, .. } => {
                 (rect.normalized(), 0.0)
             }
             Annotation::Freehand {
@@ -612,6 +636,12 @@ pub struct EditorRenderCache {
 }
 
 impl EditorRenderCache {
+    /// An overlay modifies the final frame only. Restore the viewport on the next render.
+    pub fn overlay_frame(&mut self) -> &mut [u8] {
+        self.had_overlay = true;
+        &mut self.frame
+    }
+
     /// Pan is a logical window offset from the centered position. The borrowed
     /// frame is RGBA at window pixel resolution and lasts until the next render.
     pub fn render(
@@ -630,6 +660,9 @@ impl EditorRenderCache {
             state.ai_menu_open,
             state.presets,
         );
+        if state.active_tool == Some(ToolKind::Privacy) && state.styles.privacy_sub == PrivacySubTool::Solid {
+            layout.items.retain(|item| !matches!(item.target, EditorHitTarget::Size(_)));
+        }
         layout.image_rect = layout.image_rect.translate(pan.x, pan.y);
         let sf = state.scale_factor;
         let px = |v: f64| (v * sf).round().max(1.0) as u32;
@@ -1029,7 +1062,7 @@ fn draw_toolbar(
                 draw_icon(buf, pw, ph, cx, cy, icon_sz, icon, if active { theme.accent } else { theme.icon_fg });
             }
             EditorHitTarget::Undo => {
-                let can_undo = state.scene.can_undo() || state.text_input.is_some_and(|(_, t)| !t.trim().is_empty());
+                let can_undo = state.image_undo || state.scene.can_undo() || state.text_input.is_some_and(|(_, t)| !t.trim().is_empty());
                 if hovered && can_undo {
                     fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
@@ -1051,6 +1084,10 @@ fn draw_toolbar(
             EditorHitTarget::Share => {
                 if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
                 draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::Share, theme.icon_fg);
+            }
+            EditorHitTarget::Process => {
+                if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
+                text.draw_text_vcentered_rgba(buf, pw, ph, ix + 2.0*s, cy, "加工", 12.0*s, theme.accent);
             }
             EditorHitTarget::Save => {
                 if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg); }
@@ -1083,10 +1120,30 @@ fn draw_toolbar(
                 let (icon, lbl) = if *sub == PenSubTool::FreePen { (IconKind::PencilEdit, "画笔") } else { (IconKind::Highlighter, "荧光") };
                 draw_icon_text(buf, pw, ph, ix, cy, 8.0 * s, 12.0 * s, 4.5 * s, icon, lbl, 11.0 * s, if active { theme.text } else { theme.muted }, text);
             }
+            EditorHitTarget::StepDelta(delta) => {
+                if hovered {
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.hover_bg);
+                }
+                let sign = if *delta < 0 { "−" } else { "+" };
+                text.draw_text_centered_rgba(buf, pw, ph, cx, cy, sign, 15.0 * s, theme.text);
+                if *delta < 0 {
+                    let label = format!("下一个 {}", state.scene.next_step_number());
+                    text.draw_text_centered_rgba(buf, pw, ph, cx + 56.0 * s, cy, &label, 11.0 * s, theme.text);
+                }
+            }
             EditorHitTarget::SubPrivacy(sub) => {
                 let active = state.styles.privacy_sub == *sub;
                 if active { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
-                let (icon, lbl) = if *sub == PrivacySubTool::Mosaic { (IconKind::Mosaic, "马赛克") } else { (IconKind::Blur, "模糊") };
+                let (icon, lbl) = match sub {
+                    PrivacySubTool::Mosaic => (IconKind::Mosaic, "马赛克"),
+                    PrivacySubTool::Blur => (IconKind::Blur, "模糊"),
+                    PrivacySubTool::Solid => {
+                        if active {
+                            text.draw_text_centered_rgba(buf, pw, ph, ix + iw + 86.0 * s, cy, "纯黑 · 完全不透明", 11.0 * s, theme.muted);
+                        }
+                        (IconKind::Rect, "实心遮挡")
+                    }
+                };
                 draw_icon_text(buf, pw, ph, ix, cy, 6.0 * s, 11.5 * s, 3.5 * s, icon, lbl, 10.5 * s, if active { theme.text } else { theme.muted }, text);
             }
             EditorHitTarget::Color(idx) => {
@@ -1313,6 +1370,7 @@ mod tests {
             hovered_color: None,
             color_copy_format: ColorCopyFormat::Hex,
             scene,
+            image_undo: false,
             draft: None,
             active_tool: None,
             styles,
@@ -1332,7 +1390,34 @@ mod tests {
         let rect = button.rect;
         let center = Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
         assert_eq!(layout.hit_test(center), Some(EditorHitTarget::Share));
-        assert_eq!(layout.export_dividers.len(), 5);
+        assert_eq!(layout.export_dividers.len(), 6);
+        let process = layout.items.iter().find(|item| item.target == EditorHitTarget::Process).unwrap().rect;
+        assert_eq!(layout.hit_test(Point::new(process.x + 14., process.y + 14.)), Some(EditorHitTarget::Process));
+    }
+
+    #[test]
+    fn annotation_controls_are_clickable_and_solid_has_no_strength() {
+        let text = TextRenderer::load_system();
+        let scene = SceneGraph::new();
+        let base = vec![255; 1280 * 480 * 4];
+        let styles = ToolStyleMemory {
+            privacy_sub: PrivacySubTool::Solid,
+            ..Default::default()
+        };
+        let mut view = state(&base, &scene, &styles);
+        for (tool, target) in [
+            (ToolKind::Step, EditorHitTarget::StepDelta(-1)),
+            (ToolKind::Step, EditorHitTarget::StepDelta(1)),
+            (ToolKind::Privacy, EditorHitTarget::SubPrivacy(PrivacySubTool::Solid)),
+        ] {
+            view.active_tool = Some(tool);
+            let (_, layout) = render_editor_window(&view, &text);
+            let rect = layout.items.iter().find(|i| i.target == target).unwrap().rect;
+            assert_eq!(layout.hit_test(Point::new(rect.x + 5.0, rect.y + 5.0)), Some(target));
+            if tool == ToolKind::Privacy {
+                assert!(!layout.items.iter().any(|i| matches!(i.target, EditorHitTarget::Size(_))));
+            }
+        }
     }
 
     #[test]
@@ -1398,6 +1483,7 @@ mod tests {
         for mask in [
             Annotation::Blur { rect, radius: 16 },
             Annotation::Mosaic { rect, block: 16 },
+            Annotation::Solid { rect },
         ] {
             let mut scene = SceneGraph::new();
             scene.push(mask);

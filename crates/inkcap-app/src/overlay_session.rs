@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use inkcap_core::{
     CaptureAction, CaptureMode, CaptureStateMachine, ColorCopyFormat, DisplayFrame,
-    Point, Rect, WindowRect,
+    Point, PrivacySubTool, Rect, StrokeSize, ToolKind, WindowRect, PRESET_COLORS,
 };
 use inkcap_platform::configure_overlay_window;
 use inkcap_render::{
@@ -228,18 +228,54 @@ impl DisplayOverlay {
         false
     }
 
-    pub fn handle_left_down(&mut self, local_pt: Point) -> CaptureAction {
+    pub fn handle_left_down(&mut self, local_pt: Point, duplicate: bool) -> CaptureAction {
         if let Some(target) = self.hud_layout.hit_test(local_pt) {
             return self.handle_hud_target(target);
         }
         if self.hud_layout.contains_hud(local_pt) {
             return CaptureAction::None;
         }
-        self.state.on_pointer_down(local_pt)
+        self.state.on_pointer_down_with_duplicate(local_pt, duplicate)
     }
 
     fn handle_hud_target(&mut self, target: HudHitTarget) -> CaptureAction {
         match target {
+            HudHitTarget::Solid => {
+                self.state.styles.privacy_sub = PrivacySubTool::Solid;
+                self.state.select_tool(ToolKind::Privacy);
+                CaptureAction::Redraw
+            }
+            HudHitTarget::Step => {
+                self.state.select_tool(ToolKind::Step);
+                CaptureAction::Redraw
+            }
+            HudHitTarget::StepDelta(delta) => {
+                self.state.scene.adjust_step_start(delta);
+                CaptureAction::Redraw
+            }
+            HudHitTarget::StepColor => {
+                let color = &mut self.state.styles.step.color;
+                let index = PRESET_COLORS.iter().position(|c| c == color).unwrap_or(0);
+                *color = PRESET_COLORS[(index + 1) % PRESET_COLORS.len()];
+                CaptureAction::Redraw
+            }
+            HudHitTarget::StepSize => {
+                let size = &mut self.state.styles.step.size;
+                *size = match size {
+                    StrokeSize::Small => StrokeSize::Medium,
+                    StrokeSize::Medium => StrokeSize::Large,
+                    StrokeSize::Large => StrokeSize::Small,
+                };
+                CaptureAction::Redraw
+            }
+            HudHitTarget::Undo => {
+                self.state.scene.undo();
+                CaptureAction::Redraw
+            }
+            HudHitTarget::Redo => {
+                self.state.scene.redo();
+                CaptureAction::Redraw
+            }
             HudHitTarget::EnterEditor => CaptureAction::EnterEditor,
             HudHitTarget::Pin => CaptureAction::PinSelection,
             HudHitTarget::Ocr => CaptureAction::RunOcr,

@@ -1,6 +1,6 @@
 use inkcap_core::{
     AiPreset, CaptureMode, CaptureStateMachine, ColorCopyFormat, DisplayFrame, Point, Rect,
-    ResizeHandle,
+    ResizeHandle, ToolKind,
 };
 use tiny_skia::{Color, FillRule, Paint, PixmapMut, Stroke, Transform};
 
@@ -24,6 +24,13 @@ pub enum OverlayPurpose {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HudHitTarget {
+    Solid,
+    Step,
+    StepDelta(i32),
+    StepColor,
+    StepSize,
+    Undo,
+    Redo,
     CopyDone,
     EnterEditor,
     Pin,
@@ -177,7 +184,19 @@ impl HudLayout {
         let pad_x = 6.0;
         let gap = 4.0;
         let div_gap = 11.0;
-        let cap_w = pad_x * 2.0 + pin_w + gap + ocr_w + gap + save_w + div_gap + copy_w + gap + edit_w;
+        let step_active = sm.active_tool == Some(ToolKind::Step);
+        let mut tools = vec![(HudHitTarget::Solid, 44.0), (HudHitTarget::Step, 44.0)];
+        if step_active {
+            tools.extend([
+                (HudHitTarget::StepDelta(-1), 26.0),
+                (HudHitTarget::StepDelta(1), 26.0),
+                (HudHitTarget::StepColor, 28.0),
+                (HudHitTarget::StepSize, 28.0),
+            ]);
+        }
+        tools.extend([(HudHitTarget::Undo, 26.0), (HudHitTarget::Redo, 26.0)]);
+        let tools_w: f64 = tools.iter().map(|(_, width)| width + gap).sum();
+        let cap_w = tools_w + pad_x * 2.0 + pin_w + gap + ocr_w + gap + save_w + div_gap + copy_w + gap + edit_w;
 
         let cx = (sel.right() - cap_w).clamp(10.0, (sm.bounds.w - cap_w - 10.0).max(10.0));
         let below_y = sel.bottom() + 10.0;
@@ -194,6 +213,10 @@ impl HudLayout {
         let bh = cap_h - 10.0;
         let mut x = cx + pad_x;
 
+        for (target, width) in tools {
+            layout.items.push(HudItem { rect: Rect::new(x, by, width, bh), target });
+            x += width + gap;
+        }
         layout.items.push(HudItem { rect: Rect::new(x, by, pin_w, bh), target: HudHitTarget::Pin });
         x += pin_w + gap;
 
@@ -366,7 +389,8 @@ pub fn render_overlay_into(
             OverlayPurpose::Screenshot => {
                 let (x, y, phys_w, phys_h) = sel.to_physical(scale);
                 if sm.selection.is_some() && sm.mode == CaptureMode::Selecting {
-                    format!("{phys_w} × {phys_h} px  ·  X {x}  Y {y}")
+                    let key = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
+                    format!("{phys_w} × {phys_h} px  ·  X {x}  Y {y}  ·  按住 {key} 松开鼠标标注")
                 } else {
                     format!("{phys_w} × {phys_h} px")
                 }
@@ -452,7 +476,58 @@ pub fn render_overlay_into(
         let cy = ry + rh * 0.5;
         let hovered = r.contains(sm.cursor);
 
+        let cx = rx + rw * 0.5;
+        let active = matches!(
+            (&item.target, sm.active_tool),
+            (HudHitTarget::Solid, Some(ToolKind::Privacy))
+                | (HudHitTarget::Step, Some(ToolKind::Step))
+        );
+        if active || (hovered && matches!(item.target,
+            HudHitTarget::Solid | HudHitTarget::Step | HudHitTarget::StepDelta(_)
+                | HudHitTarget::StepColor | HudHitTarget::StepSize | HudHitTarget::Undo | HudHitTarget::Redo
+        )) {
+            let bg = if active { [0, 122, 255, 255] } else { [255, 255, 255, 26] };
+            fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, bg);
+        }
+
         match item.target {
+            HudHitTarget::Solid => {
+                text_renderer.draw_text_centered_rgba(buf, pw, ph, cx, cy, "遮挡", fs, [255; 4]);
+            }
+            HudHitTarget::Step => {
+                let number;
+                let label = if active {
+                    number = format!("#{}", sm.scene.next_step_number());
+                    &number
+                } else {
+                    "编号"
+                };
+                text_renderer.draw_text_centered_rgba(buf, pw, ph, cx, cy, label, fs, [255; 4]);
+            }
+            HudHitTarget::StepDelta(delta) => {
+                let sign = if delta < 0 { "−" } else { "+" };
+                text_renderer.draw_text_centered_rgba(buf, pw, ph, cx, cy, sign, 15.0 * s, [255; 4]);
+            }
+            HudHitTarget::StepColor => {
+                fill_rounded(buf, pw, ph, cx - 7.0 * s, cy - 7.0 * s, 14.0 * s, 14.0 * s, 7.0 * s, sm.styles.step.color);
+            }
+            HudHitTarget::StepSize => {
+                let label = match sm.styles.step.size {
+                    inkcap_core::StrokeSize::Small => "小",
+                    inkcap_core::StrokeSize::Medium => "中",
+                    inkcap_core::StrokeSize::Large => "大",
+                };
+                text_renderer.draw_text_centered_rgba(buf, pw, ph, cx, cy, label, fs, [255; 4]);
+            }
+            HudHitTarget::Undo | HudHitTarget::Redo => {
+                let (icon, enabled) = if item.target == HudHitTarget::Undo {
+                    (IconKind::Undo, sm.scene.can_undo())
+                } else {
+                    (IconKind::Redo, sm.scene.can_redo())
+                };
+                let fg = if enabled { [255; 4] } else { [140, 140, 145, 255] };
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, icon, fg);
+            }
             HudHitTarget::Pin => {
                 if hovered {
                     fill_rounded(buf, pw, ph, rx, ry, rw, rh, 7.0 * s, [255, 255, 255, 26]);
@@ -561,6 +636,13 @@ pub fn render_overlay_into(
 
     if let Some(cap) = layout.capsule_rect {
         let hint = match layout.hit_test(sm.cursor) {
+            Some(HudHitTarget::Solid) => "拖动绘制实心遮挡",
+            Some(HudHitTarget::Step) => "步骤编号",
+            Some(HudHitTarget::StepDelta(_)) => "调整下一个编号",
+            Some(HudHitTarget::StepColor) => "切换编号颜色",
+            Some(HudHitTarget::StepSize) => "切换编号大小",
+            Some(HudHitTarget::Undo) => "撤销",
+            Some(HudHitTarget::Redo) => "重做",
             Some(HudHitTarget::Save) if cfg!(target_os = "macos") => "保存  ⌘S",
             Some(HudHitTarget::Save) => "保存  Ctrl+S",
             Some(HudHitTarget::CopyDone) => "复制  Enter",
@@ -581,7 +663,7 @@ pub fn render_overlay_into(
     }
 
     // 6. Real-time 11x11 pixel loupe while selecting or when cursor is off capsule.
-    if show_magnifier && !is_record && (sm.mode == CaptureMode::Selecting || !layout.contains_hud(sm.cursor)) {
+    if show_magnifier && !is_record && sm.active_tool.is_none() && (sm.mode == CaptureMode::Selecting || !layout.contains_hud(sm.cursor)) {
         draw_pixel_loupe(buf, display, sm, color_fmt, text_renderer, [size_badge, layout.capsule_rect]);
     }
 
@@ -857,6 +939,23 @@ fn fill_rounded(buf: &mut [u8], pw: u32, ph: u32, x: f32, y: f32, w: f32, h: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotation_hud_targets_fit_and_respond_at_the_screen_edge() {
+        let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let mut sm = CaptureStateMachine::new(bounds, Some(bounds));
+        sm.select_tool(ToolKind::Step);
+        let layout = HudLayout::compute(&sm, &TextRenderer::load_system());
+        for target in [
+            HudHitTarget::Solid, HudHitTarget::Step, HudHitTarget::StepDelta(-1),
+            HudHitTarget::StepDelta(1), HudHitTarget::StepSize, HudHitTarget::StepColor,
+            HudHitTarget::Undo, HudHitTarget::Redo, HudHitTarget::CopyDone, HudHitTarget::EnterEditor,
+        ] {
+            let rect = layout.items.iter().find(|i| i.target == target).unwrap().rect;
+            assert!(rect.x >= 0.0 && rect.right() <= bounds.right());
+            assert_eq!(layout.hit_test(Point::new(rect.x + 2.0, rect.y + 2.0)), Some(target));
+        }
+    }
 
     #[test]
     fn size_badge_avoids_toolbar_at_bottom_right() {

@@ -1,3 +1,5 @@
+mod processing;
+
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,6 +31,8 @@ pub enum EditorAction {
     CopyColor([u8; 3]),
     #[cfg(feature = "lan-share")]
     Share,
+    Preview,
+    SaveCopy,
     SaveAndClose,
     PinAndClose,
     RunOcr,
@@ -72,6 +76,7 @@ pub struct ShottrEditorSession {
     drag: Option<EditorDrag>,
     pan: Point,
     space_down: bool,
+    processing: processing::Processing,
     cache: EditorRenderCache,
     surface_size: (u32, u32),
 }
@@ -93,6 +98,7 @@ impl ShottrEditorSession {
         scale_factor: f64,
         prefer_100_zoom: bool,
         always_on_top: bool,
+        styles: ToolStyleMemory,
         presets: &[AiPreset],
         _text_renderer: &TextRenderer,
     ) -> Result<Self, String> {
@@ -170,7 +176,7 @@ impl ShottrEditorSession {
             zoom: initial_zoom,
             hovered_color: Some([248, 249, 250, 255]),
             scene: SceneGraph::new(),
-            styles: ToolStyleMemory::default(),
+            styles,
             active_tool: None,
             draft: None,
             text_input: None,
@@ -182,6 +188,7 @@ impl ShottrEditorSession {
             drag: None,
             pan: Point::new(0.0, 0.0),
             space_down: false,
+            processing: processing::Processing::default(),
             cache: EditorRenderCache::default(),
             surface_size: (0, 0),
         };
@@ -196,6 +203,9 @@ impl ShottrEditorSession {
 
     pub fn export_rgba(&mut self, text_renderer: &TextRenderer) -> (Arc<Vec<u8>>, u32, u32) {
         self.commit_text_input();
+        if let Some(image) = self.processing.applied_pixels(&self.scene) {
+            return (image.rgba.clone(), image.width, image.height);
+        }
         let out = if self.scene.is_empty() {
             Arc::clone(&self.base_rgba)
         } else {
@@ -245,6 +255,7 @@ impl ShottrEditorSession {
     }
 
     pub fn adjust_zoom(&mut self, delta: f64) {
+        if self.processing.panel.is_some() { return; }
         let zoom = (self.zoom + delta).clamp(self.fit_zoom().min(0.25), 4.0);
         let view = self.viewport();
         let center = Point::new(view.w / 2.0, view.y + view.h / 2.0);
@@ -300,7 +311,7 @@ impl ShottrEditorSession {
         self.update_image_rect(self.viewport());
         self.sample_color(self.cursor);
 
-        let state = EditorRenderState {
+        let mut state = EditorRenderState {
             win_w,
             win_h,
             scale_factor: sf,
@@ -313,6 +324,7 @@ impl ShottrEditorSession {
             hovered_color: self.hovered_color,
             color_copy_format,
             scene: &self.scene,
+            image_undo: self.processing.can_undo(),
             draft: self.draft.as_ref(),
             active_tool: self.active_tool,
             styles: &self.styles,
@@ -323,8 +335,34 @@ impl ShottrEditorSession {
             dark_mode: is_system_dark_mode(),
         };
 
-        let (rgba, layout) = self.cache.render(&state, text_renderer, self.pan);
+        let empty = SceneGraph::new();
+        let mut pan = self.pan;
+        let visible_panel = self.processing.panel.as_ref().filter(|panel| panel.visible());
+        if let Some(panel) = visible_panel {
+            state.active_tool = None;
+            if let Some(product) = &panel.preview {
+                let image = &product.image;
+                state.base_rgba = &image.rgba;
+                state.img_w = image.width;
+                state.img_h = image.height;
+                state.img_logical_w = image.width as f64;
+                state.img_logical_h = image.height as f64;
+                state.scene = &empty;
+            }
+            state.zoom = ((win_w - 32.) / state.img_logical_w)
+                .min((win_h - EditorLayout::TOOLBAR_H - processing::HEIGHT - 32.) / state.img_logical_h)
+                .clamp(0.001, 4.0);
+            pan = Point::new(0., processing::HEIGHT / 2.);
+        }
+        let (rgba, layout) = self.cache.render(&state, text_renderer, pan);
         self.layout = layout;
+        let rgba = if let Some(panel) = visible_panel {
+            let frame = self.cache.overlay_frame();
+            panel.draw(frame, &state, &self.layout, text_renderer, self.image_scale);
+            &*frame
+        } else {
+            rgba
+        };
         if let Ok(mut buf) = self.surface.buffer_mut() {
             rgba_to_softbuffer_u32(rgba, &mut buf);
             let _ = buf.present();
@@ -370,6 +408,11 @@ impl ShottrEditorSession {
         if self.last_label_click.is_some_and(|(_, pos, _)| pos.distance_to(pt) > 4.0) {
             self.last_label_click = None;
         }
+        if self.processing.panel.is_some() {
+            let action = self.panel_move(pt);
+            self.cursor = pt;
+            return action;
+        }
         let previous = self.cursor;
         self.cursor = pt;
         let color_changed = self.sample_color(pt);
@@ -407,10 +450,9 @@ impl ShottrEditorSession {
                 if let Some(draft) = &mut self.draft {
                     draft.translate(img_pt.x - last.x, img_pt.y - last.y);
                 } else if start.distance_to(img_pt) * self.layout.display_scale >= 3.0 {
-                    let mut copy = self.scene.items()[index].clone();
-                    if let Annotation::Step { number, .. } = &mut copy {
-                        *number = self.scene.next_step_number();
-                    }
+                    let Some(mut copy) = self.scene.duplicate(index) else {
+                        return EditorAction::None;
+                    };
                     copy.translate(img_pt.x - start.x, img_pt.y - start.y);
                     self.draft = Some(copy);
                 }
@@ -430,6 +472,7 @@ impl ShottrEditorSession {
     }
 
     pub fn on_left_down(&mut self, pt: Point, duplicate: bool, renderer: &TextRenderer) -> EditorAction {
+        if self.processing.panel.is_some() { return self.panel_down(pt); }
         let previous = self.last_label_click.take();
         self.cursor = pt;
         if let Some(target) = self.layout.hit_test(pt) {
@@ -521,6 +564,10 @@ impl ShottrEditorSession {
     }
 
     pub fn on_left_up(&mut self) -> EditorAction {
+        if let Some(panel) = &mut self.processing.panel {
+            panel.start = None;
+            return EditorAction::None;
+        }
         let Some(drag) = self.drag.take() else {
             return EditorAction::None;
         };
@@ -535,6 +582,7 @@ impl ShottrEditorSession {
         } else {
             if let Some(draft) = self.draft.take() {
                 let valid = match &draft {
+                    Annotation::Solid { rect } => rect.w > 0.0 && rect.h > 0.0,
                     Annotation::Freehand { points, .. } => points.len() >= 2,
                     Annotation::Arrow { start, end, .. } => start.distance_to(*end) >= 4.0,
                     Annotation::Rect { rect, .. }
@@ -553,6 +601,7 @@ impl ShottrEditorSession {
 
     pub fn on_key(&mut self, key: &Key, mods: ModifiersState) -> EditorAction {
         self.last_label_click = None;
+        if self.processing.panel.is_some() { return self.panel_key(key, mods); }
         if self.drag.is_some() && !matches!(key, Key::Escape) {
             return EditorAction::None;
         }
@@ -560,6 +609,9 @@ impl ShottrEditorSession {
         if let Key::Character(ch) = key {
             if command || self.text_input.is_none() {
                 match ch.to_ascii_lowercase().as_str() {
+                    "d" if command && self.text_input.is_none() && self.scene.duplicate_selected() => {
+                        return EditorAction::Redraw;
+                    }
                     "c" if command => return self.handle_target(EditorHitTarget::CopyDone),
                     "s" if command => return self.handle_target(EditorHitTarget::Save),
                     #[cfg(feature = "lan-share")]
@@ -701,7 +753,7 @@ impl ShottrEditorSession {
                 EditorAction::Redraw
             }
             EditorHitTarget::Undo => {
-                self.scene.undo();
+                if !self.scene.undo() { self.undo_processing(); }
                 EditorAction::Redraw
             }
             EditorHitTarget::Redo => {
@@ -719,6 +771,10 @@ impl ShottrEditorSession {
             }
             #[cfg(feature = "lan-share")]
             EditorHitTarget::Share => EditorAction::Share,
+            EditorHitTarget::Process => {
+                self.open_panel();
+                EditorAction::Redraw
+            }
             EditorHitTarget::Save => EditorAction::SaveAndClose,
             EditorHitTarget::CopyDone => EditorAction::CopyAndClose,
             EditorHitTarget::ColorReadout => EditorAction::CopyColor(self.current_rgb()),
@@ -728,6 +784,10 @@ impl ShottrEditorSession {
             }
             EditorHitTarget::SubPen(s) => {
                 self.styles.pen_sub = s;
+                EditorAction::Redraw
+            }
+            EditorHitTarget::StepDelta(delta) => {
+                self.scene.adjust_step_start(delta);
                 EditorAction::Redraw
             }
             EditorHitTarget::SubPrivacy(s) => {
@@ -848,6 +908,7 @@ impl ShottrEditorSession {
                 highlighter: self.styles.pen_sub == PenSubTool::Highlighter,
             },
             ToolKind::Privacy => match self.styles.privacy_sub {
+                PrivacySubTool::Solid => Annotation::Solid { rect },
                 PrivacySubTool::Mosaic => Annotation::Mosaic {
                     rect,
                     block: style.size.mosaic_block(),

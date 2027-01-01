@@ -98,6 +98,27 @@ pub fn rasterize_annotation(
     let map_y = |ly: f64| ((ly - origin_y) * scale) as f32;
 
     match ann {
+        Annotation::Solid { rect } => {
+            // Cover every touched pixel, including fractional edges, with opaque black.
+            let r = rect.normalized();
+            if r.w <= 0.0 || r.h <= 0.0 {
+                return;
+            }
+            let left = map_x(r.x).floor() as u32;
+            let top = map_y(r.y).floor() as u32;
+            let right = (map_x(r.right()).ceil() as u32).min(buf_w);
+            let bottom = (map_y(r.bottom()).ceil() as u32).min(buf_h);
+            if left >= right {
+                return;
+            }
+            for row in top..bottom {
+                let start = (row as usize * buf_w as usize + left as usize) * 4;
+                let end = start + (right - left) as usize * 4;
+                for pixel in buf[start..end].chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
         Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => {
             let r = rect.normalized();
             // Intersect both ends before converting to unsigned coordinates. Moving a
@@ -250,7 +271,7 @@ pub fn rasterize_annotation(
                 cx,
                 cy,
                 &label,
-                r * 1.15,
+                (r * 1.15).min(2.7 * r / label.len() as f32),
                 [255, 255, 255, 255],
             );
         }
@@ -289,7 +310,7 @@ pub(crate) fn draw_selection(
     text: &TextRenderer,
 ) {
     let (bounds, pad) = match ann {
-        Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => (rect.normalized(), 0.0),
+        Annotation::Solid { rect } | Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => (rect.normalized(), 0.0),
         Annotation::Rect { rect, .. } | Annotation::Ellipse { rect, .. } => {
             (rect.normalized(), 3.0)
         }

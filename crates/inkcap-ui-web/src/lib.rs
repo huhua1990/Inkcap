@@ -118,6 +118,7 @@ pub enum ClipboardPanelIpc {
     SendToAi { id: String },
     RunOcr { id: String },
     OcrChoice { id: String, enable: bool },
+    EditImage { id: String },
     PinToScreen { id: String },
     RevealFile { path: String },
     OpenUrl { url: String },

@@ -23,13 +23,13 @@ pub fn export_selection_rgba(
     text_renderer: &TextRenderer,
 ) -> (Vec<u8>, u32, u32) {
     let (mut rgba, w, h) = display.crop_logical_rgba(selection);
-    let norm = selection.normalized();
+    let (x, y, _, _) = selection.to_physical(display.scale_factor);
     rasterize_committed_rgba(
         &mut rgba,
         w,
         h,
-        norm.x,
-        norm.y,
+        x as f64 / display.scale_factor,
+        y as f64 / display.scale_factor,
         display.scale_factor,
         scene,
         text_renderer,
@@ -100,6 +100,71 @@ mod tests {
     use super::*;
     use crate::editor::export_editor_rgba;
     use inkcap_core::{Annotation, MmapFrameBuffer, StrokeSize, PRESET_COLORS};
+
+    #[test]
+    fn opaque_mask_covers_fractional_edges_in_both_exports_and_png() {
+        let text = TextRenderer::load_system();
+        let mut base = [240, 240, 240, 120].repeat(240 * 120);
+        text.draw_text_centered_rgba(&mut base, 240, 120, 76.0, 39.0, "ORDER 00123", 12.0, [10, 10, 10, 255]);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let display = DisplayFrame {
+                id: 1,
+                name: "Test".into(),
+                logical_rect: Rect::new(0.0, 0.0, 240.0 / scale, 120.0 / scale),
+                physical_width: 240,
+                physical_height: 120,
+                scale_factor: scale,
+                buffer: MmapFrameBuffer::from_rgba(240, 120, scale, &base).unwrap(),
+            };
+            let mut scene = SceneGraph::new();
+            scene.push(Annotation::Solid {
+                rect: Rect::new(19.7 / scale, 23.9 / scale, 114.6 / scale, 32.4 / scale),
+            });
+            let full = export_editor_rgba(&base, 240, 120, scale, &scene, &text);
+            let crop = Rect::new(25.45 / scale, 14.45 / scale, 150.0 / scale, 70.0 / scale);
+            let (rgba, w, h) = export_selection_rgba(&display, crop, &scene, &text);
+            let png = encode_png(&rgba, w, h).unwrap();
+            let decoded = image::load_from_memory(&png).unwrap().into_rgba8();
+            for (x, y, pixel) in decoded.enumerate_pixels() {
+                let offset = ((y + 14) * 240 + x + 25) as usize * 4;
+                let expected = if x < 110 && (9..43).contains(&y) {
+                    &[0, 0, 0, 255][..]
+                } else {
+                    &base[offset..offset + 4]
+                };
+                assert_eq!(pixel.0, expected);
+                assert_eq!(&full[offset..offset + 4], expected);
+            }
+            assert!(scene.undo());
+            assert_eq!(export_editor_rgba(&base, 240, 120, scale, &scene, &text), base);
+        }
+    }
+
+    #[test]
+    fn downscaled_jpeg_is_independent_of_masked_pixels() {
+        let text = TextRenderer::load_system();
+        let (width, height) = (1900, 1900);
+        let mut base = vec![255; (width * height * 4) as usize];
+        let mut scene = SceneGraph::new();
+        scene.push(Annotation::Solid { rect: Rect::new(40.0, 25.0, 200.0, 40.0) });
+        let encode = |base: &[u8]| {
+            let pixels = export_editor_rgba(base, width, height, 2.0, &scene, &text);
+            let (data, ext, w, h) = encode_image_with_options(
+                &pixels, width, height, 2.0, SaveFormat::Auto, true,
+            ).unwrap();
+            assert_eq!((ext, w, h), ("jpg", 950, 950));
+            data
+        };
+        let blank = encode(&base);
+        text.draw_text_centered_rgba(
+            &mut base, width, height, 280.0, 90.0, "ORDER 00123", 32.0, [0, 0, 0, 255],
+        );
+        // Include both boundary pixels even on machines without a system font.
+        for (x, y) in [(80, 50), (479, 129)] {
+            base[((y * width + x) * 4) as usize] = 0;
+        }
+        assert!(blank == encode(&base));
+    }
 
     #[test]
     fn exports_omit_selection_outline_without_changing_selection() {

@@ -34,6 +34,7 @@ enum DragKind {
     ResizingSelection { handle: ResizeHandle, orig: Rect },
     DrawingAnnotation { start: Point },
     MovingAnnotation { start: Point },
+    Duplicating { start: Point, index: usize },
 }
 
 /// Pure state machine driving the Snipaste / WeChat-style capture workflow.
@@ -108,6 +109,10 @@ impl CaptureStateMachine {
     }
 
     pub fn on_pointer_down(&mut self, p: Point) -> CaptureAction {
+        self.on_pointer_down_with_duplicate(p, false)
+    }
+
+    pub fn on_pointer_down_with_duplicate(&mut self, p: Point, duplicate: bool) -> CaptureAction {
         self.cursor = p;
         self.ai_menu_open = false;
 
@@ -159,6 +164,10 @@ impl CaptureStateMachine {
                     CaptureAction::Redraw
                 } else if let Some(idx) = self.scene.hit_test_top(p) {
                     self.scene.selected_index = Some(idx);
+                    if duplicate {
+                        self.drag = Some(DragKind::Duplicating { start: p, index: idx });
+                        return CaptureAction::Redraw;
+                    }
                     self.scene.snapshot_before_move();
                     self.drag = Some(DragKind::MovingAnnotation { start: p });
                     CaptureAction::Redraw
@@ -249,6 +258,17 @@ impl CaptureStateMachine {
                 }
                 CaptureAction::Redraw
             }
+            DragKind::Duplicating { start, index } => {
+                if let Some(draft) = self.draft.as_mut() {
+                    draft.translate(p.x - previous.x, p.y - previous.y);
+                } else if start.distance_to(p) >= 3.0 {
+                    self.draft = self.scene.duplicate(index);
+                    if let Some(draft) = self.draft.as_mut() {
+                        draft.translate(p.x - start.x, p.y - start.y);
+                    }
+                }
+                CaptureAction::Redraw
+            }
             DragKind::MovingAnnotation { start } => {
                 let dx = p.x - start.x;
                 let dy = p.y - start.y;
@@ -285,9 +305,10 @@ impl CaptureStateMachine {
                 }
                 CaptureAction::Redraw
             }
-            DragKind::DrawingAnnotation { .. } => {
+            DragKind::DrawingAnnotation { .. } | DragKind::Duplicating { .. } => {
                 if let Some(draft) = self.draft.take() {
                     let valid = match &draft {
+                        Annotation::Solid { rect } => rect.w > 0.0 && rect.h > 0.0,
                         Annotation::Freehand { points, .. } => points.len() >= 2,
                         Annotation::Arrow { start, end, .. } => start.distance_to(*end) >= 4.0,
                         Annotation::Rect { rect, .. }
@@ -333,7 +354,8 @@ impl CaptureStateMachine {
             self.drag = None;
             self.selection = None;
             self.selected_window_id = None;
-            self.scene.clear();
+            self.scene = SceneGraph::new();
+            self.draft = None;
             self.mode = CaptureMode::Selecting;
             return CaptureAction::Redraw;
         }
@@ -379,6 +401,7 @@ impl CaptureStateMachine {
                 highlighter: self.styles.pen_sub == PenSubTool::Highlighter,
             },
             ToolKind::Privacy => match self.styles.privacy_sub {
+                PrivacySubTool::Solid => Annotation::Solid { rect },
                 PrivacySubTool::Mosaic => Annotation::Mosaic {
                     rect,
                     block: style.size.mosaic_block(),

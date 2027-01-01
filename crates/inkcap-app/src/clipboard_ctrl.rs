@@ -969,6 +969,10 @@ impl ClipboardController {
             ClipboardPanelIpc::RunOcr { id } => {
                 return ClipboardIpcFollowup::RunOcr(id);
             }
+            ClipboardPanelIpc::EditImage { id } => {
+                self.hide_panel(cfg);
+                return ClipboardIpcFollowup::EditImage(id);
+            }
             ClipboardPanelIpc::PinToScreen { id } => {
                 self.hide_panel(cfg);
                 return ClipboardIpcFollowup::PinToScreen(id);
@@ -1109,6 +1113,7 @@ pub enum ClipboardIpcFollowup {
     SendToAi(String),
     RunOcr(String),
     OcrChoice { id: String, enable: bool },
+    EditImage(String),
     PinToScreen(String),
 }
 

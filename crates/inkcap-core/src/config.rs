@@ -164,6 +164,8 @@ impl Default for LanShareConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub annotation_styles: crate::ToolStyleMemory,
     pub general: GeneralConfig,
     pub hotkeys: HotkeyConfig,
     pub ai: AiConfig,
@@ -403,6 +405,7 @@ pub struct RecordingConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            annotation_styles: Default::default(),
             general: GeneralConfig {
                 launch_at_login: true,
                 save_dir: "~/Pictures/Inkcap".to_string(),
@@ -706,6 +709,28 @@ mod tests {
         assert!(saved.ai.image_commands[0].pinned);
         assert_eq!(saved.ai.image_commands[0].prompt, "复现步骤\n实际结果");
         assert_eq!(saved.ai.presets.len(), AppConfig::default().ai.presets.len());
+    }
+
+    #[test]
+    fn annotation_styles_round_trip_and_upgrade_old_preferences() {
+        let mut config = AppConfig::default();
+        config.general.save_dir = "custom".into();
+        config.annotation_styles.privacy_sub = crate::PrivacySubTool::Solid;
+        config.annotation_styles.step.color = crate::PRESET_COLORS[3];
+        config.annotation_styles.pen.size = crate::StrokeSize::Large;
+        let body = toml::to_string(&config).unwrap();
+        let loaded: AppConfig = toml::from_str(&body).unwrap();
+        assert_eq!(loaded.annotation_styles, config.annotation_styles);
+        assert!(!body.contains("step_start"));
+        let mut old: toml::Table = toml::from_str(&body).unwrap();
+        old.remove("annotation_styles");
+        let loaded: AppConfig = old.clone().try_into().unwrap();
+        assert_eq!(loaded.annotation_styles, crate::ToolStyleMemory::default());
+        assert_eq!(loaded.general.save_dir, "custom");
+        old.insert("annotation_styles".into(), toml::toml! { privacy_sub = "Blur" }.into());
+        let partial: AppConfig = old.try_into().unwrap();
+        assert_eq!(partial.annotation_styles.privacy_sub, crate::PrivacySubTool::Blur);
+        assert_eq!(partial.annotation_styles.step, loaded.annotation_styles.step);
     }
 
     #[cfg(feature = "lan-share")]

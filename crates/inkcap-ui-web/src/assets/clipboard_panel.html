@@ -780,6 +780,7 @@
           <div class="more-actions">
             ${sel.kind === "link" ? '<button class="act-btn" id="actOpenUrl">打开链接</button>' : ""}
             ${textLike ? '<button class="act-btn" id="actSnippet">存为片段 <span class="act-kbd">' + modSym + 'S</span></button>' : ""}
+            ${sel.kind === "image" ? '<button class="act-btn" id="actEditImage">编辑图片</button>' : ""}
             ${sel.kind !== "files" ? '<button class="act-btn" id="actPinScreen">贴图</button>' : ""}
             ${canShare ? '<button class="act-btn" id="actShare">局域网发送 <span class="act-kbd">' + modSym + 'L</span></button>' : ""}
             <button class="act-btn danger" id="actDel">删除 <span class="act-kbd">${delSym}</span></button>
@@ -819,6 +820,7 @@
       };
       ocrDialog.showModal();
     },
+    actEditImage: ({ id }) => sendIpc({ action: "edit_image", id }),
     actPinScreen: sel => sendIpc({ action: "pin_to_screen", id: sel.id }),
     actDel: sel => sendIpc({ action: "delete_entry", id: sel.id }),
   };

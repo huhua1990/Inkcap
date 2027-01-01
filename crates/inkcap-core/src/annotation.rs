@@ -54,6 +54,7 @@ pub enum PenSubTool {
 pub enum PrivacySubTool {
     Mosaic,
     Blur,
+    Solid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,13 +101,14 @@ impl StrokeSize {
 }
 
 /// Per-tool remembered style state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolStyle {
     pub color: [u8; 4],
     pub size: StrokeSize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ToolStyleMemory {
     pub shape_sub: ShapeSubTool,
     pub pen_sub: PenSubTool,
@@ -214,6 +216,9 @@ pub enum Annotation {
         size: StrokeSize,
         highlighter: bool,
     },
+    Solid {
+        rect: Rect,
+    },
     Mosaic {
         rect: Rect,
         block: u32,
@@ -250,6 +255,7 @@ impl Annotation {
         match self {
             Annotation::Rect { rect, .. }
             | Annotation::Ellipse { rect, .. }
+            | Annotation::Solid { rect }
             | Annotation::Mosaic { rect, .. }
             | Annotation::Blur { rect, .. } => {
                 *rect = rect.translate(dx, dy);
@@ -285,7 +291,7 @@ impl Annotation {
                 let inner = Rect::new(r.x + 6.0, r.y + 6.0, (r.w - 12.0).max(0.0), (r.h - 12.0).max(0.0));
                 outer.contains(p) && !inner.contains(p)
             }
-            Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => {
+            Annotation::Solid { rect } | Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => {
                 rect.normalized().contains(p)
             }
             Annotation::Arrow { start, end, .. } => point_to_segment_distance(p, *start, *end) <= 8.0,
@@ -425,6 +431,7 @@ impl Clone for Revision {
 
 #[derive(Debug, Clone, Default)]
 pub struct SceneGraph {
+    step_start: u32,
     items: Vec<Annotation>,
     undo_stack: EditStack,
     redo_stack: EditStack,
@@ -468,7 +475,51 @@ impl SceneGraph {
         self.pending_move.is_none() && !self.redo_stack.edits.is_empty()
     }
 
+    /// Move the document and its undo/redo payloads into cropped image coordinates.
+    pub fn rebase(&mut self, origin: Point) {
+        self.finish_move();
+        let translate = |item: &mut Annotation| item.translate(-origin.x, -origin.y);
+        self.items.iter_mut().for_each(translate);
+        for edit in self.undo_stack.edits.iter_mut().chain(&mut self.redo_stack.edits) {
+            match edit {
+                Edit::Insert(_, item) | Edit::Replace(_, item) => translate(item),
+                Edit::Restore(items) => items.iter_mut().for_each(translate),
+                Edit::Remove(_) | Edit::Move(_) | Edit::Clear => {}
+            }
+        }
+        self.selected_index = None;
+        self.changed();
+    }
+
+    pub fn adjust_step_start(&mut self, delta: i32) {
+        let next = self.next_step_number().saturating_add_signed(delta).max(1);
+        if next >= self.after_last_step() {
+            self.step_start = next;
+        }
+    }
+
+    pub fn duplicate(&self, index: usize) -> Option<Annotation> {
+        let mut copy = self.items.get(index)?.clone();
+        if let Annotation::Step { number, .. } = &mut copy {
+            *number = self.next_step_number();
+        }
+        Some(copy)
+    }
+
+    pub fn duplicate_selected(&mut self) -> bool {
+        let Some(mut copy) = self.selected_index.and_then(|i| self.duplicate(i)) else {
+            return false;
+        };
+        copy.translate(16.0, 16.0);
+        self.push(copy);
+        true
+    }
+
     pub fn next_step_number(&self) -> u32 {
+        self.after_last_step().max(self.step_start)
+    }
+
+    fn after_last_step(&self) -> u32 {
         self.items
             .iter()
             .filter_map(|a| match a {
@@ -477,7 +528,7 @@ impl SceneGraph {
             })
             .max()
             .unwrap_or(0)
-            + 1
+            .saturating_add(1)
     }
 
     fn record(&mut self, inverse: Edit) {
@@ -625,6 +676,63 @@ impl SceneGraph {
 mod tests {
     use super::*;
     use crate::CaptureStateMachine;
+
+    #[test]
+    fn step_start_and_copies_follow_the_image_history() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let mut sm = CaptureStateMachine::new(bounds, Some(bounds));
+        sm.select_tool(ToolKind::Step);
+        sm.scene.adjust_step_start(-1);
+        assert_eq!(sm.scene.next_step_number(), 1);
+        sm.scene.adjust_step_start(6);
+        for x in [80.0, 140.0] {
+            sm.on_pointer_down(Point::new(x, 80.0));
+            sm.on_pointer_up();
+        }
+        assert!(sm.scene.duplicate_selected());
+        sm.select_tool(ToolKind::Step);
+        sm.on_pointer_down_with_duplicate(Point::new(80.0, 80.0), true);
+        sm.on_pointer_move(Point::new(200.0, 90.0));
+        sm.on_pointer_up();
+        for (index, item) in sm.scene.items().iter().enumerate() {
+            assert!(matches!(item, Annotation::Step { number, .. } if *number == index as u32 + 7));
+        }
+        assert_eq!(sm.scene.next_step_number(), 11);
+        assert!(sm.scene.undo());
+        assert_eq!(sm.scene.next_step_number(), 10);
+        sm.scene.rebase(Point::new(30.0, 20.0));
+        assert!(sm.scene.redo());
+        assert!(matches!(sm.scene.items()[3], Annotation::Step { center, number: 10, .. }
+            if center == Point::new(170.0, 70.0)));
+        sm.scene.clear();
+        assert_eq!(sm.scene.next_step_number(), 7);
+        assert!(sm.scene.undo());
+        assert_eq!(sm.scene.next_step_number(), 11);
+        sm.on_right_click();
+        assert_eq!(sm.scene.next_step_number(), 1);
+        assert!(!sm.scene.can_undo());
+    }
+
+    #[test]
+    fn solid_drag_move_and_undo() {
+        let bounds = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let mut sm = CaptureStateMachine::new(bounds, Some(bounds));
+        sm.styles.privacy_sub = PrivacySubTool::Solid;
+        sm.select_tool(ToolKind::Privacy);
+        sm.on_pointer_down(Point::new(100.0, 80.0));
+        sm.on_pointer_move(Point::new(20.0, 30.0));
+        sm.on_pointer_up();
+        sm.select_tool(ToolKind::Privacy);
+        sm.on_pointer_down(Point::new(50.0, 50.0));
+        sm.on_pointer_move(Point::new(60.0, 50.0));
+        sm.on_pointer_up();
+        assert_eq!(sm.scene.items(), &[Annotation::Solid { rect: Rect::new(30.0, 30.0, 80.0, 50.0) }]);
+        assert!(sm.scene.undo());
+        assert!(sm.scene.undo());
+        assert!(sm.scene.is_empty());
+        assert!(sm.scene.redo());
+        assert_eq!(sm.scene.hit_test_top(Point::new(21.0, 40.0)), Some(0));
+    }
 
     fn step(number: u32) -> Annotation {
         Annotation::Step {

@@ -93,6 +93,7 @@ enum AppEvent {
     CaptureActiveWindow,
     WindowsEnumerated(WindowId, Vec<WindowRect>),
     AiStream { request: CancellationToken, event: AiStreamEvent },
+    ProductReady(WindowId, CancellationToken, Result<product::Product, String>),
     Saved(Result<std::path::PathBuf, String>),
     ImageReady {
         request: CancellationToken,
@@ -371,6 +372,9 @@ fn main() {
                     tray::MENU_AI_TEXT => {
                         let _ = proxy.send_event(AppEvent::OpenAiText(String::new()));
                     }
+                    tray::MENU_EDIT_CLIPBOARD => {
+                        jobs.load(&config, ImageAction::Edit, ImageSource::SystemClipboard);
+                    }
                     MENU_PIN_CLIPBOARD => {
                         pin_from_clipboard(&platform, &proxy, elwt, &mut pins);
                     }
@@ -425,6 +429,7 @@ fn main() {
                     other => {
                         let history_action = other.strip_prefix(MENU_HIST_COPY_PREFIX)
                             .map(|id| (id, ImageAction::Copy))
+                            .or_else(|| other.strip_prefix(tray::MENU_HIST_EDIT_PREFIX).map(|id| (id, ImageAction::Edit)))
                             .or_else(|| other.strip_prefix(MENU_HIST_PIN_PREFIX).map(|id| (id, ImageAction::Pin)));
                         if let Some((id, action)) = history_action {
                             if let Some(entry) = id.parse().ok().and_then(|id| history.get(id)).cloned() {
@@ -545,7 +550,10 @@ fn main() {
                             config.general.show_magnifier,
                             &text_renderer,
                         ) {
-                            Ok(session) => {
+                            Ok(mut session) => {
+                                for display in &mut session.displays {
+                                    display.state.styles = config.annotation_styles;
+                                }
                                 tracing::debug!(
                                     capture_ms,
                                     total_ms = started.elapsed().as_millis() as u64,
@@ -592,6 +600,13 @@ fn main() {
                     Err(e) => inkcap_platform::show_error(&format!("无法打开截屏，请重试。\n{e}")),
                 }
             }
+            Event::UserEvent(AppEvent::ProductReady(id, token, result)) => {
+                if let Some(ed) = editor.as_mut().filter(|ed| ed.window_id() == id && !token.is_cancelled()) {
+                    if let Some((action, product)) = ed.finish_product(result) {
+                        deliver_product(action, product, id, &config, &mut jobs, &proxy);
+                    }
+                }
+            }
             Event::UserEvent(AppEvent::Saved(result)) => {
                 let (save, success) = jobs.saves.complete(result);
                 if success && overlay.is_none() {
@@ -624,6 +639,7 @@ fn main() {
                         }
                         None
                     }
+                    SaveTarget::Copy => Some("加工图片"),
                     SaveTarget::Automatic => None,
                     SaveTarget::Pin => return,
                 };
@@ -665,11 +681,10 @@ fn main() {
                     return;
                 }
                 match result {
-                    #[cfg(feature = "lan-share")]
                     Ok(ImageResult::Edit(image)) => {
                         if let Some(current) = &editor {
                             current.window.set_focus();
-                            share.error("请先完成当前图片的编辑，再打开接收的图片");
+                            feedback = Feedback::show(elwt, &text_renderer, "请先完成当前图片的编辑");
                             return;
                         }
                         ensure_edit_menu(true);
@@ -677,10 +692,11 @@ fn main() {
                             elwt, image.rgba, image.width, image.height, image.scale,
                             config.general.prefer_100_zoom,
                             config.general.editor_always_on_top,
+                            config.annotation_styles,
                             &config.ai.presets, &text_renderer,
                         ) {
                             Ok(ed) => editor = Some(ed),
-                            Err(message) => share.error(&message),
+                            Err(message) => inkcap_platform::show_error(&message),
                         }
                     }
                     Ok(ImageResult::Copy(image)) => {
@@ -878,7 +894,9 @@ fn main() {
                 let mut warning = None;
                 let failure = result.as_ref().err().copied();
                 if let Ok(next) = result {
-                    let next = *next;
+                    let mut next = *next;
+                    // Earlier queued saves may complete after a more recent toolbar click.
+                    next.annotation_styles = config.annotation_styles;
                     if matches!(kind, Saved::Ai { key_changed: true })
                         || config.active_provider().map(|p| (&p.id, &p.base_url))
                             != next.active_provider().map(|p| (&p.id, &p.base_url))
@@ -973,6 +991,11 @@ fn main() {
                         #[cfg(feature = "clipboard")]
                         Saved::OcrSearch { .. } => sw.settings_result("ocrSearch", config.clipboard.ocr_search_enabled, failure),
                         Saved::Folder => sw.settings_result("folder", &config.general.save_dir, failure),
+                        Saved::Styles => {
+                            if let Some(message) = failure {
+                                inkcap_platform::show_error(message);
+                            }
+                        }
                         Saved::Login => sw.settings_result("login", config.general.launch_at_login, failure),
                     }
                 } else if let Some(message) = failure {
@@ -1154,6 +1177,11 @@ fn main() {
                             jobs.load(&config, ImageAction::Ocr, ImageSource::Clipboard(loader));
                         }
                     }
+                    ClipboardIpcFollowup::EditImage(id) => {
+                        if let Some(loader) = clipboard_ctrl.image_loader(&id) {
+                            jobs.load(&config, ImageAction::Edit, ImageSource::Clipboard(loader));
+                        }
+                    }
                     ClipboardIpcFollowup::PinToScreen(id) => {
                         if clipboard_ctrl.entry_kind_is_image(&id) {
                             if let Some(loader) = clipboard_ctrl.image_loader(&id) {
@@ -1304,7 +1332,21 @@ fn main() {
                                             CaptureAction::CopyAndExit
                                         }
                                     } else {
-                                        display.handle_left_down(pt)
+                                        let previous = display.state.styles;
+                                        let action = display.handle_left_down(pt, modifiers.alt_key());
+                                        let styles = display.state.styles;
+                                        if styles != previous {
+                                            config.annotation_styles = styles;
+                                            settings_writer.submit(Change::Styles(styles));
+                                            for other in &mut ov.displays {
+                                                other.state.styles = styles;
+                                            }
+                                            if let Some(ed) = &mut editor {
+                                                ed.styles = styles;
+                                                ed.window.request_redraw();
+                                            }
+                                        }
+                                        action
                                     }
                                 }
                                 (MouseButton::Left, ElementState::Released) => {
@@ -1314,7 +1356,7 @@ fn main() {
                                     if ov.displays[idx].state.selection.is_some() {
                                         if overlay_ocr_only {
                                             CaptureAction::RunOcr
-                                        } else if was_selecting
+                                        } else if was_selecting && !modifiers.alt_key()
                                             && matches!(ov.purpose, OverlayPurpose::Screenshot)
                                         {
                                             if let Some((rgba, w, h, sel)) =
@@ -1453,7 +1495,13 @@ fn main() {
                             }
                             CaptureAction::EnterEditor => {
                                 if let Some((rgba, w, h, sel)) = ov.export_active(&text_renderer) {
-                                    let sf = ov.displays[ov.active_display].frame.scale_factor;
+                                    let display = &mut ov.displays[ov.active_display];
+                                    let sf = display.frame.scale_factor;
+                                    let mut scene = std::mem::take(&mut display.state.scene);
+                                    let (x, y, _, _) = sel.to_physical(sf);
+                                    scene.rebase(Point::new(x as f64 / sf, y as f64 / sf));
+                                    // Only the live editor needs the unflattened base.
+                                    let original = (!scene.is_empty()).then(|| display.frame.crop_logical_rgba(sel).0);
                                     last_selection = Some((ov.displays[ov.active_display].frame.id, sel));
                                     overlay = None;
                                     present_captured(
@@ -1471,7 +1519,7 @@ fn main() {
                                         &mut thumbnail,
                                         &mut editor,
                                         &mut feedback,
-                                        Some(AfterCropMode::Editor),
+                                        Some((scene, original)),
                                     );
                                 } else {
                                     overlay = None;
@@ -1562,6 +1610,7 @@ fn main() {
                                                 sf,
                                                 config.general.prefer_100_zoom,
                                                 config.general.editor_always_on_top,
+                                                config.annotation_styles,
                                                 &config.ai.presets,
                                                 &text_renderer,
                                             ) {
@@ -1632,7 +1681,19 @@ fn main() {
                             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                                 (MouseButton::Left, ElementState::Pressed) => {
                                     let pt = ed.cursor;
-                                    ed.on_left_down(pt, modifiers.alt_key(), &text_renderer)
+                                    let previous = ed.styles;
+                                    let action = ed.on_left_down(pt, modifiers.alt_key(), &text_renderer);
+                                    if ed.styles != previous {
+                                        config.annotation_styles = ed.styles;
+                                        settings_writer.submit(Change::Styles(ed.styles));
+                                        if let Some(ov) = &mut overlay {
+                                            for display in &mut ov.displays {
+                                                display.state.styles = ed.styles;
+                                                display.window.request_redraw();
+                                            }
+                                        }
+                                    }
+                                    action
                                 }
                                 (MouseButton::Left, ElementState::Released) => ed.on_left_up(),
                                 _ => EditorAction::None,
@@ -1657,11 +1718,16 @@ fn main() {
                                     feedback = Feedback::show(elwt, &text_renderer, &format!("已复制 {col}"));
                                 }
                             }
+                            EditorAction::Preview | EditorAction::SaveCopy | EditorAction::SaveAndClose => {
+                                if let Some(product) = ed.request_product(action.clone(), &config, &proxy, &rt) {
+                                    deliver_product(action, product, window_id, &config, &mut jobs, &proxy);
+                                }
+                            }
                             #[cfg(feature = "lan-share")]
                             EditorAction::Share => {
-                                let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                let image = Screenshot::new(rgba, w, h, ed.image_scale);
-                                let _ = proxy.send_event(AppEvent::Share(share_ctrl::Action::Image(image)));
+                                if let Some(product) = ed.request_product(action.clone(), &config, &proxy, &rt) {
+                                    deliver_product(action, product, window_id, &config, &mut jobs, &proxy);
+                                }
                             }
                             EditorAction::CopyAndClose => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
@@ -1672,11 +1738,6 @@ fn main() {
                                 history.push_with_scale("编辑截图", w, h, rgba, ed.image_scale);
                                 tray.refresh_menu(&history, &config.hotkeys);
                                 editor = None;
-                            }
-                            EditorAction::SaveAndClose => {
-                                let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                jobs.saves.enqueue(&config, Screenshot::new(rgba, w, h, ed.image_scale),
-                                    SaveTarget::Editor(window_id, "已保存截图"));
                             }
                             EditorAction::PinAndClose => {
                                 let (rgba, w, h) = ed.export_rgba(&text_renderer);
@@ -1701,21 +1762,22 @@ fn main() {
                             }
                             EditorAction::Close => {
                                 // Honor Shottr Advanced "Action when hiding with Esc"
-                                if config.general.esc_copy_image || config.general.esc_save_image {
+                                if config.general.esc_copy_image {
                                     let (rgba, w, h) = ed.export_rgba(&text_renderer);
-                                    if config.general.esc_copy_image {
-                                        if !copied(platform.write_image(&rgba, w, h)) {
-                                            return;
-                                        }
-                                        feedback = Feedback::show(elwt, &text_renderer, "截图已复制");
-                                    }
-                                    if config.general.esc_save_image {
-                                        jobs.saves.enqueue(&config, Screenshot::new(rgba, w, h, ed.image_scale),
-                                            SaveTarget::Editor(window_id, "编辑截图"));
+                                    if !copied(platform.write_image(&rgba, w, h)) {
                                         return;
                                     }
-                                    history.push_with_scale("编辑截图", w, h, rgba, ed.image_scale);
-                                    tray.refresh_menu(&history, &config.hotkeys);
+                                    feedback = Feedback::show(elwt, &text_renderer, "截图已复制");
+                                    if !config.general.esc_save_image {
+                                        history.push_with_scale("编辑截图", w, h, rgba, ed.image_scale);
+                                        tray.refresh_menu(&history, &config.hotkeys);
+                                    }
+                                }
+                                if config.general.esc_save_image {
+                                    if let Some(product) = ed.request_product(EditorAction::SaveAndClose, &config, &proxy, &rt) {
+                                        deliver_product(EditorAction::SaveAndClose, product, window_id, &config, &mut jobs, &proxy);
+                                    }
+                                    return;
                                 }
                                 editor = None;
                             }
@@ -1838,7 +1900,7 @@ fn present_captured<T: 'static>(
     thumbnail: &mut Option<ThumbnailSession>,
     editor: &mut Option<ShottrEditorSession>,
     feedback: &mut Option<Feedback>,
-    override_crop_mode: Option<AfterCropMode>,
+    editor_input: Option<(inkcap_core::SceneGraph, Option<Vec<u8>>)>,
 ) {
     let copy_failed = config.general.after_copy && !copied(platform.write_image(&rgba, w, h));
     let rgba = Arc::new(rgba);
@@ -1850,12 +1912,14 @@ fn present_captured<T: 'static>(
     if config.general.after_copy && !copy_failed && !config.general.after_save {
         *feedback = Feedback::show(elwt, text_renderer, "截图已复制");
     }
-    if !config.general.after_show && !save_failed && !copy_failed {
+    if editor_input.is_none() && !config.general.after_show && !save_failed && !copy_failed {
         return;
     }
 
-    let mode = if config.general.after_show {
-        override_crop_mode.unwrap_or(config.general.after_crop_mode)
+    let mode = if editor_input.is_some() {
+        AfterCropMode::Editor
+    } else if config.general.after_show {
+        config.general.after_crop_mode
     } else {
         AfterCropMode::Thumbnail
     };
@@ -1871,18 +1935,23 @@ fn present_captured<T: 'static>(
         AfterCropMode::Editor => {
             *thumbnail = None;
             ensure_edit_menu(true);
+            let (scene, original) = editor_input.unwrap_or_default();
             match ShottrEditorSession::open(
                 elwt,
-                rgba,
+                original.map(Arc::new).unwrap_or(rgba),
                 w,
                 h,
                 sf,
                 config.general.prefer_100_zoom,
                 config.general.editor_always_on_top,
+                config.annotation_styles,
                 &config.ai.presets,
                 text_renderer,
             ) {
-                Ok(ed) => *editor = Some(ed),
+                Ok(mut ed) => {
+                    ed.scene = scene;
+                    *editor = Some(ed);
+                }
                 Err(e) => error!("editor open failed: {e}"),
             }
         }
@@ -1896,6 +1965,9 @@ fn handle_overlay_key(
     mods: ModifiersState,
 ) -> CaptureAction {
     let sm = &mut ov.displays[idx].state;
+    if sm.draft.is_some() && !matches!(key, Key::Escape) {
+        return CaptureAction::None;
+    }
     if let Some((_, ref mut text)) = sm.text_input {
         match key {
             Key::Escape => {
@@ -1947,10 +2019,15 @@ fn handle_overlay_key(
                 CaptureAction::CopyColor
             } else if lower == "e" && !mods.super_key() && !mods.control_key() {
                 CaptureAction::EnterEditor
+            } else if lower == "c" && !is_record {
+                CaptureAction::CopyAndExit
+            } else if lower == "d" && !is_record && (mods.super_key() || mods.control_key()) {
+                sm.scene.duplicate_selected();
+                CaptureAction::Redraw
             } else if lower == "s" && (mods.super_key() || mods.control_key()) {
                 CaptureAction::SaveAndExit
-            } else if lower == "z" && (mods.super_key() || mods.control_key()) {
-                if mods.shift_key() {
+            } else if matches!(lower.as_str(), "z" | "y") && (mods.super_key() || mods.control_key()) {
+                if mods.shift_key() || lower == "y" {
                     sm.scene.redo();
                 } else {
                     sm.scene.undo();
@@ -2025,6 +2102,29 @@ fn handle_pin_context_action(
         _ => {}
     }
     None
+}
+
+fn deliver_product(
+    action: EditorAction,
+    product: product::Product,
+    id: WindowId,
+    config: &AppConfig,
+    jobs: &mut ImageJobs,
+    _proxy: &EventLoopProxy<AppEvent>,
+) {
+    match action {
+        #[cfg(feature = "lan-share")]
+        EditorAction::Share => {
+            let _ = _proxy.send_event(AppEvent::Share(share_ctrl::Action::Product(product.file)));
+        }
+        EditorAction::SaveCopy => {
+            jobs.saves.enqueue_product(config, product, SaveTarget::Copy);
+        }
+        EditorAction::SaveAndClose => {
+            jobs.saves.enqueue_product(config, product, SaveTarget::Editor(id, "已保存截图"));
+        }
+        _ => {}
+    }
 }
 
 fn save_rgba_file(

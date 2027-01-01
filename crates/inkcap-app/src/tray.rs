@@ -13,6 +13,8 @@ pub const MENU_ACTIVE_WINDOW: &str = "active_window";
 pub const MENU_REPEAT_AREA: &str = "repeat_area";
 pub const MENU_AI_TEXT: &str = "ai_text";
 pub const MENU_INSTANT_OCR: &str = "instant_ocr";
+pub const MENU_EDIT_CLIPBOARD: &str = "edit_clipboard";
+pub const MENU_HIST_EDIT_PREFIX: &str = "hist_edit:";
 pub const MENU_PIN_CLIPBOARD: &str = "pin_clipboard";
 pub const MENU_DELAY_3S: &str = "delay_3s";
 pub const MENU_DELAY_5S: &str = "delay_5s";
@@ -250,6 +252,7 @@ fn build_tray_menu(
         make_menu_icon(IconKind::Pin, fg),
         parse_accelerator(&hotkeys.pin_clipboard),
     ));
+    let _ = menu.append(&MenuItem::with_id(MENU_EDIT_CLIPBOARD, "编辑剪贴板图片", true, None));
     #[cfg(feature = "clipboard")]
     if clipboard_enabled {
         let _ = menu.append(&IconMenuItem::with_id(
@@ -338,6 +341,7 @@ fn build_tray_menu(
             let item_sub = Submenu::new(format!("{}  {}", entry.title, entry.summary()), true);
             let _ = item_sub.append(&MenuItem::with_id(format!("{MENU_HIST_COPY_PREFIX}{}", entry.id), "复制图片", true, None));
             let _ = item_sub.append(&MenuItem::with_id(format!("{MENU_HIST_PIN_PREFIX}{}", entry.id), "贴图 (Pin)", true, None));
+            let _ = item_sub.append(&MenuItem::with_id(format!("{MENU_HIST_EDIT_PREFIX}{}", entry.id), "编辑图片", true, None));
             let _ = hist_sub.append(&item_sub);
         }
         let _ = hist_sub.append(&PredefinedMenuItem::separator());

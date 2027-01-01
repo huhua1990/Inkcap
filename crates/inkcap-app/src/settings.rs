@@ -10,6 +10,7 @@ use tracing::{error, warn};
 use crate::AppEvent;
 
 pub(super) enum Change {
+    Styles(inkcap_core::ToolStyleMemory),
     General {
         config: Box<AppConfig>,
         revision: u64,
@@ -30,6 +31,7 @@ pub(super) enum Change {
 
 #[derive(Debug)]
 pub(super) enum Saved {
+    Styles,
     General(u64),
     Ai { key_changed: bool },
     #[cfg(feature = "clipboard")]
@@ -51,9 +53,9 @@ impl SettingsWriter {
             .spawn(move || {
                 let mut pending = None;
                 while let Some(mut change) = pending.take().or_else(|| rx.recv().ok()) {
-                    // Coalesce adjacent full form snapshots only. A different command
+                    // Coalesce adjacent snapshots of the same kind. A different command
                     // is a barrier, including opening a new window or quitting.
-                    if matches!(change, Change::General { .. }) {
+                    if matches!(change, Change::General { .. } | Change::Styles(_)) {
                         let deadline = Instant::now() + Duration::from_millis(150);
                         while let Some(remaining) = deadline.checked_duration_since(Instant::now())
                         {
@@ -109,6 +111,10 @@ impl SettingsWriter {
 
 impl Change {
     fn merge(&mut self, mut newer: Self) -> Option<Self> {
+        if let (Self::Styles(current), Self::Styles(latest)) = (&mut *self, &newer) {
+            *current = *latest;
+            return None;
+        }
         if let (
             Self::General {
                 login_changed: first,
@@ -136,6 +142,7 @@ fn persist(change: Change, current: &AppConfig) -> (Saved, Result<AppConfig, &'s
             revision,
             login_changed,
         } => {
+            config.annotation_styles = current.annotation_styles;
             config.ai.clone_from(&current.ai);
             #[cfg(feature = "clipboard")]
             {
@@ -169,6 +176,11 @@ fn persist(change: Change, current: &AppConfig) -> (Saved, Result<AppConfig, &'s
             next.clipboard.ocr_search_enabled = enabled;
             next.clipboard.ocr_search_prompted = true;
             (Saved::OcrSearch { image }, next)
+        }
+        Change::Styles(styles) => {
+            let mut next = current.clone();
+            next.annotation_styles = styles;
+            (Saved::Styles, next)
         }
         Change::Folder(path) => {
             let mut next = current.clone();
@@ -242,6 +254,23 @@ fn save_preferences(current: &AppConfig, next: &AppConfig) -> Result<(), &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_styles_coalesce_without_swallowing_form_saves() {
+        let mut pending = Change::Styles(Default::default());
+        let latest = inkcap_core::ToolStyleMemory {
+            privacy_sub: inkcap_core::PrivacySubTool::Solid,
+            ..Default::default()
+        };
+        assert!(pending.merge(Change::Styles(latest)).is_none());
+        let form = Change::General {
+            config: Box::default(),
+            revision: 1,
+            login_changed: false,
+        };
+        assert!(matches!(pending.merge(form), Some(Change::General { .. })));
+        assert!(matches!(pending, Change::Styles(styles) if styles == latest));
+    }
 
     #[test]
     fn coalescing_keeps_login_intent_and_respects_ordering_barriers() {

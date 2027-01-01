@@ -37,6 +37,7 @@ impl Screenshot {
 #[derive(Clone, Copy)]
 pub enum SaveTarget {
     Automatic,
+    Copy,
     Thumbnail(WindowId),
     Editor(WindowId, &'static str),
     Overlay(WindowId),
@@ -46,6 +47,7 @@ pub enum SaveTarget {
 pub struct Save {
     pub image: Screenshot,
     pub target: SaveTarget,
+    product: Option<crate::product::Product>,
     config: Arc<AppConfig>,
     pub keep_history: bool,
 }
@@ -144,6 +146,14 @@ impl Saves {
     }
 
     pub fn enqueue(&mut self, config: &AppConfig, image: Screenshot, target: SaveTarget) -> bool {
+        self.queue_save(config, image, target, None)
+    }
+
+    pub fn enqueue_product(&mut self, config: &AppConfig, product: crate::product::Product, target: SaveTarget) -> bool {
+        self.queue_save(config, product.image.clone(), target, Some(product))
+    }
+
+    fn queue_save(&mut self, config: &AppConfig, image: Screenshot, target: SaveTarget, product: Option<crate::product::Product>) -> bool {
         // Includes the active encoder. Keep back-to-back 4K captures bounded.
         if self.queue.len() >= 3 {
             inkcap_platform::show_error("保存队列已满，请稍后重试。");
@@ -152,6 +162,7 @@ impl Saves {
         self.queue.push_back(Save {
             image,
             target,
+            product,
             keep_history: true,
             config: Arc::new(config.clone()),
         });
@@ -166,11 +177,15 @@ impl Saves {
             return;
         };
         let image = save.image.clone();
+        let product = save.product.clone();
         let config = save.config.clone();
         let seq = self.seq;
         let proxy = self.proxy.clone();
         self.runtime.spawn(async move {
             let result = tokio::task::spawn_blocking(move || {
+                if let Some(product) = product {
+                    return product.save(&config, seq);
+                }
                 save_rgba_file(
                     &config,
                     &image.rgba,
@@ -252,7 +267,6 @@ fn ocr_quick_copy_keeps_original_for_preview() {
 
 #[derive(Debug)]
 pub enum ImageResult {
-    #[cfg(feature = "lan-share")]
     Edit(Screenshot),
     Ocr(OcrResult),
     Copy(Screenshot),
@@ -261,6 +275,7 @@ pub enum ImageResult {
 }
 
 pub enum ImageSource {
+    SystemClipboard,
     #[cfg(feature = "lan-share")]
     Shared(PathBuf, CancellationToken),
     Ready(Screenshot),
@@ -274,6 +289,13 @@ impl ImageSource {
         match self {
             #[cfg(feature = "lan-share")]
             Self::Shared(path, session) => crate::share_ctrl::load_image(&path, &session),
+            Self::SystemClipboard => {
+                use inkcap_platform::{ClipboardContent, ClipboardService};
+                match DefaultPlatform::default().read_content().ok()? {
+                    ClipboardContent::Image { rgba, width, height } => Some(Screenshot::new(rgba, width, height, 1.0)),
+                    _ => None,
+                }
+            }
             Self::Ready(image) => Some(image),
             Self::History(entry) => Some(Screenshot::new(
                 entry.rgba()?,
@@ -291,7 +313,6 @@ impl ImageSource {
 }
 
 pub enum ImageAction {
-    #[cfg(feature = "lan-share")]
     Edit,
     Ocr,
     Copy,
@@ -307,7 +328,6 @@ pub struct ImageJobs {
     #[cfg(feature = "clipboard")]
     history_ocr: bool,
     vision: CancellationToken,
-    #[cfg(feature = "lan-share")]
     edit: CancellationToken,
     slots: Arc<Semaphore>,
 }
@@ -322,7 +342,6 @@ impl ImageJobs {
             #[cfg(feature = "clipboard")]
             history_ocr: false,
             vision: CancellationToken::new(),
-            #[cfg(feature = "lan-share")]
             edit: CancellationToken::new(),
             slots: Arc::new(Semaphore::new(2)),
         }
@@ -352,8 +371,10 @@ impl ImageJobs {
         let mut change_count = None;
         let mut pin_permit = None;
         match &action {
-            #[cfg(feature = "lan-share")]
             ImageAction::Edit => {
+                if matches!(source, ImageSource::SystemClipboard) {
+                    change_count = Some(pasteboard_change_count());
+                }
                 self.edit.cancel();
                 self.edit = request.clone();
             }
@@ -413,6 +434,7 @@ impl ImageJobs {
                 let unavailable = match &source {
                     #[cfg(feature = "lan-share")]
                     ImageSource::Shared(..) => "图片过大、格式不支持或文件已移动，请直接查看原文件",
+                    ImageSource::SystemClipboard => "剪贴板中没有可编辑的图片",
                     _ => "图片已不可用",
                 };
                 let image = source.read().ok_or(unavailable)?;
@@ -426,7 +448,6 @@ impl ImageJobs {
                     ..
                 } = image;
                 match action {
-                    #[cfg(feature = "lan-share")]
                     ImageAction::Edit => Ok(ImageResult::Edit(image)),
                     ImageAction::Ocr => DefaultPlatform::default()
                         .recognize_text_with_options(rgba, width, height, &language, false)

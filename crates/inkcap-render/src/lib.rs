@@ -81,6 +81,7 @@ mod tests {
                 hovered_color: Some([248, 249, 250, 255]),
                 color_copy_format: inkcap_core::ColorCopyFormat::Hex,
                 scene: &scene,
+                image_undo: false,
                 draft: None,
                 active_tool: Some(ToolKind::Shape),
                 styles: &styles,
