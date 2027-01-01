@@ -1,17 +1,18 @@
 /* Inkcap Landing Page Interactions & Release Auto-Sync */
 (function () {
   const REPO = 'huhua1990/Inkcap';
-  const CACHE_KEY = 'inkcap-latest-release-v1';
   const CACHE_TTL_MS = 30 * 60 * 1000;
   const FETCH_TIMEOUT_MS = 4000;
 
   const FALLBACK_RELEASE = {
-    tag: 'v1.8.0',
-    version: '1.8.0',
-    htmlUrl: 'https://github.com/' + REPO + '/releases/tag/v1.8.0',
+    tag: 'v1.9.0',
+    version: '1.9.0',
+    htmlUrl: 'https://github.com/' + REPO + '/releases/tag/v1.9.0',
     assets: null,
     isLive: false,
   };
+
+  const CACHE_KEY = 'inkcap-latest-release-' + FALLBACK_RELEASE.tag;
 
   function buildAssetUrls(tag) {
     const ver = tag.replace(/^v/, '');
