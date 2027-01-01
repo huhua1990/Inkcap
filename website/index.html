@@ -1,0 +1,910 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Inkcap — macOS 与 Windows 上的轻量截图、标注和录屏工具</title>
+  <meta name="description" content="Inkcap 是一款使用 Rust 编写的轻量跨平台截图、标注、贴图、离线 OCR、AI 文本处理与录屏快剪工具。Full 版额外提供剪贴板历史、图片 OCR 文字搜索与局域网互传。">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/png" href="./assets/inkcap.png">
+  <link rel="apple-touch-icon" href="./assets/inkcap.png">
+  <script>
+    (function () {
+      try {
+        var storedTheme = localStorage.getItem('inkcap-theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var theme = (storedTheme === 'dark' || storedTheme === 'light') ? storedTheme : (prefersDark ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var urlLang = params.get('lang');
+        var storedLang = localStorage.getItem('inkcap-lang');
+        var lang = 'zh-CN';
+        if (urlLang === 'en' || urlLang === 'en-US') {
+          lang = 'en';
+        } else if (urlLang === 'zh' || urlLang === 'zh-CN') {
+          lang = 'zh-CN';
+        } else if (storedLang === 'en' || storedLang === 'zh-CN') {
+          lang = storedLang;
+        }
+        document.documentElement.lang = lang;
+        document.documentElement.setAttribute('data-lang', lang);
+      } catch (e) {
+        document.documentElement.lang = 'zh-CN';
+        document.documentElement.setAttribute('data-lang', 'zh-CN');
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./i18n.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="nav.skip">跳至正文</a>
+
+  <!-- Top Navigation -->
+  <header class="site-header" id="top">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Inkcap">
+        <img class="brand-icon" src="./assets/inkcap.png" alt="Inkcap" width="32" height="32">
+        <span class="brand-name">Inkcap</span>
+      </a>
+
+      <nav class="nav-links" id="nav-links" aria-label="主导航" data-i18n-aria="nav.aria">
+        <a href="#features" data-i18n="nav.features">功能预览</a>
+        <a href="#compare" data-i18n="nav.compare">版本对比</a>
+        <a href="#download" data-i18n="nav.download">下载</a>
+        <a href="#shortcuts" data-i18n="nav.shortcuts">快捷键</a>
+        <a href="#privacy" data-i18n="nav.privacy">隐私</a>
+        <a href="#support" data-i18n="nav.support">支持项目</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="icon-btn lang-btn" id="lang-toggle" type="button" aria-label="切换语言" data-i18n-aria="nav.langAria">
+          <span class="lang-label" id="lang-toggle-label">EN</span>
+        </button>
+
+        <button class="icon-btn theme-btn" id="theme-toggle" type="button" aria-label="切换深浅主题" data-i18n-aria="nav.themeAria">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path>
+          </svg>
+        </button>
+
+        <a class="icon-btn github-icon-btn" href="https://github.com/huhua1990/Inkcap" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库" data-i18n-aria="nav.githubAria">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.95 10.95 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.66.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"></path>
+          </svg>
+        </a>
+
+        <a class="btn btn-primary btn-sm nav-cta" href="#download">
+          <span data-i18n="nav.downloadCta">下载</span>
+        </a>
+
+        <button class="icon-btn mobile-menu-btn" id="mobile-menu-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="展开导航菜单" data-i18n-aria="nav.menuAria">
+          <svg class="icon-menu" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+          <svg class="icon-close" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-backdrop" aria-hidden="true">
+        <div class="hero-grid"></div>
+        <div class="hero-glow hero-glow-1"></div>
+        <div class="hero-glow hero-glow-2"></div>
+      </div>
+
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <a class="version-pill reveal" href="https://github.com/huhua1990/Inkcap/releases/tag/v1.8.0" target="_blank" rel="noopener noreferrer" data-release-url>
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span class="pill-version" data-release-version>v1.8.0</span>
+            <span class="pill-sep" aria-hidden="true">·</span>
+            <span data-i18n="hero.pillText">支持文字贴图、AI 文本处理与图片 OCR 搜索</span>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 3l5 5-5 5"></path>
+            </svg>
+          </a>
+
+          <h1 class="hero-title reveal reveal-delay-1" data-i18n-html="hero.title">
+            macOS 与 Windows 上的<br><span class="text-gradient">轻量截图、标注与录屏工具</span>
+          </h1>
+
+          <p class="hero-subtitle reveal reveal-delay-2" data-i18n="hero.subtitle">
+            截图后即可标注、置顶对照、离线 OCR 或录屏快剪；按需接入自己的 AI，翻译截图、提取表格或先编辑文字再处理。Full 版额外提供剪贴板历史、图片文字搜索与局域网互传。
+          </p>
+
+          <div class="hero-cta-group reveal reveal-delay-3">
+            <div class="hero-primary-wrap">
+              <a class="btn btn-primary btn-lg" id="hero-download-btn" href="#download">
+                <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3v12m0 0-4-4m4 4 4-4"></path>
+                  <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+                </svg>
+                <span id="hero-download-label" data-i18n="hero.downloadFallback">免费下载 Inkcap</span>
+              </a>
+              <p class="hero-download-note" id="hero-download-note" data-i18n="hero.noteFallback">支持 macOS（ARM64 / 通用）与 Windows 10/11 x64</p>
+            </div>
+
+            <div class="hero-secondary-actions">
+              <a class="btn btn-secondary btn-lg" href="#download">
+                <span data-i18n="hero.allDownloads">全部版本</span>
+              </a>
+              <a class="btn btn-ghost btn-lg" href="https://github.com/huhua1990/Inkcap" target="_blank" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                  <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.69-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.95 10.95 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.66.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"></path>
+                </svg>
+                <span>GitHub</span>
+              </a>
+            </div>
+          </div>
+
+          <ul class="trust-bar reveal reveal-delay-4">
+            <li data-i18n="hero.trust1">Rust 原生编写 · 轻巧迅捷</li>
+            <li data-i18n="hero.trust2">核心能力完全离线可用</li>
+            <li data-i18n="hero.trust3">macOS &amp; Windows 双平台</li>
+            <li data-i18n="hero.trust4">GPL-3.0 + 商业双协议</li>
+          </ul>
+        </div>
+
+        <div class="hero-stage reveal reveal-delay-3">
+          <div class="viewfinder-frame">
+            <span class="reticle reticle-tl" aria-hidden="true"></span>
+            <span class="reticle reticle-tr" aria-hidden="true"></span>
+            <span class="reticle reticle-bl" aria-hidden="true"></span>
+            <span class="reticle reticle-br" aria-hidden="true"></span>
+            <span class="size-chip" aria-hidden="true">1578 × 927 · PNG</span>
+            <button class="stage-zoom" type="button" data-lightbox-src="./assets/annotate.png" data-lightbox-caption-key="img.annotate" aria-label="点击放大查看标注编辑器截图" data-i18n-aria="hero.zoomAria">
+              <img src="./assets/annotate.png" width="1578" height="927" alt="Inkcap 深色标注编辑器，用编号、红框和箭头标出访问量与流量峰值，用马赛克遮住敏感信息" data-i18n-alt="img.annotate">
+              <span class="zoom-hint" data-i18n="common.zoomHint">点击查看大图</span>
+            </button>
+          </div>
+          <p class="hero-stage-caption" data-i18n="hero.caption">
+            写周报时，框出增长数字，用箭头指向流量峰值，再给邮箱打上马赛克。标好重点，直接复制到文档。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Scenarios Bento -->
+    <section class="section scenarios-section" id="scenarios">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow" data-i18n="scenarios.eyebrow">高频场景</span>
+          <h2 class="section-title" data-i18n="scenarios.title">从截取到交付，一步顺滑衔接</h2>
+          <p class="section-desc" data-i18n="scenarios.desc">复用系统文字识别、音视频编码和 WebView 能力，不绑架云端账号，也不拖慢日常节奏。</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="bento-card bento-wide reveal">
+            <div class="bento-top">
+              <span class="callout-num">1</span>
+              <span class="hotkey-chip"><kbd>F3</kbd></span>
+            </div>
+            <h3 data-i18n="scenarios.c1Title">对照资料写文档</h3>
+            <p data-i18n="scenarios.c1Desc">按 F3 把图片或文字置顶在所有窗口前。图片可滚轮缩放、调透明度；长文可滚动、调字号、双击编辑，随时保存 PNG 或导出 TXT。</p>
+          </article>
+
+          <article class="bento-card bento-wide reveal reveal-delay-1">
+            <div class="bento-top">
+              <span class="callout-num">2</span>
+              <span class="tag-chip tag-base" data-i18n="common.badgeOfflineAi">离线 + 按需 AI</span>
+            </div>
+            <h3 data-i18n="scenarios.c2Title">复制图片里的文字</h3>
+            <p data-i18n="scenarios.c2Desc">系统 OCR 在本机直接识别无法选中的文本；需要翻译、提取表格、润色或解释报错时，再预览去敏后交给自己的 AI 模型。</p>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="bento-top">
+              <span class="callout-num">3</span>
+              <span class="tag-chip tag-base" data-i18n="common.badgeMedia">MP4 / GIF</span>
+            </div>
+            <h3 data-i18n="scenarios.c3Title">演示一段操作</h3>
+            <p data-i18n="scenarios.c3Desc">框选录制范围或全屏，分别控制系统声音和麦克风，中途可暂停，快剪去掉首尾等待时间后直接导出。</p>
+          </article>
+
+          <article class="bento-card reveal reveal-delay-1">
+            <div class="bento-top">
+              <span class="callout-num">4</span>
+              <span class="tag-chip tag-full">Full</span>
+            </div>
+            <h3 data-i18n="scenarios.c4Title">找回刚复制的内容</h3>
+            <p data-i18n="scenarios.c4Desc">多词搜索图片、文字和链接，支持手动 OCR 后按图片内文字找回原图，还能用片段填模板、用快链直达搜索。</p>
+          </article>
+
+          <article class="bento-card reveal reveal-delay-2">
+            <div class="bento-top">
+              <span class="callout-num">5</span>
+              <span class="tag-chip tag-full">Full</span>
+            </div>
+            <h3 data-i18n="scenarios.c5Title">把手机照片放进文档</h3>
+            <p data-i18n="scenarios.c5Desc">可信局域网内电脑直传或手机扫码互传原图与文件，接收后右键即可标注、贴图、OCR 或问 AI。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Interactive Tabs -->
+    <section class="section features-section" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow" data-i18n="features.eyebrow">功能预览</span>
+          <h2 class="section-title" data-i18n="features.title">每一张截图都是实机界面</h2>
+          <p class="section-desc" data-i18n="features.desc">以下预览由 Inkcap 界面和渲染器生成，图表、剪贴板内容、互传记录和 AI 回复均为示例。点击截图可放大查看。</p>
+        </div>
+
+        <div class="tabs-bar" role="tablist" aria-label="核心功能切换" data-i18n-aria="features.tabsAria">
+          <button class="tab-btn is-active" type="button" role="tab" id="tab-capture" aria-controls="panel-capture" aria-selected="true" data-tab="capture">
+            <span data-i18n="features.t1">截图与标注</span>
+          </button>
+          <button class="tab-btn" type="button" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="false" tabindex="-1" data-tab="ai">
+            <span data-i18n="features.t2">离线 OCR 与 AI</span>
+          </button>
+          <button class="tab-btn" type="button" role="tab" id="tab-record" aria-controls="panel-record" aria-selected="false" tabindex="-1" data-tab="record">
+            <span data-i18n="features.t3">录屏与快剪</span>
+          </button>
+          <button class="tab-btn" type="button" role="tab" id="tab-clipboard" aria-controls="panel-clipboard" aria-selected="false" tabindex="-1" data-tab="clipboard">
+            <span data-i18n="features.t4">剪贴板与快链</span>
+            <span class="tab-mini-badge">Full</span>
+          </button>
+          <button class="tab-btn" type="button" role="tab" id="tab-share" aria-controls="panel-share" aria-selected="false" tabindex="-1" data-tab="share">
+            <span data-i18n="features.t5">局域网互传</span>
+            <span class="tab-mini-badge">Full</span>
+          </button>
+        </div>
+
+        <div class="feature-panels">
+          <!-- Panel 1: Capture & Annotate -->
+          <div class="feature-panel is-active" role="tabpanel" id="panel-capture" aria-labelledby="tab-capture">
+            <div class="feature-grid">
+              <div class="feature-copy">
+                <span class="feature-tag" data-i18n="features.p1Tag">Base 与 Full 均含</span>
+                <h3 data-i18n="features.p1Title">截下来，直接用</h3>
+                <p class="feature-lead" data-i18n="features.p1Lead">按快捷键拖出选区。只要图片按 Enter 复制；想加说明按 E 或空格打开编辑器；需要对照就点「贴图」。</p>
+                <ul class="feature-list">
+                  <li data-i18n-html="features.p1L1"><strong>精确框选</strong>　按住 <code>Shift</code> 画正方形，空格移动选区，按 <code>C</code> 取色（支持 HEX 与 RGB）。</li>
+                  <li data-i18n-html="features.p1L2"><strong>快速标注</strong>　箭头、自动递增编号、模糊/马赛克打码；方向键微调 1px / <code>Shift</code> 10px，<code>Alt/Option</code> 拖动复制。</li>
+                  <li data-i18n-html="features.p1L3"><strong>文字贴图（v1.8）</strong>　双击编辑、滚轮读长文、<code>Shift</code> 滚轮调字号、选中即复制或问 AI，可存 PNG 或导出 TXT。</li>
+                </ul>
+                <div class="subshot-switcher" role="group" aria-label="切换截图预览" data-i18n-aria="features.subshotAria">
+                  <button class="subshot-btn is-active" type="button" data-subshot="select" data-target-img="capture-preview-img" data-target-src="./assets/select.png" data-target-w="1488" data-target-h="714" data-target-alt-key="img.select" data-target-caption-key="img.select">
+                    <span data-i18n="features.subSelect">框选工具栏</span>
+                  </button>
+                  <button class="subshot-btn" type="button" data-subshot="annotate" data-target-img="capture-preview-img" data-target-src="./assets/annotate.png" data-target-w="1578" data-target-h="927" data-target-alt-key="img.annotate" data-target-caption-key="img.annotate">
+                    <span data-i18n="features.subAnnotate">标注编辑器</span>
+                  </button>
+                </div>
+              </div>
+              <div class="feature-media">
+                <button class="media-card" id="capture-preview-trigger" type="button" data-lightbox-src="./assets/select.png" data-lightbox-caption-key="img.select" aria-label="放大查看截图" data-i18n-aria="common.zoomAria">
+                  <img id="capture-preview-img" src="./assets/select.png" width="1488" height="714" loading="lazy" decoding="async" alt="框选访问数据后，工具栏提供贴图、OCR、保存、复制和编辑操作" data-i18n-alt="img.select">
+                  <span class="zoom-hint" data-i18n="common.zoomHint">点击查看大图</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 2: OCR & AI -->
+          <div class="feature-panel" role="tabpanel" id="panel-ai" aria-labelledby="tab-ai" hidden>
+            <div class="feature-grid">
+              <div class="feature-copy">
+                <span class="feature-tag" data-i18n="features.p2Tag">Base 与 Full 均含 · 本地优先</span>
+                <h3 data-i18n="features.p2Title">从图片里取文字，也能接着问</h3>
+                <p class="feature-lead" data-i18n="features.p2Lead">调用 macOS Vision 或 Windows OCR 在本机离线识别；需要理解上下文时，再交给你自己配置的本地或云端大模型。</p>
+                <ul class="feature-list">
+                  <li data-i18n-html="features.p2L1"><strong>截图问 AI</strong>　翻译、提取表格与代码、公式转 LaTeX、解释报错，并支持多轮追问。</li>
+                  <li data-i18n-html="features.p2L2"><strong>AI 文本处理（v1.8）</strong>　打开面板只预览文字，删去敏感信息后再点击预设：润色精简、中英互译、总结要点、结构化整理、解释代码或报错。</li>
+                  <li data-i18n-html="features.p2L3"><strong>自由接入服务</strong>　兼容 OpenAI（含 Ollama <code>http://127.0.0.1:11434/v1</code>）与 Anthropic 接口，密钥存系统钥匙串 / 凭据管理器。</li>
+                </ul>
+              </div>
+              <div class="feature-media">
+                <button class="media-card" type="button" data-lightbox-src="./assets/assistant.png" data-lightbox-caption-key="img.assistant" aria-label="放大查看 AI 面板截图" data-i18n-aria="common.zoomAria">
+                  <img src="./assets/assistant.png" width="1119" height="839" loading="lazy" decoding="async" alt="Inkcap 本地 AI 面板示例，提取访问次数和独立访客数，整理为周报" data-i18n-alt="img.assistant">
+                  <span class="zoom-hint" data-i18n="common.zoomHint">点击查看大图</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 3: Recorder -->
+          <div class="feature-panel" role="tabpanel" id="panel-record" aria-labelledby="tab-record" hidden>
+            <div class="feature-grid">
+              <div class="feature-copy">
+                <span class="feature-tag" data-i18n="features.p3Tag">Base 与 Full 均含 · 离线编码</span>
+                <h3 data-i18n="features.p3Title">录下操作，剪出关键几秒</h3>
+                <p class="feature-lead" data-i18n="features.p3Lead">演示设置步骤时只框住目标窗口。复用系统音视频编码能力，录制、暂停、裁剪一气呵成。</p>
+                <ul class="feature-list">
+                  <li data-i18n-html="features.p3L1"><strong>区域与全屏</strong>　按 <code>⌥⌘R</code> / <code>Ctrl+Shift+R</code> 启动录屏，选好范围按 <code>Enter</code> 开始。</li>
+                  <li data-i18n-html="features.p3L2"><strong>独立音源开关</strong>　系统声音与麦克风默认关闭，按需分别开启，避免误录杂音。</li>
+                  <li data-i18n-html="features.p3L3"><strong>快剪与导出</strong>　拖动起止点去掉等待时间；带旁白教程导出 MP4，循环短操作导出 GIF。</li>
+                </ul>
+              </div>
+              <div class="feature-media">
+                <button class="media-card" type="button" data-lightbox-src="./assets/recorder.png" data-lightbox-caption-key="img.recorder" aria-label="放大查看录屏框选截图" data-i18n-aria="common.zoomAria">
+                  <img src="./assets/recorder.png" width="1488" height="921" loading="lazy" decoding="async" alt="录屏框选示例，选中设置窗口，开启系统声音和麦克风，使用 MP4 格式" data-i18n-alt="img.recorder">
+                  <span class="zoom-hint" data-i18n="common.zoomHint">点击查看大图</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 4: Clipboard -->
+          <div class="feature-panel" role="tabpanel" id="panel-clipboard" aria-labelledby="tab-clipboard" hidden>
+            <div class="feature-grid">
+              <div class="feature-copy">
+                <span class="feature-tag feature-tag-full" data-i18n="features.p4Tag">Full 全量版专属</span>
+                <h3 data-i18n="features.p4Title">把复制过的内容找回来</h3>
+                <p class="feature-lead" data-i18n="features.p4Lead">即使刚刚又复制了链接，也能立刻找回刚才那张截图，直接粘贴、OCR 或交给 AI。</p>
+                <ul class="feature-list">
+                  <li data-i18n-html="features.p4L1"><strong>多词搜索与钉选</strong>　输入多个关键词同时匹配，按 <code>⌘/Ctrl+1~9</code> 快速粘贴，常用条目可钉选。</li>
+                  <li data-i18n-html="features.p4L2"><strong>图片文字搜索（v1.8）</strong>　按需开启后，手动 OCR 图片即可凭图内文字命中并找回原图，默认关闭保障隐私。</li>
+                  <li data-i18n-html="features.p4L3"><strong>片段与快链</strong>　支持 <code>{date}</code>、<code>{time}</code>、<code>{clipboard}</code>、<code>{cursor}</code> 模板与 URL 编码快链（<code>{raw}</code> 插入原文）。</li>
+                </ul>
+              </div>
+              <div class="feature-media">
+                <button class="media-card" type="button" data-lightbox-src="./assets/clipboard.png" data-lightbox-caption-key="img.clipboard" aria-label="放大查看剪贴板面板截图" data-i18n-aria="common.zoomAria">
+                  <img src="./assets/clipboard.png" width="1323" height="792" loading="lazy" decoding="async" alt="剪贴板面板预览已钉选的访问趋势图，左侧按类型筛选历史，右侧可粘贴、复制、OCR 或问 AI" data-i18n-alt="img.clipboard">
+                  <span class="zoom-hint" data-i18n="common.zoomHint">点击查看大图</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 5: LAN Share -->
+          <div class="feature-panel" role="tabpanel" id="panel-share" aria-labelledby="tab-share" hidden>
+            <div class="feature-grid">
+              <div class="feature-copy">
+                <span class="feature-tag feature-tag-full" data-i18n="features.p5Tag">Full 全量版专属</span>
+                <h3 data-i18n="features.p5Title">局域网互传，免登录免云端</h3>
+                <p class="feature-lead" data-i18n="features.p5Lead">在可信局域网内快速收发原图、文字和文件，支持电脑直传与手机浏览器扫码共享。</p>
+                <ul class="feature-list">
+                  <li data-i18n-html="features.p5L1"><strong>电脑直传</strong>　mDNS / UDP / HTTP 自动发现附近设备，也支持手动添加地址（如 <code>192.168.1.9:7890</code>）；拖放直传，接收端弹窗逐个确认（30 秒超时自动拒绝）。</li>
+                  <li data-i18n-html="features.p5L2"><strong>扫码与 PIN 共享</strong>　手机扫码或输入 4 位 PIN 加入会话，支持拍照、相册、文件、文件夹上传（默认上限 2 GiB）、断网重试与多选打包下载。</li>
+                  <li data-i18n-html="features.p5L3"><strong>无缝衔接后续处理</strong>　右键收到的图片即可编辑、转 PNG、贴图、OCR 或问 AI；支持 iPhone 分享菜单快捷指令。</li>
+                </ul>
+              </div>
+              <div class="feature-media">
+                <button class="media-card" type="button" data-lightbox-src="./assets/share.png" data-lightbox-caption-key="img.share" aria-label="放大查看局域网互传面板截图" data-i18n-aria="common.zoomAria">
+                  <img src="./assets/share.png" width="1712" height="1072" loading="lazy" decoding="async" alt="局域网互传面板：左侧展示扫码二维码、局域网地址与 PIN，右侧可选择附近 Inkcap 设备直传或会话共享并查看收发记录" data-i18n-alt="img.share">
+                  <span class="zoom-hint" data-i18n="common.zoomHint">点击查看大图</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Base vs Full Comparison -->
+    <section class="section compare-section" id="compare">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow" data-i18n="compare.eyebrow">版本对比</span>
+          <h2 class="section-title" data-i18n="compare.title">Base 精简够用，Full 一步到位</h2>
+          <p class="section-desc" data-i18n="compare.desc">两个版本均完全免费开源。Full 在 Base 全部功能之上，增加剪贴板历史、片段、快链与局域网互传，首次启动默认开启剪贴板监听。</p>
+        </div>
+
+        <div class="table-card reveal">
+          <div class="table-scroll">
+            <table class="data-table compare-table">
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="compare.colFeature">能力</th>
+                  <th scope="col" class="col-center">
+                    <span class="col-badge">Base</span>
+                    <span class="col-sub" data-i18n="compare.colBaseSub">基础版</span>
+                  </th>
+                  <th scope="col" class="col-center col-highlight">
+                    <span class="col-badge col-badge-full">Full</span>
+                    <span class="col-sub" data-i18n="compare.colFullSub">全量版 · 推荐</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-i18n="compare.r1">框选 / 全屏截图、精确取色</td>
+                  <td class="col-center"><span class="check-yes" aria-label="支持">✓</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r2">标注编辑器（箭头、编号、马赛克、模糊、文字）</td>
+                  <td class="col-center"><span class="check-yes" aria-label="支持">✓</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r3">图片贴图与文字贴图（编辑 / PNG / TXT）</td>
+                  <td class="col-center"><span class="check-yes" aria-label="支持">✓</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r4">离线 OCR（Vision / Windows OCR）</td>
+                  <td class="col-center"><span class="check-yes" aria-label="支持">✓</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r5">外接 AI 与 AI 文本处理（本地 / 云端）</td>
+                  <td class="col-center"><span class="check-yes" aria-label="支持">✓</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r6">区域 / 全屏录屏与快剪（MP4 / GIF）</td>
+                  <td class="col-center"><span class="check-yes" aria-label="支持">✓</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r7">剪贴板历史、多词搜索与钉选</td>
+                  <td class="col-center"><span class="check-no" aria-label="不包含">—</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r8">图片 OCR 文字搜索（默认关闭，按需开启）</td>
+                  <td class="col-center"><span class="check-no" aria-label="不包含">—</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r9">常用片段（Snippets）与快链（Quicklinks）</td>
+                  <td class="col-center"><span class="check-no" aria-label="不包含">—</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+                <tr>
+                  <td data-i18n="compare.r10">局域网电脑直传与手机扫码 / PIN 互传</td>
+                  <td class="col-center"><span class="check-no" aria-label="不包含">—</span></td>
+                  <td class="col-center col-highlight"><span class="check-yes" aria-label="支持">✓</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download Center -->
+    <section class="section download-section" id="download">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow" data-i18n="download.eyebrow">下载与安装</span>
+          <h2 class="section-title" data-i18n="download.title">选择适合你系统的版本</h2>
+          <p class="section-desc" data-i18n="download.desc">所有安装包均由 GitHub Actions 自动构建并发布于 GitHub Releases，附带 SHA-256 校验清单。页面会自动检查最新版本。</p>
+        </div>
+
+        <div class="release-bar reveal">
+          <div class="release-meta">
+            <span class="release-tag-label" data-i18n="download.currentLabel">当前正式版</span>
+            <strong class="release-version-num" data-release-version>v1.8.0</strong>
+            <span class="release-sync-note" id="release-sync-note" data-i18n="download.syncFallback">内置基准版本 · 自动追新</span>
+          </div>
+          <div class="release-links">
+            <a href="https://github.com/huhua1990/Inkcap/releases/tag/v1.8.0" target="_blank" rel="noopener noreferrer" data-release-url data-i18n="download.releaseNotes">版本说明</a>
+            <span aria-hidden="true">·</span>
+            <a href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer" data-asset-key="checksums" data-i18n="download.checksums">SHA-256 校验清单</a>
+            <span aria-hidden="true">·</span>
+            <a href="https://github.com/huhua1990/Inkcap/releases" target="_blank" rel="noopener noreferrer" data-i18n="download.allReleases">全部历史版本</a>
+          </div>
+        </div>
+
+        <!-- Release highlights -->
+        <div class="whatsnew-card reveal">
+          <div class="whatsnew-head">
+            <span class="whatsnew-badge">v1.8.0</span>
+            <h3 data-i18n="download.wnTitle">近期重点更新</h3>
+          </div>
+          <ul class="whatsnew-list">
+            <li data-i18n-html="download.wn1"><strong>文字贴图</strong>　双击编辑，选中一段即可复制或问 AI；可将可见区域保存为 PNG，或导出完整 TXT。</li>
+            <li data-i18n-html="download.wn2"><strong>AI 文本处理</strong>　先检查文字和目标模型，点击预设后再发送，支持润色精简、中英互译、总结要点、结构化整理和解释代码或报错。</li>
+            <li data-i18n-html="download.wn3"><strong>图片文字搜索（Full）</strong>　开启后在剪贴板历史里手动识别图片，下次输入图里的关键词即可找回原图。</li>
+          </ul>
+          <p class="whatsnew-foot" data-i18n-html="download.wnFoot">
+            同时包含 v1.7 截图性能、历史内存、录屏与快剪改进：查看 <a href="https://github.com/huhua1990/Inkcap/blob/main/docs/V1.7_QA.md" target="_blank" rel="noopener noreferrer">v1.7 验收记录</a> 与 <a href="https://github.com/huhua1990/Inkcap/blob/main/docs/V1.8_QA.md" target="_blank" rel="noopener noreferrer">v1.8 验收记录</a>。
+          </p>
+        </div>
+
+        <!-- Platform Download Cards -->
+        <div class="download-grid">
+          <article class="dl-card reveal" id="dl-card-mac">
+            <div class="dl-card-head">
+              <div class="dl-os-title">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
+                  <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83ZM15.96 6.32c.68-.83 1.14-1.98 1.01-3.12-.98.04-2.17.65-2.87 1.48-.63.73-1.18 1.9-1.03 3.02 1.1.09 2.21-.56 2.89-1.38Z"></path>
+                </svg>
+                <h3>macOS</h3>
+              </div>
+              <span class="detected-pill" id="detected-mac" hidden data-i18n="download.detected">当前系统</span>
+            </div>
+            <p class="dl-card-desc" data-i18n="download.macDesc">Apple 芯片（M1–M4）推荐 ARM64；Intel Mac 请选择通用版。</p>
+
+            <div class="dl-rows">
+              <div class="dl-row">
+                <div class="dl-row-info">
+                  <strong data-i18n="download.macArm">Apple 芯片 · ARM64</strong>
+                  <span data-i18n="download.recommended">推荐 · DMG 安装包</span>
+                </div>
+                <div class="dl-row-actions">
+                  <a class="btn btn-outline btn-sm" data-asset-key="macArmBase" href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-arm64.dmg" target="_blank" rel="noopener noreferrer">
+                    <span data-i18n="download.btnBase">Base</span>
+                  </a>
+                  <a class="btn btn-primary btn-sm" data-asset-key="macArmFull" href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-full-arm64.dmg" target="_blank" rel="noopener noreferrer">
+                    <span data-i18n="download.btnFull">Full</span>
+                  </a>
+                </div>
+              </div>
+
+              <div class="dl-row">
+                <div class="dl-row-info">
+                  <strong data-i18n="download.macUni">Intel 与 Apple 芯片 · 通用版</strong>
+                  <span data-i18n="download.dmgUniversal">Universal · DMG 安装包</span>
+                </div>
+                <div class="dl-row-actions">
+                  <a class="btn btn-outline btn-sm" data-asset-key="macUniBase" href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-universal.dmg" target="_blank" rel="noopener noreferrer">
+                    <span data-i18n="download.btnBase">Base</span>
+                  </a>
+                  <a class="btn btn-primary btn-sm" data-asset-key="macUniFull" href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-full-universal.dmg" target="_blank" rel="noopener noreferrer">
+                    <span data-i18n="download.btnFull">Full</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="dl-card reveal reveal-delay-1" id="dl-card-win">
+            <div class="dl-card-head">
+              <div class="dl-os-title">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
+                  <path d="M2 4.5 10.5 3.3v8.2H2V4.5Zm9.6-1.35L22 1.7v9.8H11.6V3.15ZM2 12.6h8.5v8.2L2 19.65V12.6Zm9.6 0H22v9.8l-10.4-1.45V12.6Z"></path>
+                </svg>
+                <h3>Windows 10 / 11</h3>
+              </div>
+              <span class="detected-pill" id="detected-win" hidden data-i18n="download.detected">当前系统</span>
+            </div>
+            <p class="dl-card-desc" data-i18n="download.winDesc">支持 x64 系统。提供一键安装版与解压即用的便携版 ZIP。</p>
+
+            <div class="dl-rows">
+              <div class="dl-row">
+                <div class="dl-row-info">
+                  <strong data-i18n="download.winExe">x64 安装版 · EXE</strong>
+                  <span data-i18n="download.winExeSub">推荐 · 含 WebView2 检测</span>
+                </div>
+                <div class="dl-row-actions">
+                  <a class="btn btn-outline btn-sm" data-asset-key="winExeBase" href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-windows-x64-setup.exe" target="_blank" rel="noopener noreferrer">
+                    <span data-i18n="download.btnBase">Base</span>
+                  </a>
+                  <a class="btn btn-primary btn-sm" data-asset-key="winExeFull" href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-full-windows-x64-setup.exe" target="_blank" rel="noopener noreferrer">
+                    <span data-i18n="download.btnFull">Full</span>
+                  </a>
+                </div>
+              </div>
+
+              <div class="dl-row">
+                <div class="dl-row-info">
+                  <strong data-i18n="download.winZip">x64 便携版 · ZIP</strong>
+                  <span data-i18n="download.winZipSub">解压到固定目录即可运行</span>
+                </div>
+                <div class="dl-row-actions">
+                  <a class="btn btn-outline btn-sm" data-asset-key="winZipBase" href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-windows-x64.zip" target="_blank" rel="noopener noreferrer">
+                    <span data-i18n="download.btnBase">Base</span>
+                  </a>
+                  <a class="btn btn-primary btn-sm" data-asset-key="winZipFull" href="https://github.com/huhua1990/Inkcap/releases/download/v1.8.0/Inkcap-1.8.0-full-windows-x64.zip" target="_blank" rel="noopener noreferrer">
+                    <span data-i18n="download.btnFull">Full</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Install Guides -->
+        <div class="guide-grid reveal">
+          <details class="accordion-card">
+            <summary data-i18n="download.macGuideTitle">macOS 安装与权限指引</summary>
+            <div class="accordion-body">
+              <ol>
+                <li data-i18n="download.macG1">打开 DMG，将 Inkcap 拖到「应用程序」并启动。点击菜单栏中的 Inkcap 图标进入设置。</li>
+                <li data-i18n="download.macG2">首次截图时，在「系统设置 → 隐私与安全性 → 屏幕录制」（部分系统称为「屏幕与系统音频录制」）中允许 Inkcap，并按提示重新打开应用。</li>
+                <li data-i18n="download.macG3">录制旁白时允许访问麦克风。Full 用户如需回车直接粘贴或全局关键词展开，请在「辅助功能」中允许 Inkcap。</li>
+              </ol>
+            </div>
+          </details>
+
+          <details class="accordion-card">
+            <summary data-i18n="download.winGuideTitle">Windows 安装与运行环境</summary>
+            <div class="accordion-body">
+              <ol>
+                <li data-i18n-html="download.winG1">运行安装程序，或将便携版 ZIP 完整解压到固定目录。启动 <code>inkcap.exe</code>，将录屏程序 <code>inkcap-rec.exe</code> 保留在同一目录。</li>
+                <li data-i18n="download.winG2">从任务栏通知区域打开 Inkcap。设置、AI 和剪贴板面板使用 Microsoft Edge WebView2，缺少运行时时按安装器提示安装。</li>
+                <li data-i18n="download.winG3">录制旁白前，在系统隐私设置中允许桌面应用访问麦克风。</li>
+              </ol>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Shortcuts -->
+    <section class="section shortcuts-section" id="shortcuts">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow" data-i18n="shortcuts.eyebrow">默认快捷键</span>
+          <h2 class="section-title" data-i18n="shortcuts.title">手指不离键盘，效率即刻到位</h2>
+          <p class="section-desc" data-i18n="shortcuts.desc">可在「设置 → 快捷键」自由改键，也能为重复上次选区、截取当前窗口、延迟截图与 AI 文本处理（默认未绑定）分配组合键。</p>
+        </div>
+
+        <div class="table-card reveal">
+          <div class="table-scroll">
+            <table class="data-table shortcuts-table">
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="shortcuts.colAction">操作</th>
+                  <th scope="col">macOS</th>
+                  <th scope="col">Windows</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-i18n="shortcuts.r1">框选截图</td>
+                  <td><kbd>⌥</kbd><kbd>⌘</kbd><kbd>A</kbd></td>
+                  <td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>A</kbd></td>
+                </tr>
+                <tr>
+                  <td data-i18n="shortcuts.r2">全屏截图</td>
+                  <td><kbd>⇧</kbd><kbd>⌘</kbd><kbd>1</kbd></td>
+                  <td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>1</kbd></td>
+                </tr>
+                <tr>
+                  <td data-i18n="shortcuts.r3">将剪贴板图片或文字置顶</td>
+                  <td><kbd>F3</kbd></td>
+                  <td><kbd>F3</kbd></td>
+                </tr>
+                <tr>
+                  <td data-i18n="shortcuts.r4">识别屏幕文字</td>
+                  <td><kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>O</kbd></td>
+                  <td><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>O</kbd></td>
+                </tr>
+                <tr>
+                  <td data-i18n="shortcuts.r5">开始或停止录屏</td>
+                  <td><kbd>⌥</kbd><kbd>⌘</kbd><kbd>R</kbd></td>
+                  <td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd></td>
+                </tr>
+                <tr>
+                  <td><span data-i18n="shortcuts.r6">打开剪贴板历史</span> <span class="tag-inline">Full</span></td>
+                  <td><kbd>⇧</kbd><kbd>⌘</kbd><kbd>V</kbd></td>
+                  <td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>V</kbd></td>
+                </tr>
+                <tr>
+                  <td><span data-i18n="shortcuts.r7">局域网互传</span> <span class="tag-inline">Full</span></td>
+                  <td><kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd></td>
+                  <td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>L</kbd></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <p class="table-footnote reveal" data-i18n="shortcuts.footnote">Mac 键盘上的 ⌘、⌥、⌃、⇧ 分别代表 Command、Option、Control 和 Shift。</p>
+      </div>
+    </section>
+
+    <!-- Privacy -->
+    <section class="section privacy-section" id="privacy">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow" data-i18n="privacy.eyebrow">数据与隐私</span>
+          <h2 class="section-title" data-i18n="privacy.title">数据留在本机，去留由你掌控</h2>
+          <p class="section-desc" data-i18n="privacy.desc">截图、标注、贴图、OCR 和录屏均可完全离线使用；只有主动发起 AI 请求时，所选内容才会发送到你自行配置的服务。</p>
+        </div>
+
+        <div class="privacy-grid">
+          <article class="privacy-card reveal">
+            <h3 data-i18n="privacy.c1Title">截图文件</h3>
+            <p data-i18n-html="privacy.c1Desc">默认保存至 <code>~/Pictures/Inkcap</code>，文件名模板默认为 <code>SCR-%Y%m%d-%H%M%S</code>，支持插入宽度、高度与序号。</p>
+          </article>
+          <article class="privacy-card reveal reveal-delay-1">
+            <h3 data-i18n="privacy.c2Title">截图历史</h3>
+            <p data-i18n="privacy.c2Desc">仅保存在内存中，退出应用即清空。默认保留 10 条（上限 20 条），超过 128 MiB 预算时优先压缩与淘汰旧图。</p>
+          </article>
+          <article class="privacy-card reveal reveal-delay-2">
+            <h3 data-i18n="privacy.c3Title">剪贴板历史（Full）</h3>
+            <p data-i18n="privacy.c3Desc">本机明文 JSON 与图片保存，可从菜单暂停监听。未钉选默认保留 200 条（图片最多 30 张、单张上限 10 MB）。</p>
+          </article>
+          <article class="privacy-card reveal">
+            <h3 data-i18n="privacy.c4Title">图片 OCR 搜索（Full）</h3>
+            <p data-i18n="privacy.c4Desc">默认关闭。开启后仅在手动识别时写入本机索引，随原图删除或淘汰；可在设置中单独清除识别文字并保留图片。</p>
+          </article>
+          <article class="privacy-card reveal reveal-delay-1">
+            <h3 data-i18n="privacy.c5Title">局域网互传（Full）</h3>
+            <p data-i18n-html="privacy.c5Desc">默认保存至 <code>~/Downloads/Inkcap-Share</code>，会话结束保留。HTTP 为明文传输，请仅在可信局域网内使用。</p>
+          </article>
+          <article class="privacy-card reveal reveal-delay-2">
+            <h3 data-i18n="privacy.c6Title">AI 请求与密钥</h3>
+            <p data-i18n="privacy.c6Desc">发起请求时才发送所选图片或文字及提示词；API 密钥保存在 macOS 钥匙串或 Windows 凭据管理器。</p>
+          </article>
+        </div>
+
+        <details class="accordion-card paths-accordion reveal">
+          <summary data-i18n="privacy.pathsTitle">查看配置文件与剪贴板数据目录</summary>
+          <div class="accordion-body">
+            <div class="table-scroll">
+              <table class="data-table paths-table">
+                <thead>
+                  <tr>
+                    <th scope="col" data-i18n="privacy.colPlatform">平台</th>
+                    <th scope="col" data-i18n="privacy.colConfig">配置文件</th>
+                    <th scope="col" data-i18n="privacy.colClipboard">剪贴板目录（Full）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>macOS</td>
+                    <td><code>~/Library/Application Support/Inkcap/config.toml</code></td>
+                    <td><code>~/Library/Application Support/Inkcap/clipboard/</code></td>
+                  </tr>
+                  <tr>
+                    <td>Windows</td>
+                    <td><code>%APPDATA%\Inkcap\config.toml</code></td>
+                    <td><code>%LOCALAPPDATA%\Inkcap\clipboard\</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="section faq-section" id="faq">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow" data-i18n="faq.eyebrow">常见问题</span>
+          <h2 class="section-title" data-i18n="faq.title">快速排疑</h2>
+        </div>
+
+        <div class="faq-list reveal">
+          <details class="accordion-card">
+            <summary data-i18n="faq.q1">快捷键没有反应怎么办？</summary>
+            <div class="accordion-body">
+              <p data-i18n-html="faq.a1">先从菜单栏或任务栏通知区域触发同一操作。若菜单可用，在「设置 → 快捷键」查看冲突提示，改用空闲组合键。Mac 的 <code>F3</code> 若触发系统功能，可试用 <code>Fn+F3</code>。</p>
+            </div>
+          </details>
+
+          <details class="accordion-card">
+            <summary data-i18n="faq.q2">为什么找不到剪贴板面板？</summary>
+            <div class="accordion-body">
+              <p data-i18n-html="faq.a2">检查下载文件名是否带 <code>-full-</code>。使用 Full 版时，还可以从菜单检查剪贴板监听是否已暂停。</p>
+            </div>
+          </details>
+
+          <details class="accordion-card">
+            <summary data-i18n="faq.q3">为什么录屏没有声音？</summary>
+            <div class="accordion-body">
+              <p data-i18n="faq.a3">录制前请选择音源。应用声音需要打开系统声音，旁白需要打开麦克风并授予系统权限。需要保留音频时请导出 MP4。</p>
+            </div>
+          </details>
+
+          <details class="accordion-card">
+            <summary data-i18n="faq.q4">下载较慢或想确认文件完整性怎么办？</summary>
+            <div class="accordion-body">
+              <p data-i18n-html="faq.a4">安装包托管在 GitHub Releases。如遇网络波动，可稍后重试或配合代理下载；下载完成后可对照当版 <code>SHA256SUMS.txt</code> 使用 <code>shasum -a 256</code>（macOS）或 <code>Get-FileHash</code>（Windows）核验完整性。</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Support & License -->
+    <section class="section support-section" id="support">
+      <div class="container">
+        <div class="dual-grid">
+          <article class="support-card reveal">
+            <span class="eyebrow" data-i18n="support.eyebrow">支持项目</span>
+            <h2 data-i18n="support.title">如果它帮你省下了时间</h2>
+            <p data-i18n="support.desc">欢迎点一个免费的 GitHub Star，这是开源项目持续维护和被更多人看到的最大动力。</p>
+
+            <div class="support-actions">
+              <a class="btn btn-primary" href="https://github.com/huhua1990/Inkcap" target="_blank" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+                  <path d="M12 2l2.92 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.08-1.01L12 2Z"></path>
+                </svg>
+                <span data-i18n="support.starBtn">去 GitHub 点个 Star</span>
+              </a>
+              <a class="btn btn-secondary" href="https://github.com/huhua1990/Inkcap/issues" target="_blank" rel="noopener noreferrer">
+                <span data-i18n="support.issueBtn">提交建议或问题</span>
+              </a>
+            </div>
+
+            <div class="sponsor-zh" id="sponsor-zh">
+              <img class="sponsor-qr" src="./assets/sponsor-wechat.jpg" width="828" height="1124" loading="lazy" decoding="async" alt="微信赞赏码" data-i18n-alt="img.sponsor">
+              <p class="sponsor-note" data-i18n="support.sponsorNote">独立维护跨 macOS 与 Windows 的原生开源工具并不容易。如果你愿意请作者喝杯咖啡（完全自愿），欢迎微信扫码赞赏。</p>
+            </div>
+
+            <details class="sponsor-en" id="sponsor-en" hidden>
+              <summary data-i18n="support.sponsorToggle">Optional: WeChat Tip Jar (for Chinese users)</summary>
+              <div class="sponsor-en-body">
+                <img class="sponsor-qr" src="./assets/sponsor-wechat.jpg" width="828" height="1124" loading="lazy" decoding="async" alt="WeChat Tip QR Code" data-i18n-alt="img.sponsor">
+                <p class="sponsor-note" data-i18n="support.sponsorNoteEn">Totally optional—if Inkcap saves you time and you'd like to buy the author a coffee via WeChat Pay, thank you!</p>
+              </div>
+            </details>
+          </article>
+
+          <article class="license-card reveal reveal-delay-1">
+            <span class="eyebrow" data-i18n="license.eyebrow">开源与许可</span>
+            <h2 data-i18n="license.title">GPL-3.0 + 商业双协议</h2>
+            <ul class="license-list">
+              <li data-i18n-html="license.l1"><strong>开源许可</strong>　默认采用 <a href="https://github.com/huhua1990/Inkcap/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0-only</a>。个人与企业均可在日常工作中免费使用；修改并分发衍生版本时须开放对应源码。</li>
+              <li data-i18n-html="license.l2"><strong>商业授权</strong>　闭源分发、集成到专有产品、OEM / 白标或定制合规授权，请联系版权方获取<a href="https://github.com/huhua1990/Inkcap/blob/main/LICENSE-COMMERCIAL.md" target="_blank" rel="noopener noreferrer">商业许可</a>。</li>
+              <li data-i18n-html="license.l3"><strong>商标保留</strong>　<code>Inkcap</code> 名称、图标与吉祥物归版权方保留，未经书面许可不得用于第三方重新打包上架。</li>
+            </ul>
+            <div class="license-actions">
+              <a class="btn btn-secondary" href="https://github.com/huhua1990/Inkcap/issues" target="_blank" rel="noopener noreferrer">
+                <span data-i18n="license.contactBtn">联系商业授权（Issues）</span>
+              </a>
+              <a class="btn btn-ghost" href="https://github.com/huhua1990/Inkcap/blob/main/LICENSE-COMMERCIAL.md" target="_blank" rel="noopener noreferrer">
+                <span data-i18n="license.detailBtn">查看商业许可说明</span>
+              </a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="./assets/inkcap.png" alt="Inkcap" width="26" height="26" loading="lazy">
+        <span>Inkcap</span>
+        <span class="footer-ver" data-release-version>v1.8.0</span>
+      </div>
+
+      <nav class="footer-links" aria-label="页脚导航" data-i18n-aria="footer.aria">
+        <a href="https://github.com/huhua1990/Inkcap" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/huhua1990/Inkcap/releases" target="_blank" rel="noopener noreferrer" data-i18n="footer.releases">版本发布</a>
+        <a href="https://github.com/huhua1990/Inkcap/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="https://github.com/huhua1990/Inkcap/blob/main/docs/shortcuts/README.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.shortcut">iPhone 快捷指令</a>
+        <a href="https://github.com/huhua1990/Inkcap/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a>
+        <a href="https://github.com/huhua1990/Inkcap/blob/main/LICENSE-COMMERCIAL.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.commercial">商业许可</a>
+      </nav>
+
+      <p class="footer-copy">Copyright © 2026 huhua</p>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="图片放大预览" data-i18n-aria="lightbox.aria" hidden>
+    <div class="lightbox-backdrop" data-lightbox-close></div>
+    <div class="lightbox-content">
+      <button class="lightbox-close" id="lightbox-close" type="button" aria-label="关闭预览" data-i18n-aria="lightbox.close">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6 6 18"></path>
+        </svg>
+      </button>
+      <button class="lightbox-nav lightbox-prev" id="lightbox-prev" type="button" aria-label="上一张" data-i18n-aria="lightbox.prev">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 18l-6-6 6-6"></path>
+        </svg>
+      </button>
+      <figure class="lightbox-figure">
+        <img id="lightbox-img" src="./assets/annotate.png" alt="">
+        <figcaption id="lightbox-caption"></figcaption>
+      </figure>
+      <button class="lightbox-nav lightbox-next" id="lightbox-next" type="button" aria-label="下一张" data-i18n-aria="lightbox.next">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 6l6 6-6 6"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+</body>
+</html>
