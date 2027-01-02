@@ -24,6 +24,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocator-api2"
+version = "0.2.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1064,6 +1070,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "g2gen"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c5c1b042097b9fc05991db35ac14ce81de96911ac373fbfc800a3d87dcac148"
+dependencies = [
+ "g2poly",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "g2p"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a2fb2916a5196656eaeda350632a13fb562ff01f0c2aecdcee1fe45eceede0e"
+dependencies = [
+ "g2gen",
+ "g2poly",
+]
+
+[[package]]
+name = "g2poly"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a961754eeacdb04c44ab933048356f612bdcd729c9a35c942208b796ee518b1c"
+
+[[package]]
 name = "gdk"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1378,6 +1412,17 @@ dependencies = [
  "cfg-if",
  "crunchy",
  "zerocopy",
+]
+
+[[package]]
+name = "hashbrown"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash",
 ]
 
 [[package]]
@@ -1723,12 +1768,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
- "hashbrown",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
 name = "inkcap-ai"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1744,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-app"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1760,7 +1805,9 @@ dependencies = [
  "inkcap-ui-web",
  "libc",
  "muda",
+ "qrcode",
  "raw-window-handle",
+ "rqrr",
  "serde_json",
  "softbuffer",
  "tao",
@@ -1770,12 +1817,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "windows 0.62.2",
  "winresource",
 ]
 
 [[package]]
 name = "inkcap-clipboard"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1789,7 +1837,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-core"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -1806,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-platform"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "arboard",
  "cc",
@@ -1820,7 +1868,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-rec"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "cc",
  "chrono",
@@ -1834,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-render"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "image",
  "inkcap-core",
@@ -1848,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-share"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -1875,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "inkcap-ui-web"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "inkcap-ai",
  "inkcap-core",
@@ -1884,6 +1932,7 @@ dependencies = [
  "serde_json",
  "tao",
  "thiserror 2.0.27",
+ "url",
  "wry",
 ]
 
@@ -2132,6 +2181,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lru"
+version = "0.16.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
+dependencies = [
+ "hashbrown 0.16.1",
+]
 
 [[package]]
 name = "lru-slab"
@@ -3103,6 +3161,16 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rqrr"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffbe87d9e8db95652c25ded2418150e00b08c2fde09e23ec15896d2c470c6631"
+dependencies = [
+ "g2p",
+ "lru",
 ]
 
 [[package]]

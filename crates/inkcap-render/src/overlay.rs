@@ -512,10 +512,10 @@ pub fn render_overlay_into(
                 fill_rounded(buf, pw, ph, cx - 7.0 * s, cy - 7.0 * s, 14.0 * s, 14.0 * s, 7.0 * s, sm.styles.step.color);
             }
             HudHitTarget::StepSize => {
-                let label = match sm.styles.step.size {
+                let label = match sm.styles.step.size.preset() {
                     inkcap_core::StrokeSize::Small => "小",
-                    inkcap_core::StrokeSize::Medium => "中",
                     inkcap_core::StrokeSize::Large => "大",
+                    _ => "中",
                 };
                 text_renderer.draw_text_centered_rgba(buf, pw, ph, cx, cy, label, fs, [255; 4]);
             }

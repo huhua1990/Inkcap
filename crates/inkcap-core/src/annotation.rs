@@ -4,7 +4,11 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::{point_to_segment_distance, Point, Rect};
+use crate::geometry::{Point, Rect};
+
+mod spatial;
+#[cfg(test)]
+mod v110_tests;
 
 /// Six Apple / Shottr studio annotation colors.
 pub const PRESET_COLORS: [[u8; 4]; 6] = [
@@ -16,7 +20,7 @@ pub const PRESET_COLORS: [[u8; 4]; 6] = [
     [29, 29, 31, 255],   // Charcoal #1D1D1F
 ];
 
-/// Primary 6 drawing tools inside the compact 8-icon toolbar (plus Undo & Redo).
+/// Drawing tools in toolbar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToolKind {
     Shape,
@@ -25,16 +29,20 @@ pub enum ToolKind {
     Privacy,
     Text,
     Step,
+    Lens,
+    Spotlight,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 6] = [
+    pub const ALL: [ToolKind; 8] = [
         ToolKind::Shape,
         ToolKind::Arrow,
         ToolKind::Pen,
         ToolKind::Privacy,
         ToolKind::Text,
         ToolKind::Step,
+        ToolKind::Lens,
+        ToolKind::Spotlight,
     ];
 }
 
@@ -62,41 +70,57 @@ pub enum StrokeSize {
     Small,
     Medium,
     Large,
+    /// Fixed-point multiplier keeps style equality and the original three presets.
+    Scaled { preset_index: u8, millionths: u32 },
 }
 
 impl StrokeSize {
     pub const ALL: [StrokeSize; 3] = [StrokeSize::Small, StrokeSize::Medium, StrokeSize::Large];
 
-    pub fn line_width(self) -> f32 {
+    fn parts(self) -> (usize, u32) {
         match self {
-            StrokeSize::Small => 2.0,
-            StrokeSize::Medium => 3.5,
-            StrokeSize::Large => 5.5,
+            Self::Small => (0, 1_000_000),
+            Self::Medium => (1, 1_000_000),
+            Self::Large => (2, 1_000_000),
+            Self::Scaled { preset_index, millionths } => {
+                (usize::from(preset_index.min(2)), millionths.max(1))
+            }
         }
+    }
+
+    pub fn preset(self) -> Self {
+        Self::ALL[self.parts().0]
+    }
+
+    pub fn scaled(self, factor: f64) -> Self {
+        let (index, units) = self.parts();
+        let millionths = (units as f64 * factor).round().max(1.0) as u32;
+        if millionths == 1_000_000 {
+            self.preset()
+        } else {
+            Self::Scaled { preset_index: index as u8, millionths }
+        }
+    }
+
+    fn dimension(self, values: [f32; 3]) -> f32 {
+        let (index, units) = self.parts();
+        values[index] * (units as f32 / 1_000_000.0)
+    }
+
+    pub fn line_width(self) -> f32 {
+        self.dimension([2.0, 3.5, 5.5])
     }
 
     pub fn font_size(self) -> f32 {
-        match self {
-            StrokeSize::Small => 14.0,
-            StrokeSize::Medium => 18.0,
-            StrokeSize::Large => 24.0,
-        }
+        self.dimension([14.0, 18.0, 24.0])
     }
 
     pub fn step_radius(self) -> f32 {
-        match self {
-            StrokeSize::Small => 11.0,
-            StrokeSize::Medium => 14.0,
-            StrokeSize::Large => 17.0,
-        }
+        self.dimension([11.0, 14.0, 17.0])
     }
 
     pub fn mosaic_block(self) -> u32 {
-        match self {
-            StrokeSize::Small => 6,
-            StrokeSize::Medium => 10,
-            StrokeSize::Large => 16,
-        }
+        self.dimension([6.0, 10.0, 16.0]).round().max(1.0) as u32
     }
 }
 
@@ -120,11 +144,31 @@ pub struct ToolStyleMemory {
     pub privacy: ToolStyle,
     pub text: ToolStyle,
     pub step: ToolStyle,
+    pub curved: bool,
+    pub double: bool,
+    pub bubble: bool,
+    pub fill: [u8; 4],
+    pub lens_round: bool,
+    pub lens_zoom: u8,
+    pub spot_ellipse: bool,
+    pub spot_opacity: u8,
+    pub lens: ToolStyle,
+    pub spotlight: ToolStyle,
 }
 
 impl Default for ToolStyleMemory {
     fn default() -> Self {
         Self {
+            curved: false,
+            double: false,
+            bubble: false,
+            fill: [0; 4],
+            lens_round: true,
+            lens_zoom: 20,
+            spot_ellipse: true,
+            spot_opacity: 128,
+            lens: ToolStyle { color: PRESET_COLORS[4], size: StrokeSize::Medium },
+            spotlight: ToolStyle { color: PRESET_COLORS[5], size: StrokeSize::Medium },
             shape_sub: ShapeSubTool::Rect,
             pen_sub: PenSubTool::FreePen,
             privacy_sub: PrivacySubTool::Mosaic,
@@ -172,6 +216,8 @@ impl ToolStyleMemory {
             ToolKind::Privacy => self.privacy,
             ToolKind::Text => self.text,
             ToolKind::Step => self.step,
+            ToolKind::Lens => self.lens,
+            ToolKind::Spotlight => self.spotlight,
         }
     }
 
@@ -186,6 +232,8 @@ impl ToolStyleMemory {
             ToolKind::Privacy => &mut self.privacy,
             ToolKind::Text => &mut self.text,
             ToolKind::Step => &mut self.step,
+            ToolKind::Lens => &mut self.lens,
+            ToolKind::Spotlight => &mut self.spotlight,
         }
     }
 }
@@ -209,6 +257,38 @@ pub enum Annotation {
         end: Point,
         color: [u8; 4],
         size: StrokeSize,
+    },
+    Curve {
+        start: Point,
+        end: Point,
+        control: Option<Point>,
+        double: bool,
+        color: [u8; 4],
+        size: StrokeSize,
+    },
+    Bubble {
+        pos: Point,
+        tip: Point,
+        text: String,
+        color: [u8; 4],
+        size: StrokeSize,
+    },
+    Filled {
+        rect: Rect,
+        ellipse: bool,
+        color: [u8; 4],
+        fill: [u8; 4],
+        size: StrokeSize,
+    },
+    Lens {
+        source: Rect,
+        mirror: Rect,
+        round: bool,
+    },
+    Spotlight {
+        rect: Rect,
+        ellipse: bool,
+        opacity: u8,
     },
     Freehand {
         points: Vec<Point>,
@@ -251,67 +331,8 @@ impl Annotation {
         points.push(point);
     }
 
-    pub fn translate(&mut self, dx: f64, dy: f64) {
-        match self {
-            Annotation::Rect { rect, .. }
-            | Annotation::Ellipse { rect, .. }
-            | Annotation::Solid { rect }
-            | Annotation::Mosaic { rect, .. }
-            | Annotation::Blur { rect, .. } => {
-                *rect = rect.translate(dx, dy);
-            }
-            Annotation::Arrow { start, end, .. } => {
-                start.x += dx;
-                start.y += dy;
-                end.x += dx;
-                end.y += dy;
-            }
-            Annotation::Freehand { points, .. } => {
-                for p in points {
-                    p.x += dx;
-                    p.y += dy;
-                }
-            }
-            Annotation::Text { pos, .. } => {
-                pos.x += dx;
-                pos.y += dy;
-            }
-            Annotation::Step { center, .. } => {
-                center.x += dx;
-                center.y += dy;
-            }
-        }
-    }
-
-    pub fn hit_test(&self, p: Point) -> bool {
-        match self {
-            Annotation::Rect { rect, .. } | Annotation::Ellipse { rect, .. } => {
-                let r = rect.normalized();
-                let outer = Rect::new(r.x - 6.0, r.y - 6.0, r.w + 12.0, r.h + 12.0);
-                let inner = Rect::new(r.x + 6.0, r.y + 6.0, (r.w - 12.0).max(0.0), (r.h - 12.0).max(0.0));
-                outer.contains(p) && !inner.contains(p)
-            }
-            Annotation::Solid { rect } | Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => {
-                rect.normalized().contains(p)
-            }
-            Annotation::Arrow { start, end, .. } => point_to_segment_distance(p, *start, *end) <= 8.0,
-            Annotation::Freehand { points, size, highlighter, .. } => {
-                let tol = if *highlighter {
-                    size.line_width() as f64 * 3.0
-                } else {
-                    8.0
-                };
-                points.windows(2).any(|w| point_to_segment_distance(p, w[0], w[1]) <= tol)
-            }
-            Annotation::Text { pos, text, size, .. } => {
-                let est_w = (text.chars().count() as f64) * (size.font_size() as f64 * 0.72) + 8.0;
-                let est_h = size.font_size() as f64 * 1.4;
-                Rect::new(pos.x, pos.y, est_w.max(24.0), est_h).contains(p)
-            }
-            Annotation::Step { center, size, .. } => {
-                center.distance_to(p) <= size.step_radius() as f64 + 4.0
-            }
-        }
+    pub fn is_privacy(&self) -> bool {
+        matches!(self, Self::Solid { .. } | Self::Mosaic { .. } | Self::Blur { .. })
     }
 }
 
@@ -324,7 +345,7 @@ impl Annotation {
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Freehand { points, .. } => points.capacity() * size_of::<Point>(),
-            Self::Text { text, .. } => text.capacity(),
+            Self::Text { text, .. } | Self::Bubble { text, .. } => text.capacity(),
             _ => 0,
         }
     }
@@ -342,6 +363,7 @@ struct Translation {
 enum Edit {
     Remove(usize),
     Insert(usize, Annotation),
+    Splice(usize, usize, Vec<Annotation>),
     Replace(usize, Annotation),
     Move(Translation),
     Clear,
@@ -353,7 +375,7 @@ impl Edit {
         size_of::<Self>()
             + match self {
                 Self::Insert(_, item) | Self::Replace(_, item) => item.heap_bytes(),
-                Self::Restore(items) => {
+                Self::Restore(items) | Self::Splice(_, _, items) => {
                     items.capacity() * size_of::<Annotation>()
                         + items.iter().map(Annotation::heap_bytes).sum::<usize>()
                 }
@@ -364,6 +386,11 @@ impl Edit {
     fn apply(self, items: &mut Vec<Annotation>) -> Self {
         match self {
             Self::Remove(index) => Self::Insert(index, items.remove(index)),
+            Self::Splice(start, count, group) => {
+                let inserted = group.len();
+                let removed = items.splice(start..start + count, group).collect();
+                Self::Splice(start, inserted, removed)
+            }
             Self::Insert(index, item) => {
                 items.insert(index, item);
                 Self::Remove(index)
@@ -449,6 +476,33 @@ impl SceneGraph {
         &self.items
     }
 
+    pub fn snapshot(&self) -> Self {
+        Self {
+            step_start: self.step_start,
+            items: self.items.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Keep visible objects in layer order, with no transient editing state.
+    pub fn filtered(&self, keep: impl Fn(&Annotation) -> bool) -> Self {
+        Self {
+            step_start: self.step_start,
+            items: self.items.iter().filter(|item| keep(item)).cloned().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Heap allocations retained by the document, including undo and redo.
+    pub fn retained_bytes(&self) -> usize {
+        let mut bytes = self.items.capacity() * size_of::<Annotation>()
+            + self.items.iter().map(Annotation::heap_bytes).sum::<usize>();
+        for stack in [&self.undo_stack, &self.redo_stack] {
+            bytes += stack.bytes + (stack.edits.capacity() - stack.edits.len()) * size_of::<Edit>();
+        }
+        bytes
+    }
+
     /// Per-scene cache key for annotation geometry, order and selection.
     pub fn revision(&self) -> u64 {
         let mut state = self.revision.0.lock().unwrap();
@@ -483,7 +537,7 @@ impl SceneGraph {
         for edit in self.undo_stack.edits.iter_mut().chain(&mut self.redo_stack.edits) {
             match edit {
                 Edit::Insert(_, item) | Edit::Replace(_, item) => translate(item),
-                Edit::Restore(items) => items.iter_mut().for_each(translate),
+                Edit::Restore(items) | Edit::Splice(_, _, items) => items.iter_mut().for_each(translate),
                 Edit::Remove(_) | Edit::Move(_) | Edit::Clear => {}
             }
         }
@@ -545,22 +599,71 @@ impl SceneGraph {
         self.changed();
     }
 
-    pub fn update_text(&mut self, index: usize, value: String) {
-        let Some(Annotation::Text { text, pos, color, size }) = self.items.get(index) else {
-            return;
-        };
-        if text == &value || value.trim().is_empty() {
+    /// Append in layer order as one edit, selecting the topmost new object.
+    pub fn push_group(&mut self, items: Vec<Annotation>) {
+        if items.is_empty() {
             return;
         }
-        let replacement = Annotation::Text {
-            text: value,
-            pos: *pos,
-            color: *color,
-            size: *size,
-        };
         self.finish_move();
-        let original = mem::replace(&mut self.items[index], replacement);
+        let start = self.items.len();
+        self.items.extend(items);
+        self.record(Edit::Splice(start, self.items.len() - start, Vec::new()));
+        self.selected_index = Some(self.items.len() - 1);
+        self.changed();
+    }
+
+    pub fn update_text(&mut self, index: usize, value: String) {
+        if value.trim().is_empty() {
+            return;
+        }
+        let object = match self.items.get(index) {
+            Some(Annotation::Text { pos, color, size, .. }) => Annotation::Text {
+                pos: *pos, color: *color, size: *size, text: value,
+            },
+            Some(Annotation::Bubble { pos, tip, color, size, .. }) => Annotation::Bubble {
+                pos: *pos, tip: *tip, color: *color, size: *size, text: value,
+            },
+            _ => return,
+        };
+        self.replace(index, object);
+    }
+
+    /// Preview a drag without touching history. Restore the original through
+    /// this method before committing the final value with `replace`.
+    pub fn preview_replace(&mut self, index: usize, item: Annotation) {
+        let Some(current) = self.items.get_mut(index) else {
+            return;
+        };
+        if *current != item {
+            *current = item;
+            self.changed();
+        }
+    }
+
+    pub fn replace(&mut self, index: usize, object: Annotation) {
+        if !self.items.get(index).is_some_and(|old| old != &object) {
+            return;
+        }
+        self.finish_move();
+        let original = mem::replace(&mut self.items[index], object);
         self.record(Edit::Replace(index, original));
+        self.changed();
+    }
+
+    /// Replace a mask and its projections in one undoable operation.
+    pub fn replace_group(&mut self, index: usize, group: Vec<Annotation>) {
+        if index >= self.items.len() || group.is_empty() {
+            return;
+        }
+        if group.len() == 1 {
+            self.replace(index, group.into_iter().next().unwrap());
+            return;
+        }
+        self.finish_move();
+        let last = index + group.len() - 1;
+        let inverse = Edit::Splice(index, 1, group).apply(&mut self.items);
+        self.record(inverse);
+        self.selected_index = Some(last);
         self.changed();
     }
 
@@ -741,6 +844,92 @@ mod tests {
             color: PRESET_COLORS[0],
             size: StrokeSize::Medium,
         }
+    }
+
+    #[test]
+    fn preview_preserves_redo_and_commits_only_the_final_replacement() {
+        let mut scene = SceneGraph::new();
+        scene.push(step(1));
+        scene.push(step(2));
+        scene.push(step(3));
+        assert!(scene.undo());
+        scene.selected_index = Some(1);
+        let revision = scene.revision();
+        scene.preview_replace(9, step(4));
+        scene.preview_replace(0, step(1));
+        assert_eq!(scene.revision(), revision);
+        scene.preview_replace(0, step(4));
+        scene.preview_replace(0, step(5));
+        assert_eq!(scene.items(), &[step(5), step(2)]);
+        assert_eq!(scene.selected_index, Some(1));
+        assert_eq!(scene.revision(), revision + 2);
+        scene.preview_replace(0, step(1));
+        assert!(scene.can_redo());
+        scene.replace(0, step(5));
+        assert!(!scene.can_redo());
+        assert!(scene.undo());
+        assert_eq!(scene.items(), &[step(1), step(2)]);
+        assert!(scene.undo());
+        assert_eq!(scene.items(), &[step(1)]);
+    }
+
+    #[test]
+    fn grouped_masks_rebase_and_replay_as_one_edit() {
+        let mut scene = SceneGraph::new();
+        let rect = Rect::new(20., 30., 40., 50.);
+        scene.push(Annotation::Solid { rect });
+        let revision = scene.revision();
+        scene.push_group(vec![
+            Annotation::Mosaic { rect, block: 8 },
+            Annotation::Blur { rect: rect.translate(60., 0.), radius: 4 },
+        ]);
+        assert_eq!(scene.revision(), revision + 1);
+        assert_eq!(scene.selected_index, Some(2));
+        let transformed = scene.transformed(Rect::new(10., 10., 130., 80.), 2., 1);
+        assert_eq!(transformed.items()[2], Annotation::Blur {
+            rect: Rect::new(20., 140., 100., 80.),
+            radius: 8,
+        });
+        assert!(scene.undo());
+        assert_eq!(scene.items(), &[Annotation::Solid { rect }]);
+        let revision = scene.revision();
+        scene.push_group(Vec::new());
+        assert_eq!(scene.revision(), revision);
+        scene.rebase(Point::new(10., 20.));
+        assert!(scene.redo());
+        let rect = rect.translate(-10., -20.);
+        assert_eq!(scene.items(), &[
+            Annotation::Solid { rect },
+            Annotation::Mosaic { rect, block: 8 },
+            Annotation::Blur { rect: rect.translate(60., 0.), radius: 4 },
+        ]);
+        assert!(scene.undo());
+        assert_eq!(scene.items().len(), 1);
+        scene.push_group(vec![step(1)]);
+        assert!(!scene.can_redo());
+    }
+
+    #[test]
+    fn grouped_redo_charges_vector_and_dynamic_payloads_atomically() {
+        let mut scene = SceneGraph::new();
+        let label = |capacity| Annotation::Text {
+            pos: Point::new(0., 0.),
+            text: String::with_capacity(capacity),
+            color: PRESET_COLORS[0],
+            size: StrokeSize::Small,
+        };
+        scene.push_group(vec![label(4096), step(1)]);
+        assert!(scene.undo());
+        assert!(scene.redo_stack.bytes >= 4096 + 2 * size_of::<Annotation>());
+        assert!(scene.retained_bytes() >= scene.redo_stack.bytes);
+        let mut copy = scene.clone();
+        assert!(copy.redo());
+        assert_eq!(copy.redo_stack.bytes, 0);
+        scene.push_group(vec![step(2), label(MAX_EDIT_BYTES)]);
+        assert!(scene.undo());
+        assert!(scene.is_empty());
+        assert!(!scene.can_redo());
+        assert_eq!(scene.redo_stack.bytes, 0);
     }
 
     #[test]

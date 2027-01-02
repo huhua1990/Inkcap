@@ -97,13 +97,11 @@ impl CaptureStateMachine {
         if let Some((pos, text)) = self.text_input.take() {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
-                let style = self.styles.text;
-                self.scene.push(Annotation::Text {
-                    pos,
-                    text: trimmed.to_string(),
-                    color: style.color,
-                    size: style.size,
-                });
+                let mut label = self.make_draft(ToolKind::Text, pos, pos);
+                if let Annotation::Text { text, .. } | Annotation::Bubble { text, .. } = &mut label {
+                    *text = trimmed.to_owned();
+                }
+                self.scene.push(label);
             }
         }
     }
@@ -310,8 +308,12 @@ impl CaptureStateMachine {
                     let valid = match &draft {
                         Annotation::Solid { rect } => rect.w > 0.0 && rect.h > 0.0,
                         Annotation::Freehand { points, .. } => points.len() >= 2,
-                        Annotation::Arrow { start, end, .. } => start.distance_to(*end) >= 4.0,
+                        Annotation::Arrow { start, end, .. }
+                        | Annotation::Curve { start, end, .. } => start.distance_to(*end) >= 4.0,
                         Annotation::Rect { rect, .. }
+                        | Annotation::Lens { mirror: rect, .. }
+                        | Annotation::Spotlight { rect, .. }
+                        | Annotation::Filled { rect, .. }
                         | Annotation::Ellipse { rect, .. }
                         | Annotation::Mosaic { rect, .. }
                         | Annotation::Blur { rect, .. } => rect.w >= 4.0 && rect.h >= 4.0,
@@ -372,10 +374,38 @@ impl CaptureStateMachine {
     }
 
     fn make_draft(&self, tool: ToolKind, start: Point, end: Point) -> Annotation {
-        let style = self.styles.style_for(tool);
+        self.styles.draft(&self.scene, tool, start, end)
+    }
+}
+
+impl ToolStyleMemory {
+    pub fn draft(&self, scene: &SceneGraph, tool: ToolKind, start: Point, end: Point) -> Annotation {
+        let style = self.style_for(tool);
         let rect = Rect::from_points(start, end);
         match tool {
-            ToolKind::Shape => match self.styles.shape_sub {
+            ToolKind::Lens => {
+                let ratio = 10.0 / f64::from(self.lens_zoom.max(10));
+                let w = rect.w * ratio;
+                let h = rect.h * ratio;
+                Annotation::Lens {
+                    source: Rect::new(rect.x + (rect.w - w) / 2.0, rect.y + (rect.h - h) / 2.0, w, h),
+                    mirror: rect,
+                    round: self.lens_round,
+                }
+            }
+            ToolKind::Spotlight => Annotation::Spotlight {
+                rect,
+                ellipse: self.spot_ellipse,
+                opacity: self.spot_opacity,
+            },
+            ToolKind::Shape if self.fill[3] != 0 => Annotation::Filled {
+                rect,
+                ellipse: self.shape_sub == ShapeSubTool::Ellipse,
+                color: style.color,
+                fill: self.fill,
+                size: style.size,
+            },
+            ToolKind::Shape => match self.shape_sub {
                 ShapeSubTool::Rect => Annotation::Rect {
                     rect,
                     color: style.color,
@@ -388,6 +418,17 @@ impl CaptureStateMachine {
                     size: style.size,
                 },
             },
+            ToolKind::Arrow if self.curved || self.double => Annotation::Curve {
+                start,
+                end,
+                control: self.curved.then(|| Point::new(
+                    (start.x + end.x) * 0.5 + (end.y - start.y) * 0.35,
+                    (start.y + end.y) * 0.5 - (end.x - start.x) * 0.35,
+                )),
+                double: self.double,
+                color: style.color,
+                size: style.size,
+            },
             ToolKind::Arrow => Annotation::Arrow {
                 start,
                 end,
@@ -398,9 +439,9 @@ impl CaptureStateMachine {
                 points: vec![start, end],
                 color: style.color,
                 size: style.size,
-                highlighter: self.styles.pen_sub == PenSubTool::Highlighter,
+                highlighter: self.pen_sub == PenSubTool::Highlighter,
             },
-            ToolKind::Privacy => match self.styles.privacy_sub {
+            ToolKind::Privacy => match self.privacy_sub {
                 PrivacySubTool::Solid => Annotation::Solid { rect },
                 PrivacySubTool::Mosaic => Annotation::Mosaic {
                     rect,
@@ -411,6 +452,16 @@ impl CaptureStateMachine {
                     radius: style.size.mosaic_block(),
                 },
             },
+            ToolKind::Text if self.bubble => {
+                let em = f64::from(style.size.font_size());
+                Annotation::Bubble {
+                    pos: start,
+                    tip: Point::new(start.x - em, start.y + 2.5 * em),
+                    text: String::new(),
+                    color: style.color,
+                    size: style.size,
+                }
+            }
             ToolKind::Text => Annotation::Text {
                 pos: start,
                 text: String::new(),
@@ -419,7 +470,7 @@ impl CaptureStateMachine {
             },
             ToolKind::Step => Annotation::Step {
                 center: start,
-                number: self.scene.next_step_number(),
+                number: scene.next_step_number(),
                 color: style.color,
                 size: style.size,
             },

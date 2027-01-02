@@ -2,16 +2,35 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Rgba};
-use inkcap_core::{DisplayFrame, Rect, SaveFormat, SceneGraph};
+use inkcap_core::history::Screenshot;
+use inkcap_core::{Annotation, DisplayFrame, Rect, SaveFormat, SceneGraph};
 use thiserror::Error;
 
-use crate::canvas::rasterize_committed_rgba;
+use crate::canvas::{apply_privacy, rasterize_committed_rgba, View};
 use crate::font::TextRenderer;
 
 #[derive(Debug, Error)]
 pub enum ExportError {
     #[error("image encoding failed: {0}")]
     Encode(String),
+}
+
+/// Bake privacy into the shared image on first write. History retains only
+/// editable non-privacy objects and cannot undo back to unmasked pixels.
+pub fn flatten_privacy(image: &Screenshot, scene: &SceneGraph) -> (Screenshot, SceneGraph) {
+    let mut base = image.clone();
+    if scene.items().iter().any(Annotation::is_privacy) {
+        let view = View {
+            width: image.width,
+            height: image.height,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            scale: image.scale,
+        };
+        let pixels = std::sync::Arc::make_mut(&mut base.rgba);
+        apply_privacy(pixels, view, scene.items().iter());
+    }
+    (base, scene.filtered(|item| !item.is_privacy()))
 }
 
 /// Crop the selected logical rectangle from `display` at 1:1 physical resolution
@@ -99,7 +118,7 @@ pub fn encode_image_with_options(
 mod tests {
     use super::*;
     use crate::editor::export_editor_rgba;
-    use inkcap_core::{Annotation, MmapFrameBuffer, StrokeSize, PRESET_COLORS};
+    use inkcap_core::{MmapFrameBuffer, StrokeSize, PRESET_COLORS};
 
     #[test]
     fn opaque_mask_covers_fractional_edges_in_both_exports_and_png() {

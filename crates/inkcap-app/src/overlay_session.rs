@@ -261,10 +261,10 @@ impl DisplayOverlay {
             }
             HudHitTarget::StepSize => {
                 let size = &mut self.state.styles.step.size;
-                *size = match size {
+                *size = match size.preset() {
                     StrokeSize::Small => StrokeSize::Medium,
                     StrokeSize::Medium => StrokeSize::Large,
-                    StrokeSize::Large => StrokeSize::Small,
+                    StrokeSize::Large | StrokeSize::Scaled { .. } => StrokeSize::Small,
                 };
                 CaptureAction::Redraw
             }

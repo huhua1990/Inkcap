@@ -1,5 +1,5 @@
 use super::*;
-use crate::product::{Crop, Format, Product, Settings};
+use crate::product::{Crop, Editable, Format, Product, Settings};
 use crate::{AppEvent, Screenshot};
 use inkcap_core::AppConfig;
 use inkcap_render::editor::EditorTheme;
@@ -28,21 +28,45 @@ use Control::*;
 #[derive(Default)]
 pub(super) struct Processing {
     pub panel: Option<Panel>,
+    output: Output,
+    history: History,
+}
+
+#[derive(Default)]
+struct Output {
+    format: Option<Format>,
     applied: Option<Product>,
     cached: Option<(u64, Product)>,
-    undo: Vec<Snapshot>,
 }
 
 impl Processing {
     fn current(&self, scene: &SceneGraph) -> Option<&Product> {
-        // Undoing every annotation restores the applied file without another JPEG pass.
-        if scene.is_empty() && self.applied.is_some() {
-            return self.applied.as_ref();
+        // Selection changes and undo can return to the exact applied pixels.
+        if let Some(product) = &self.output.applied {
+            if product
+                .editable
+                .as_ref()
+                .is_some_and(|e| e.scene.items() == scene.items())
+            {
+                return Some(product);
+            }
         }
-        self.cached
+        self.output
+            .cached
             .as_ref()
             .filter(|(revision, _)| *revision == scene.revision())
             .map(|(_, p)| p)
+    }
+
+    fn for_delivery(&self, scene: &SceneGraph, config: &AppConfig) -> Option<&Product> {
+        self.current(scene).filter(|product| {
+            product.defaults.is_none()
+                || product.defaults
+                    == Some((
+                        config.general.save_format,
+                        config.general.downscale_retina_1x,
+                    ))
+        })
     }
 
     pub(super) fn applied_pixels(&self, scene: &SceneGraph) -> Option<&Screenshot> {
@@ -52,31 +76,158 @@ impl Processing {
     }
 
     pub(super) fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        !self.history.undo.is_empty()
     }
 }
 
 struct Snapshot {
     source: Screenshot,
     scene: SceneGraph,
-    applied: Option<Product>,
-    cached: Option<(u64, Product)>,
+    output: Output,
     zoom: f64,
     pan: Point,
+    annotations_to_redo: usize,
 }
 
 impl Snapshot {
     fn retained_bytes(&self) -> usize {
-        let applied = self.applied.as_ref().map_or(0, |p| p.file.bytes.len());
-        let cached = self.cached.as_ref().map_or(0, |(_, p)| {
-            let extra = if Arc::ptr_eq(&self.source.rgba, &p.image.rgba) {
-                0
+        let mut bytes = self.source.rgba.capacity() + self.scene.retained_bytes();
+        for product in self
+            .output
+            .applied
+            .iter()
+            .chain(self.output.cached.iter().map(|(_, p)| p))
+        {
+            bytes += product.file.bytes.capacity();
+            if !Arc::ptr_eq(&self.source.rgba, &product.image.rgba) {
+                bytes += product.image.rgba.capacity();
+            }
+            if let Some(editable) = &product.editable {
+                bytes += editable.scene.retained_bytes();
+                if !Arc::ptr_eq(&self.source.rgba, &editable.source.rgba) {
+                    bytes += editable.source.rgba.capacity();
+                }
+            }
+        }
+        bytes
+    }
+}
+
+// A processing step separates two independent annotation histories. Only
+// replay annotation edits undone since crossing that step, never an older fork.
+#[derive(Default)]
+struct History {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    boundary: Option<SceneGraph>,
+    forked: std::cell::Cell<bool>,
+    annotations_to_redo: usize,
+}
+
+impl History {
+    const MAX_SNAPSHOTS: usize = 4;
+    const BUDGET: usize = 128 * 1024 * 1024;
+
+    fn branched(&self, scene: &SceneGraph) -> bool {
+        if self.forked.get() {
+            return true;
+        }
+        if self.annotations_to_redo > 0 {
+            return !scene.can_redo();
+        }
+        self.boundary
+            .as_ref()
+            .is_some_and(|b| b.items() != scene.items())
+    }
+
+    fn clear_redo(&mut self) {
+        self.forked.set(false);
+        self.boundary = None;
+        self.annotations_to_redo = 0;
+        self.redo.clear();
+    }
+
+    fn can_redo(&self, scene: &SceneGraph) -> bool {
+        // A subsequent edit can recreate the same objects. Once the editor
+        // observes a committed fork, equality must never revive the old branch.
+        if self.branched(scene) {
+            self.forked.set(true);
+            return false;
+        }
+        self.annotations_to_redo > 0 || !self.redo.is_empty()
+    }
+
+    fn record(&mut self, snapshot: Snapshot) {
+        self.clear_redo();
+        self.undo.push(snapshot);
+        self.trim(true);
+    }
+
+    fn trim(&mut self, forward: bool) {
+        // Both directions share one budget. Keep the nearest inverse even
+        // when a single large document exceeds the byte limit.
+        let mut count = self.undo.len() + self.redo.len();
+        let mut bytes = self
+            .undo
+            .iter()
+            .chain(&self.redo)
+            .map(Snapshot::retained_bytes)
+            .sum::<usize>()
+            + self.boundary.as_ref().map_or(0, SceneGraph::retained_bytes);
+        while count > 1 && (count > Self::MAX_SNAPSHOTS || bytes > Self::BUDGET) {
+            let removed = if !self.undo.is_empty() && (!forward || self.redo.is_empty()) {
+                self.undo.remove(0)
             } else {
-                p.image.rgba.len()
+                let snapshot = self.redo.remove(0);
+                if self.redo.is_empty() {
+                    bytes -= self
+                        .boundary
+                        .take()
+                        .map_or(0, |scene| scene.retained_bytes());
+                }
+                snapshot
             };
-            extra + p.file.bytes.len()
-        });
-        self.source.rgba.len() + applied + cached
+            bytes -= removed.retained_bytes();
+            count -= 1;
+        }
+    }
+
+    fn step(&mut self, scene: &mut SceneGraph, forward: bool) -> Option<Snapshot> {
+        if self.branched(scene) {
+            self.clear_redo();
+        }
+        if forward {
+            if self.annotations_to_redo > 0 {
+                if scene.redo() {
+                    self.annotations_to_redo -= 1;
+                    if self.annotations_to_redo == 0 && !self.redo.is_empty() {
+                        self.boundary = Some(scene.snapshot());
+                        self.trim(true);
+                    }
+                }
+                return None;
+            }
+            self.redo.pop()
+        } else if scene.undo() {
+            self.boundary = None;
+            self.annotations_to_redo += 1;
+            None
+        } else {
+            self.undo.pop()
+        }
+    }
+
+    fn crossed(&mut self, previous: Snapshot, restored: &Snapshot, forward: bool) {
+        if forward {
+            self.undo.push(previous);
+            self.annotations_to_redo = restored.annotations_to_redo;
+        } else {
+            self.annotations_to_redo = 0;
+            self.redo.push(previous);
+        }
+        self.boundary = (!self.redo.is_empty() && self.annotations_to_redo == 0)
+            .then(|| restored.scene.snapshot());
+        self.trim(forward);
     }
 }
 
@@ -89,7 +240,7 @@ pub(super) struct Panel {
     input: String,
     pub(super) start: Option<(u32, u32)>,
     pub preview: Option<Product>,
-    pending: Option<CancellationToken>,
+    pending: Option<(CancellationToken, u64)>,
     delivery: Option<EditorAction>,
     error: String,
 }
@@ -143,12 +294,21 @@ impl Panel {
     }
 
     fn invalidate(&mut self) {
-        if let Some(request) = self.pending.take() {
+        if let Some((request, _)) = self.pending.take() {
             request.cancel();
         }
         self.preview = None;
         self.delivery = None;
         self.error.clear();
+    }
+
+    fn complete_request(&mut self, scene: &SceneGraph) -> Option<u64> {
+        let (token, revision) = self.pending.take()?;
+        if token.is_cancelled() || revision != scene.revision() {
+            self.invalidate();
+            return None;
+        }
+        Some(revision)
     }
 
     fn settings(&self) -> Settings {
@@ -383,7 +543,7 @@ impl ShottrEditorSession {
     }
 
     pub(super) fn open_panel(&mut self) {
-        let format = self.processing.applied.as_ref().and_then(|p| p.format);
+        let format = self.processing.output.format;
         self.processing.panel = Some(Panel::new(self.img_w, self.img_h, format));
         self.window.request_redraw();
     }
@@ -397,44 +557,88 @@ impl ShottrEditorSession {
         self.img_logical_h = self.img_h as f64 / self.image_scale;
         self.cache = EditorRenderCache::default();
         self.last_label_click = None;
+        self.hovered_color = None;
         self.pan = Point::new(0., 0.);
         self.zoom = self.fit_zoom();
         self.update_image_rect(self.viewport());
     }
 
-    fn apply_product(&mut self, product: Product) {
-        self.processing.panel = None;
-        let snapshot = Snapshot {
+    fn take_snapshot(&mut self) -> Snapshot {
+        let mut snapshot = Snapshot {
             source: self.source(),
             scene: std::mem::take(&mut self.scene),
-            applied: self.processing.applied.take(),
-            cached: self.processing.cached.take(),
+            output: std::mem::take(&mut self.processing.output),
             zoom: self.zoom,
             pan: self.pan,
+            annotations_to_redo: self.processing.history.annotations_to_redo,
         };
-        let undo = &mut self.processing.undo;
-        undo.push(snapshot);
-        while undo.len() > 1
-            && (undo.len() > 4
-                || undo.iter().map(Snapshot::retained_bytes).sum::<usize>() > 128 * 1024 * 1024)
-        {
-            undo.remove(0);
+        // Keep the exact applied bytes for undo. A superseded delivery
+        // cache can never match again because scene revisions only advance.
+        if let Some((revision, _)) = &snapshot.output.cached {
+            if *revision != snapshot.scene.revision() || snapshot.retained_bytes() > History::BUDGET
+            {
+                snapshot.output.cached = None;
+            }
         }
-        self.replace_source(product.image.clone());
-        self.processing.applied = Some(product);
+        snapshot
+    }
+
+    fn apply_edit(&mut self, edit: Editable, product: Option<Product>) {
+        let format = product
+            .as_ref()
+            .and_then(|p| p.format)
+            .or(self.processing.output.format);
+        let previous = self.take_snapshot();
+        self.processing.history.record(previous);
+        self.processing.panel = None;
+        self.processing.output.format = format;
+        self.processing.output.applied = product;
+        self.scene = edit.scene;
+        self.replace_source(edit.source);
         self.window.request_redraw();
     }
 
+    pub(super) fn rotate_image(&mut self, clockwise: bool) {
+        if self.processing.panel.is_some() || self.drag.is_some() {
+            return;
+        }
+        self.commit_text_input();
+        match crate::product::rotate(&self.source(), &self.scene, clockwise) {
+            Ok(edit) => self.apply_edit(edit, None),
+            Err(error) => inkcap_platform::show_error(&error),
+        }
+    }
+
+    pub(super) fn can_redo_processing(&self) -> bool {
+        self.drag.is_none() && self.processing.history.can_redo(&self.scene)
+    }
+
     pub(super) fn undo_processing(&mut self) {
-        if let Some(snapshot) = self.processing.undo.pop() {
+        self.history_step(false);
+    }
+
+    pub(super) fn redo_processing(&mut self) {
+        self.history_step(true);
+    }
+
+    fn history_step(&mut self, forward: bool) {
+        if self.processing.panel.is_some() || self.drag.is_some() {
+            return;
+        }
+        self.commit_text_input();
+        if let Some(snapshot) = self.processing.history.step(&mut self.scene, forward) {
+            let previous = self.take_snapshot();
+            self.processing
+                .history
+                .crossed(previous, &snapshot, forward);
             self.scene = snapshot.scene;
-            self.processing.applied = snapshot.applied;
-            self.processing.cached = snapshot.cached;
+            self.processing.output = snapshot.output;
             self.replace_source(snapshot.source);
             self.zoom = snapshot.zoom;
             self.pan = snapshot.pan;
             self.update_image_rect(self.viewport());
         }
+        self.window.request_redraw();
     }
 
     pub(super) fn panel_move(&mut self, pt: Point) -> EditorAction {
@@ -582,7 +786,11 @@ impl ShottrEditorSession {
             }
             Apply | Save if panel.ready() => {
                 let product = panel.preview.take().unwrap();
-                self.apply_product(product);
+                let Some(edit) = product.editable.as_deref() else {
+                    panel.error = "预览已失效，请重新预览".into();
+                    return EditorAction::Redraw;
+                };
+                self.apply_edit(edit.clone(), Some(product));
                 if id == Save {
                     return EditorAction::SaveCopy;
                 }
@@ -630,7 +838,7 @@ impl ShottrEditorSession {
         self.commit_text_input();
         let auto = action != EditorAction::Preview;
         if auto {
-            if let Some(product) = self.processing.current(&self.scene) {
+            if let Some(product) = self.processing.for_delivery(&self.scene, config) {
                 return Some(product.clone());
             }
             self.open_panel();
@@ -639,12 +847,12 @@ impl ShottrEditorSession {
         let source = self.source();
         let panel = self.processing.panel.as_mut()?;
         panel.invalidate();
-        let explicit = self.processing.applied.is_some();
+        let explicit = self.processing.output.format.is_some();
         let settings = (!auto || explicit).then(|| panel.settings());
         panel.delivery = auto.then_some(action);
         let token = CancellationToken::new();
-        panel.pending = Some(token.clone());
-        let scene = self.scene.clone();
+        panel.pending = Some((token.clone(), self.scene.revision()));
+        let scene = self.scene.snapshot();
         let config = config.clone();
         let proxy = proxy.clone();
         let id = self.window_id();
@@ -675,15 +883,16 @@ impl ShottrEditorSession {
         result: Result<Product, String>,
     ) -> Option<(EditorAction, Product)> {
         let panel = self.processing.panel.as_mut()?;
-        panel.pending = None;
         self.window.set_cursor_icon(CursorIcon::Default);
         self.window.request_redraw();
+        let revision = panel.complete_request(&self.scene)?;
         match result {
             Err(e) => panel.error = e,
-            Ok(product) => {
+            Ok(mut product) => {
                 if let Some(action) = panel.delivery.take().filter(|_| product.fits()) {
                     self.processing.panel = None;
-                    self.processing.cached = Some((self.scene.revision(), product.clone()));
+                    product.editable = None;
+                    self.processing.output.cached = Some((revision, product.clone()));
                     return Some((action, product));
                 }
                 panel.preview = Some(product);
@@ -696,6 +905,114 @@ impl ShottrEditorSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn snapshot(id: u8, scene: SceneGraph) -> Snapshot {
+        Snapshot {
+            source: Screenshot::new(vec![id; 4], 1, 1, 1.),
+            scene,
+            output: Output::default(),
+            zoom: 1.,
+            pan: Point::new(0., 0.),
+            annotations_to_redo: 0,
+        }
+    }
+
+    fn step(history: &mut History, current: &mut Snapshot, forward: bool) -> (u8, usize) {
+        if let Some(restored) = history.step(&mut current.scene, forward) {
+            current.annotations_to_redo = history.annotations_to_redo;
+            let previous = std::mem::replace(current, restored);
+            history.crossed(previous, current, forward);
+        }
+        (current.source.rgba[0], current.scene.items().len())
+    }
+
+    #[test]
+    fn alternating_edits_and_processing_replay_in_order_and_fork() {
+        let mut history = History::default();
+        let mut current = snapshot(0, SceneGraph::new());
+        for id in 1..=3 {
+            current.scene.push(Annotation::Solid {
+                rect: Rect::new(id as f64, 0., 1., 1.),
+            });
+            if id < 3 {
+                let next = snapshot(id, current.scene.snapshot());
+                history.record(current);
+                current = next;
+            }
+        }
+        for expected in [(2, 2), (1, 2), (1, 1), (0, 1), (0, 0)] {
+            assert_eq!(step(&mut history, &mut current, false), expected);
+        }
+        for expected in [(0, 1), (1, 1), (1, 2), (2, 2), (2, 3)] {
+            assert!(history.can_redo(&current.scene));
+            assert_eq!(step(&mut history, &mut current, true), expected);
+        }
+        assert!(!history.can_redo(&current.scene));
+        step(&mut history, &mut current, false);
+        step(&mut history, &mut current, false);
+        current.scene.selected_index = Some(0);
+        assert!(history.can_redo(&current.scene));
+        current.scene.clear();
+        assert!(!history.can_redo(&current.scene));
+        assert_eq!(step(&mut history, &mut current, false), (1, 2));
+        assert_eq!(step(&mut history, &mut current, true), (1, 0));
+        assert!(!history.can_redo(&current.scene));
+    }
+
+    #[test]
+    fn recreating_the_boundary_does_not_revive_discarded_processing() {
+        let mut history = History::default();
+        history.record(snapshot(0, SceneGraph::new()));
+        let mut current = snapshot(1, SceneGraph::new());
+        step(&mut history, &mut current, false);
+        assert!(history.can_redo(&current.scene));
+        current.scene.push(Annotation::Solid {
+            rect: Rect::new(0., 0., 1., 1.),
+        });
+        assert!(!history.can_redo(&current.scene));
+        current.scene.clear();
+        assert!(!history.can_redo(&current.scene));
+        assert_eq!(step(&mut history, &mut current, true), (0, 0));
+    }
+
+    #[test]
+    fn applying_on_an_undone_branch_supersedes_old_redo() {
+        let mut history = History::default();
+        let mut current = snapshot(0, SceneGraph::new());
+        current.scene.push(Annotation::Solid {
+            rect: Rect::new(0., 0., 1., 1.),
+        });
+        step(&mut history, &mut current, false);
+        history.record(current);
+        current = snapshot(1, SceneGraph::new());
+        assert_eq!(step(&mut history, &mut current, false), (0, 0));
+        assert_eq!(step(&mut history, &mut current, true), (1, 0));
+    }
+
+    #[test]
+    fn both_directions_share_four_slots_and_keep_the_nearest_oversized_snapshot() {
+        let mut history = History::default();
+        for id in 2..=20 {
+            history.record(snapshot(id, SceneGraph::new()));
+        }
+        assert_eq!(history.undo.len(), 4);
+        assert_eq!(history.undo[0].source.rgba[0], 17);
+        let mut current = snapshot(21, SceneGraph::new());
+        step(&mut history, &mut current, false);
+        step(&mut history, &mut current, false);
+        assert_eq!((history.undo.len(), history.redo.len()), (2, 2));
+        assert_eq!(History::BUDGET, 128 * 1024 * 1024);
+        // Reserve a large buffer without writing 128 MiB of test pixels.
+        let mut rgba = Vec::with_capacity(History::BUDGET + 4);
+        rgba.extend_from_slice(&[19; 4]);
+        current.source.rgba = Arc::new(rgba);
+        assert_eq!(step(&mut history, &mut current, false), (18, 0));
+        assert_eq!((history.undo.len(), history.redo.len()), (0, 1));
+        assert_eq!(step(&mut history, &mut current, true), (19, 0));
+        history.record(current);
+        assert_eq!((history.undo.len(), history.redo.len()), (1, 0));
+        assert_eq!(history.undo[0].source.rgba[0], 19);
+    }
 
     #[test]
     fn panel_renders_at_minimum_width_and_leaves_no_overlay_after_cancel() {
@@ -722,6 +1039,7 @@ mod tests {
                 color_copy_format: ColorCopyFormat::Hex,
                 scene: &scene,
                 image_undo: false,
+                image_redo: false,
                 draft: None,
                 active_tool: None,
                 styles: &styles,
@@ -788,6 +1106,8 @@ mod tests {
         panel.jpeg = true;
         assert_eq!(panel.settings().format, Format::Jpeg(500_000));
         let mut product = Product {
+            editable: None,
+            defaults: None,
             image: Screenshot::new(vec![0; 4], 1, 1, 1.),
             file: crate::product::Encoded {
                 bytes: Arc::new(vec![0; 500_000]),
@@ -802,14 +1122,70 @@ mod tests {
         assert!(panel.suggested().unwrap().0 < 1024);
         assert_eq!(panel.size, (1024, 512));
         let token = CancellationToken::new();
-        panel.pending = Some(token.clone());
+        panel.pending = Some((token.clone(), 0));
         panel.invalidate();
         assert!(token.is_cancelled());
         assert!(panel.preview.is_none());
         let token = CancellationToken::new();
-        panel.pending = Some(token.clone());
+        panel.pending = Some((token.clone(), 0));
         drop(panel);
         assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn a_late_result_cannot_be_cached_under_a_new_edit() {
+        let mut scene = SceneGraph::new();
+        let mut panel = Panel::new(20, 10, None);
+        panel.delivery = Some(EditorAction::SaveCopy);
+        panel.pending = Some((CancellationToken::new(), scene.revision()));
+        scene.push(Annotation::Solid {
+            rect: Rect::new(2., 2., 4., 4.),
+        });
+        assert!(panel.complete_request(&scene).is_none());
+        assert!(panel.delivery.is_none());
+        assert!(panel.preview.is_none());
+        panel.pending = Some((CancellationToken::new(), scene.revision()));
+        assert_eq!(panel.complete_request(&scene), Some(scene.revision()));
+        assert!(panel.complete_request(&scene).is_none());
+    }
+
+    #[test]
+    fn identical_revisions_on_distinct_images_restore_their_own_bytes() {
+        let mut history = History::default();
+        let mut current = snapshot(1, SceneGraph::new());
+        let config = AppConfig::default();
+        let token = CancellationToken::new();
+        let settings = Panel::new(1, 1, None).settings();
+        let encode = |state: &Snapshot| {
+            crate::product::prepare(
+                state.source.clone(),
+                state.scene.snapshot(),
+                Some(settings),
+                &config,
+                &token,
+            )
+            .unwrap()
+        };
+        let first = encode(&current);
+        current.output.applied = Some(first.clone());
+        let mut next = snapshot(2, SceneGraph::new());
+        let second = encode(&next);
+        assert_ne!(first.file.bytes, second.file.bytes);
+        assert_eq!(current.scene.revision(), next.scene.revision());
+        next.output.cached = Some((next.scene.revision(), second.clone()));
+        history.record(current);
+        current = next;
+        for (forward, expected) in [(false, first), (true, second)] {
+            step(&mut history, &mut current, forward);
+            let mut processing = Processing {
+                output: std::mem::take(&mut current.output),
+                ..Processing::default()
+            };
+            let restored = processing.for_delivery(&current.scene, &config).unwrap();
+            assert!(Arc::ptr_eq(&restored.file.bytes, &expected.file.bytes));
+            assert_eq!(restored.image.rgba, current.source.rgba);
+            current.output = std::mem::take(&mut processing.output);
+        }
     }
 
     #[test]
@@ -823,13 +1199,24 @@ mod tests {
         let default =
             crate::product::prepare(source.clone(), scene.clone(), None, &config, &token).unwrap();
         assert_eq!(default.image.width, 40);
-        processing.cached = Some((scene.revision(), default));
+        processing.output.cached = Some((scene.revision(), default));
         assert!(processing.applied_pixels(&scene).is_none());
+        assert!(processing.for_delivery(&scene, &config).is_some());
+        config.general.downscale_retina_1x = false;
+        assert!(processing.for_delivery(&scene, &config).is_none());
+        scene.push(Annotation::Ellipse {
+            rect: Rect::new(4., 4., 12., 8.),
+            size: inkcap_core::StrokeSize::Small,
+            color: [255, 0, 0, 255],
+        });
         let settings = Panel::new(80, 40, Some(Format::Jpeg(500_000))).settings();
         let applied =
             crate::product::prepare(source, scene.clone(), Some(settings), &config, &token)
                 .unwrap();
-        processing.applied = Some(applied.clone());
+        let edit = applied.editable.as_ref().unwrap();
+        scene = edit.scene.snapshot();
+        assert_eq!(scene.items().len(), 1);
+        processing.output.applied = Some(applied.clone());
         assert_eq!(processing.applied_pixels(&scene).unwrap().width, 80);
         assert!(Arc::ptr_eq(
             &processing.current(&scene).unwrap().file.bytes,
@@ -843,7 +1230,7 @@ mod tests {
         });
         assert!(processing.current(&scene).is_none());
         let edited = crate::product::prepare(
-            applied.image.clone(),
+            edit.source.clone(),
             scene.clone(),
             Some(settings),
             &config,
@@ -852,8 +1239,9 @@ mod tests {
         .unwrap();
         assert_ne!(applied.file.bytes, edited.file.bytes);
         assert!(edited.fits());
-        processing.cached = Some((scene.revision(), edited));
-        assert!(scene.undo());
+        processing.output.cached = Some((scene.revision(), edited));
+        processing.history.step(&mut scene, false);
+        assert!(processing.history.can_redo(&scene));
         assert!(Arc::ptr_eq(
             &processing.current(&scene).unwrap().file.bytes,
             &applied.file.bytes

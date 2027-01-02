@@ -8,7 +8,9 @@
   body { box-sizing: border-box; height: 100vh; margin: 0; padding: 16px;
          display: flex; flex-direction: column; gap: 12px; background: Canvas; color: CanvasText; }
   nav, footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  button, textarea { color: inherit; border: 1px solid #8886; border-radius: 7px; }
+  [hidden] { display: none; }
+  button, textarea, select { color: inherit; border: 1px solid #8886; border-radius: 7px; }
+  select { flex: 1; min-width: 0; background: Canvas; padding: 6px; font: inherit; }
   button { font: inherit; padding: 6px 10px; background: #8881; cursor: pointer; }
   button:hover:enabled { background: #8883; }
   button:disabled { opacity: .5; cursor: default; }
@@ -19,7 +21,11 @@
              font: 15px/1.65 ui-monospace, monospace; padding: 12px; tab-size: 4; }
   output { font-size: 13px; }
 </style>
-<nav aria-label="整理全文">
+<nav id="results" aria-label="识别结果" hidden>
+  <select id="source" aria-label="选择二维码或识别文字"></select>
+  <button id="open" hidden>在浏览器中打开</button>
+</nav>
+<nav id="tools" aria-label="整理全文">
   <button id="merge">合并断行</button>
   <button id="clean">清理空格</button>
   <button id="urls">提取网址</button>
@@ -36,7 +42,8 @@
 <script>
   const byId = id => document.getElementById(id);
   const preview = byId('preview');
-  const original = window.ocrOriginal;
+  const codes = window.codes || [];
+  let original = window.ocrOriginal;
   let current = original;
   preview.value = current;
 
@@ -127,6 +134,32 @@
   byId('all').onclick = () => send('copy', current);
   byId('ask').onclick = () => send('ask', selected() || current);
   window.copyResult = success => show(success ? '已复制' : '复制失败，请重试');
+  if (codes.length) {
+    const source = byId('source');
+    byId('results').hidden = false;
+    codes.forEach((text, i) => {
+      const label = text.replace(/\s+/gu, ' ').slice(0, 48);
+      source.add(new Option(`二维码 ${i + 1} · ${label}`, i));
+    });
+    if (window.ocrOriginal.trim()) source.add(new Option('识别文字', -1));
+    function switchResult() {
+      const i = Number(source.value);
+      const isCode = i >= 0;
+      byId('tools').hidden = isCode;
+      byId('ask').hidden = isCode;
+      byId('open').hidden = !isCode || !window.links[i];
+      byId('all').textContent = isCode ? '复制内容' : '复制全文';
+      original = isCode ? codes[i] : window.ocrOriginal;
+      apply(original);
+      if (isCode) show(`二维码 ${i + 1} / ${codes.length}`);
+    }
+    source.onchange = switchResult;
+    byId('open').onclick = () => {
+      const index = Number(source.value);
+      if (window.links[index]) window.ipc.postMessage(JSON.stringify({ action: 'open', index }));
+    };
+    switchResult();
+  }
   document.addEventListener('copy', event => {
     event.preventDefault();
     if (selected()) send('copy', selected());

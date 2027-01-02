@@ -9,6 +9,12 @@ pub enum IconKind {
     Rect,
     Ellipse,
     Arrow,
+    Curve,
+    DoubleArrow,
+    Bubble,
+    Lens,
+    Spotlight,
+    Rotate(bool),
     Pen,
     Highlighter,
     Mosaic,
@@ -52,6 +58,8 @@ impl From<ToolKind> for IconKind {
             ToolKind::Privacy => IconKind::Mosaic,
             ToolKind::Text => IconKind::Text,
             ToolKind::Step => IconKind::Step,
+            ToolKind::Lens => IconKind::Lens,
+            ToolKind::Spotlight => IconKind::Spotlight,
         }
     }
 }
@@ -110,6 +118,71 @@ pub fn draw_icon(
             if let Some(p) = ellipse_path(cx, cy, 6.0 * u, 4.6 * u) {
                 pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
             }
+        }
+        IconKind::Lens => {
+            let mut path = PathBuilder::new();
+            path.push_circle(cx - u, cy - u, 5.0 * u);
+            path.move_to(cx + 2.6 * u, cy + 2.6 * u);
+            path.line_to(cx + 6.5 * u, cy + 6.5 * u);
+            path.move_to(cx - 3.2 * u, cy - u);
+            path.line_to(cx + 1.2 * u, cy - u);
+            path.move_to(cx - u, cy - 3.2 * u);
+            path.line_to(cx - u, cy + 1.2 * u);
+            stroke_path(&mut pixmap, path, &stroke);
+        }
+        IconKind::Spotlight => {
+            let mut path = PathBuilder::new();
+            path.push_circle(cx, cy, 4.0 * u);
+            for (dx, dy) in [(1., 0.), (0., 1.), (-1., 0.), (0., -1.)] {
+                path.move_to(cx + dx * 5.7 * u, cy + dy * 5.7 * u);
+                path.line_to(cx + dx * 7.2 * u, cy + dy * 7.2 * u);
+            }
+            stroke_path(&mut pixmap, path, &stroke);
+        }
+        IconKind::Rotate(clockwise) => {
+            let d = if clockwise { u } else { -u };
+            let mut path = PathBuilder::new();
+            path.move_to(cx + 5.6 * d, cy + u);
+            path.cubic_to(cx + 4.0 * d, cy + 9.0 * u, cx - 6.0 * d, cy + 7.0 * u, cx - 6.0 * d, cy);
+            path.cubic_to(cx - 6.0 * d, cy - 6.5 * u, cx + d, cy - 8.0 * u, cx + 5.5 * d, cy - 3.0 * u);
+            path.move_to(cx + 5.5 * d, cy - 6.8 * u);
+            path.line_to(cx + 5.5 * d, cy - 3.0 * u);
+            path.line_to(cx + 1.7 * d, cy - 3.0 * u);
+            stroke_path(&mut pixmap, path, &stroke);
+        }
+        IconKind::Curve => {
+            let mut path = PathBuilder::new();
+            path.move_to(cx - 6.0 * u, cy + 5.0 * u);
+            path.quad_to(cx - 5.0 * u, cy - 4.0 * u, cx + 6.0 * u, cy - 3.0 * u);
+            path.move_to(cx + 3.0 * u, cy - 6.0 * u);
+            path.line_to(cx + 6.0 * u, cy - 3.0 * u);
+            path.line_to(cx + 3.0 * u, cy);
+            stroke_path(&mut pixmap, path, &stroke);
+        }
+        IconKind::DoubleArrow => {
+            let mut path = PathBuilder::new();
+            path.move_to(cx - 6.5 * u, cy);
+            path.line_to(cx + 6.5 * u, cy);
+            for d in [-u, u] {
+                path.move_to(cx + 3.0 * d, cy - 3.5 * u);
+                path.line_to(cx + 6.5 * d, cy);
+                path.line_to(cx + 3.0 * d, cy + 3.5 * u);
+            }
+            stroke_path(&mut pixmap, path, &stroke);
+        }
+        IconKind::Bubble => {
+            let mut path = PathBuilder::new();
+            path.move_to(cx - 6.5 * u, cy - 5.0 * u);
+            path.line_to(cx + 6.5 * u, cy - 5.0 * u);
+            path.line_to(cx + 6.5 * u, cy + 3.5 * u);
+            path.line_to(cx, cy + 3.5 * u);
+            path.line_to(cx - 4.0 * u, cy + 6.5 * u);
+            path.line_to(cx - 4.0 * u, cy + 3.5 * u);
+            path.line_to(cx - 6.5 * u, cy + 3.5 * u);
+            path.close();
+            path.move_to(cx - 3.0 * u, cy - u);
+            path.line_to(cx + 3.0 * u, cy - u);
+            stroke_path(&mut pixmap, path, &stroke);
         }
         IconKind::Arrow => {
             let mut pb = PathBuilder::new();

@@ -18,6 +18,8 @@ pub const MENU_PIN_CLIPBOARD: &str = "pin_clipboard";
 pub const MENU_DELAY_3S: &str = "delay_3s";
 pub const MENU_DELAY_5S: &str = "delay_5s";
 pub const MENU_RECORD: &str = "record_v11";
+pub const MENU_HIST_PREVIOUS: &str = "history_previous";
+pub const MENU_HIST_NEXT: &str = "history_next";
 pub const MENU_CLEAR_HISTORY: &str = "clear_history";
 pub const MENU_LAUNCH_AT_LOGIN: &str = "launch_at_login";
 pub const MENU_SETTINGS: &str = "settings";
@@ -336,6 +338,9 @@ fn build_tray_menu(
     if history.is_empty() {
         let _ = hist_sub.append(&MenuItem::new("暂无内存历史", false, None));
     } else {
+        let _ = hist_sub.append(&MenuItem::with_id(MENU_HIST_PREVIOUS, "上一张 (Page Up)", true, None));
+        let _ = hist_sub.append(&MenuItem::with_id(MENU_HIST_NEXT, "下一张 (Page Down)", true, None));
+        let _ = hist_sub.append(&PredefinedMenuItem::separator());
         for entry in history.iter() {
             let item_sub = Submenu::new(format!("{}  {}", entry.title, entry.summary()), true);
             let _ = item_sub.append(&MenuItem::with_id(format!("{MENU_HIST_COPY_PREFIX}{}", entry.id), "复制图片", true, None));

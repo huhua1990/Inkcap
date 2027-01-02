@@ -82,6 +82,7 @@ mod tests {
                 color_copy_format: inkcap_core::ColorCopyFormat::Hex,
                 scene: &scene,
                 image_undo: false,
+                image_redo: false,
                 draft: None,
                 active_tool: Some(ToolKind::Shape),
                 styles: &styles,

@@ -3,6 +3,13 @@ use tiny_skia::{Color, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke,
 
 use crate::font::TextRenderer;
 
+mod effects;
+mod privacy;
+#[cfg(test)]
+mod effects_tests;
+pub(crate) use effects::View;
+pub(crate) use privacy::apply_privacy;
+
 /// Rasterize all vector annotations in `scene` onto an RGBA buffer.
 ///
 /// Coordinates in `scene` are logical display coordinates. `origin_x/origin_y` specify
@@ -18,16 +25,14 @@ pub fn rasterize_scene_rgba(
     draft: Option<&Annotation>,
     text_renderer: &TextRenderer,
 ) {
-    rasterize_committed_rgba(
-        buf,
-        buf_w,
-        buf_h,
+    let view = View {
+        width: buf_w,
+        height: buf_h,
         origin_x,
         origin_y,
         scale,
-        scene,
-        text_renderer,
-    );
+    };
+    view.render(buf, scene, draft, text_renderer);
     if let Some(selected) = scene.selected_index.and_then(|i| scene.items().get(i)) {
         draw_selection(
             buf,
@@ -37,19 +42,6 @@ pub fn rasterize_scene_rgba(
             origin_y,
             scale,
             selected,
-            text_renderer,
-        );
-    }
-    if let Some(d) = draft {
-        rasterize_annotation(
-            buf,
-            buf_w,
-            buf_h,
-            origin_x,
-            origin_y,
-            scale,
-            d,
-            false,
             text_renderer,
         );
     }
@@ -67,19 +59,14 @@ pub(crate) fn rasterize_committed_rgba(
     scene: &SceneGraph,
     text_renderer: &TextRenderer,
 ) {
-    for ann in scene.items() {
-        rasterize_annotation(
-            buf,
-            buf_w,
-            buf_h,
-            origin_x,
-            origin_y,
-            scale,
-            ann,
-            false,
-            text_renderer,
-        );
-    }
+    let view = View {
+        width: buf_w,
+        height: buf_h,
+        origin_x,
+        origin_y,
+        scale,
+    };
+    view.render(buf, scene, None, text_renderer);
 }
 
 pub fn rasterize_annotation(
@@ -93,54 +80,57 @@ pub fn rasterize_annotation(
     selected: bool,
     text_renderer: &TextRenderer,
 ) {
+    let view = View {
+        width: buf_w,
+        height: buf_h,
+        origin_x,
+        origin_y,
+        scale,
+    };
+    view.render(buf, &SceneGraph::new(), Some(ann), text_renderer);
+    if selected {
+        draw_selection(
+            buf,
+            buf_w,
+            buf_h,
+            origin_x,
+            origin_y,
+            scale,
+            ann,
+            text_renderer,
+        );
+    }
+}
+
+fn draw_vector(buf: &mut [u8], view: View, ann: &Annotation, text_renderer: &TextRenderer) {
+    let View {
+        width: buf_w,
+        height: buf_h,
+        origin_x,
+        origin_y,
+        scale,
+    } = view;
     let s = scale as f32;
     let map_x = |lx: f64| ((lx - origin_x) * scale) as f32;
     let map_y = |ly: f64| ((ly - origin_y) * scale) as f32;
 
     match ann {
-        Annotation::Solid { rect } => {
-            // Cover every touched pixel, including fractional edges, with opaque black.
-            let r = rect.normalized();
-            if r.w <= 0.0 || r.h <= 0.0 {
-                return;
-            }
-            let left = map_x(r.x).floor() as u32;
-            let top = map_y(r.y).floor() as u32;
-            let right = (map_x(r.right()).ceil() as u32).min(buf_w);
-            let bottom = (map_y(r.bottom()).ceil() as u32).min(buf_h);
-            if left >= right {
-                return;
-            }
-            for row in top..bottom {
-                let start = (row as usize * buf_w as usize + left as usize) * 4;
-                let end = start + (right - left) as usize * 4;
-                for pixel in buf[start..end].chunks_exact_mut(4) {
-                    pixel.copy_from_slice(&[0, 0, 0, 255]);
-                }
-            }
+        Annotation::Solid { .. } | Annotation::Blur { .. } | Annotation::Mosaic { .. }
+        | Annotation::Lens { .. } | Annotation::Spotlight { .. } => {}
+        Annotation::Bubble { pos, tip, text, color, size } => {
+            view.bubble(buf, *pos, *tip, text, *color, size.font_size(), text_renderer);
         }
-        Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => {
-            let r = rect.normalized();
-            // Intersect both ends before converting to unsigned coordinates. Moving a
-            // mask across the left or top edge must not extend its opposite edge.
-            let left = map_x(r.x).round() as i64;
-            let top = map_y(r.y).round() as i64;
-            let x = left.clamp(0, buf_w as i64) as u32;
-            let y = top.clamp(0, buf_h as i64) as u32;
-            let right = (map_x(r.right()).round() as u32).min(buf_w);
-            let bottom = (map_y(r.bottom()).round() as u32).min(buf_h);
-            let w = right.saturating_sub(x);
-            let h = bottom.saturating_sub(y);
-            if w == 0 || h == 0 {
-                return;
+        Annotation::Filled { rect, ellipse, color, fill, size } => {
+            let Some(path) = effects::shape(view.map(*rect), *ellipse) else { return; };
+            let Some(mut pixmap) = PixmapMut::from_bytes(buf, buf_w, buf_h) else { return; };
+            let mut paint = Paint::default();
+            if fill[3] != 0 {
+                paint.set_color(to_color(*fill, 1.0));
+                pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
             }
-            if let Annotation::Mosaic { block, .. } = ann {
-                let block = (*block as f32 * s).round().max(2.0) as u32;
-                mosaic_blocks(buf, buf_w, left, top, right, bottom, block);
-            } else if let Annotation::Blur { radius, .. } = ann {
-                let radius = (*radius as f32 * s * 0.6).round().max(1.0) as u32;
-                apply_box_blur(buf, buf_w, buf_h, x, y, w, h, radius);
-            }
+            paint.set_color(to_color(*color, 1.0));
+            let stroke = Stroke { width: size.line_width() * s, line_join: LineJoin::Round, ..Stroke::default() };
+            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
         }
         Annotation::Rect { rect, color, size, radius } => {
             let Some(mut pixmap) = PixmapMut::from_bytes(buf, buf_w, buf_h) else { return; };
@@ -180,7 +170,12 @@ pub fn rasterize_annotation(
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
         }
-        Annotation::Arrow { start, end, color, size } => {
+        Annotation::Arrow { start, end, color, size }
+        | Annotation::Curve { start, end, color, size, .. } => {
+            let (control, double) = match ann {
+                Annotation::Curve { control, double, .. } => (*control, *double),
+                _ => (None, false),
+            };
             let Some(mut pixmap) = PixmapMut::from_bytes(buf, buf_w, buf_h) else { return; };
             let sx = map_x(start.x);
             let sy = map_y(start.y);
@@ -194,7 +189,11 @@ pub fn rasterize_annotation(
 
             let mut pb = PathBuilder::new();
             pb.move_to(sx, sy);
-            pb.line_to(ex, ey);
+            if let Some(p) = control {
+                pb.quad_to(map_x(p.x), map_y(p.y), ex, ey);
+            } else {
+                pb.line_to(ex, ey);
+            }
             if let Some(path) = pb.finish() {
                 let stroke = Stroke {
                     width: lw,
@@ -204,15 +203,25 @@ pub fn rasterize_annotation(
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
 
-            let ang = (ey - sy).atan2(ex - sx);
-            let head = 9.0 * s + lw * 2.2;
-            let mut hpb = PathBuilder::new();
-            hpb.move_to(ex, ey);
-            hpb.line_to(ex - head * (ang - 0.45).cos(), ey - head * (ang - 0.45).sin());
-            hpb.line_to(ex - head * (ang + 0.45).cos(), ey - head * (ang + 0.45).sin());
-            hpb.close();
-            if let Some(path) = hpb.finish() {
-                pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+            let mut arrowhead = |tip: Point, opposite: Point| {
+                let from = control.filter(|p| *p != tip).unwrap_or(opposite);
+                if from == tip { return; }
+                let ang = (tip.y - from.y).atan2(tip.x - from.x) as f32;
+                let head = 9.0 * lw / size.preset().line_width() + lw * 2.2;
+                let (x, y) = (map_x(tip.x), map_y(tip.y));
+                let mut pb = PathBuilder::new();
+                pb.move_to(x, y);
+                for angle in [ang - 0.45, ang + 0.45] {
+                    pb.line_to(x - head * angle.cos(), y - head * angle.sin());
+                }
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+                }
+            };
+            arrowhead(*end, *start);
+            if double {
+                arrowhead(*start, *end);
             }
         }
         Annotation::Freehand { points, color, size, highlighter } => {
@@ -280,21 +289,12 @@ pub fn rasterize_annotation(
             let x = map_x(pos.x);
             let y = map_y(pos.y);
             // Soft dark outline for legibility on light/dark backgrounds alike.
-            text_renderer.draw_text_rgba(buf, buf_w, buf_h, x + s, y + s, text, px, [0, 0, 0, 150]);
-            text_renderer.draw_text_rgba(buf, buf_w, buf_h, x, y, text, px, *color);
+            for (row, line) in text.lines().enumerate() {
+                let top = y + row as f32 * px * 1.4;
+                text_renderer.draw_text_rgba(buf, buf_w, buf_h, x + s, top + s, line, px, [0, 0, 0, 150]);
+                text_renderer.draw_text_rgba(buf, buf_w, buf_h, x, top, line, px, *color);
+            }
         }
-    }
-    if selected {
-        draw_selection(
-            buf,
-            buf_w,
-            buf_h,
-            origin_x,
-            origin_y,
-            scale,
-            ann,
-            text_renderer,
-        );
     }
 }
 
@@ -311,8 +311,15 @@ pub(crate) fn draw_selection(
 ) {
     let (bounds, pad) = match ann {
         Annotation::Solid { rect } | Annotation::Mosaic { rect, .. } | Annotation::Blur { rect, .. } => (rect.normalized(), 0.0),
-        Annotation::Rect { rect, .. } | Annotation::Ellipse { rect, .. } => {
+        Annotation::Lens { mirror: rect, .. } | Annotation::Spotlight { rect, .. }
+        | Annotation::Filled { rect, .. } | Annotation::Rect { rect, .. } | Annotation::Ellipse { rect, .. } => {
             (rect.normalized(), 3.0)
+        }
+        Annotation::Curve { start, end, control, .. } => {
+            (freehand_bounds(&[*start, *end, control.unwrap_or(*start)]).unwrap(), 4.0)
+        }
+        Annotation::Bubble { pos, text: label, size, .. } => {
+            (effects::bubble_rect(*pos, label, size.font_size(), text), 3.0)
         }
         Annotation::Arrow { start, end, .. } => (Rect::from_points(*start, *end), 4.0),
         Annotation::Step { center, size, .. } => {
@@ -325,9 +332,9 @@ pub(crate) fn draw_selection(
             size,
             ..
         } => {
-            let w = text.measure_width(label, size.font_size()).max(20.0);
+            let w = label.lines().map(|line| text.measure_width(line, size.font_size())).fold(20.0, f32::max);
             (
-                Rect::new(pos.x, pos.y, w as f64, size.font_size() as f64 * 1.3),
+                Rect::new(pos.x, pos.y, w as f64, size.font_size() as f64 * 1.4 * label.lines().count().max(1) as f64),
                 3.0,
             )
         }

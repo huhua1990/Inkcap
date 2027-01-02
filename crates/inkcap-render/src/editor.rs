@@ -97,6 +97,18 @@ pub enum EditorHitTarget {
     SubPen(PenSubTool),
     SubPrivacy(PrivacySubTool),
     StepDelta(i32),
+    Rotate(bool),
+    CustomColor,
+    FillColor,
+    FillDelta(i8),
+    Curve,
+    DoubleArrow,
+    Bubble,
+    LensRound,
+    LensZoom(u8),
+    LensReset,
+    SpotEllipse,
+    SpotDelta(i8),
     Color(usize),
     Size(StrokeSize),
     ClearAnnotations,
@@ -107,21 +119,47 @@ pub enum EditorHitTarget {
 }
 
 impl EditorHitTarget {
+    fn value_gap(&self) -> f64 {
+        match self {
+            Self::StepDelta(-1) => 86.0,
+            Self::FillDelta(d) if *d < 0 => 40.0,
+            Self::SpotDelta(d) if *d < 0 => 70.0,
+            _ => 2.0,
+        }
+    }
+
     fn hint(&self) -> &'static str {
         match self {
-            Self::SelectMode => "Alt 拖动复制",
-            Self::Tool(ToolKind::Arrow) => "Shift 水平或垂直",
+            Self::SelectMode => "选择 · Alt 拖动复制",
+            Self::Tool(ToolKind::Lens) => "局部放大镜",
+            Self::Tool(ToolKind::Spotlight) => "聚光灯",
+            Self::Rotate(true) => "顺时针旋转 90°",
+            Self::Rotate(false) => "逆时针旋转 90°",
+            Self::CustomColor => "输入 HEX 色值",
+            Self::FillColor => "设置填充颜色",
+            Self::FillDelta(d) if *d < 0 => "降低填充不透明度",
+            Self::FillDelta(_) => "提高填充不透明度",
+            Self::Curve => "切换直线与曲线",
+            Self::DoubleArrow => "切换单向与双向",
+            Self::Bubble => "切换文字气泡",
+            Self::LensRound => "切换圆形与方形",
+            Self::LensZoom(_) => "设置放大倍率",
+            Self::LensReset => "放大镜恢复原位",
+            Self::SpotEllipse => "切换椭圆与矩形",
+            Self::SpotDelta(d) if *d < 0 => "调亮周围区域",
+            Self::SpotDelta(_) => "调暗周围区域",
+            Self::Tool(ToolKind::Arrow) => "箭头 · Shift 正交",
             Self::Tool(ToolKind::Text) => "添加文字",
             Self::Tool(ToolKind::Step) => "步骤编号",
-            Self::StepDelta(_) => "调整下一个编号",
+            Self::StepDelta(_) => "调整编号",
             Self::SubPrivacy(PrivacySubTool::Solid) => "实心遮挡",
-            Self::Tool(ToolKind::Shape) => "Shift 等宽高",
+            Self::Tool(ToolKind::Shape) => "形状 · Shift 等宽高",
             Self::Tool(ToolKind::Privacy) => "隐私打码",
             Self::Tool(ToolKind::Pen) => "画笔与荧光笔",
             Self::Undo => "撤销",
             Self::Redo => "重做",
             Self::Pin => "贴到桌面",
-            Self::Ocr => "识别文字",
+            Self::Ocr => "识别文字和二维码",
             Self::AiToggle => "询问 AI",
             #[cfg(feature = "lan-share")]
             Self::Share => "局域网发送",
@@ -133,7 +171,15 @@ impl EditorHitTarget {
             Self::WindowMinimize => "最小化",
             Self::WindowMaximize => "最大化或还原",
             Self::WindowClose => "关闭",
-            _ => "图片尺寸",
+            Self::SubPrivacy(PrivacySubTool::Mosaic) => "马赛克",
+            Self::SubPrivacy(PrivacySubTool::Blur) => "模糊",
+            Self::SubShape(ShapeSubTool::Rect) => "矩形",
+            Self::SubShape(ShapeSubTool::Ellipse) => "椭圆",
+            Self::SubPen(PenSubTool::FreePen) => "自由画笔",
+            Self::SubPen(PenSubTool::Highlighter) => "荧光笔",
+            Self::Color(_) => "选择颜色",
+            Self::Size(_) => "设置大小或强度",
+            Self::AiPreset(_) => "使用 AI 预设",
         }
     }
 }
@@ -159,6 +205,7 @@ pub struct EditorRenderState<'a> {
     pub color_copy_format: ColorCopyFormat,
     pub scene: &'a SceneGraph,
     pub image_undo: bool,
+    pub image_redo: bool,
     pub draft: Option<&'a Annotation>,
     pub active_tool: Option<ToolKind>,
     pub styles: &'a ToolStyleMemory,
@@ -227,92 +274,98 @@ impl EditorLayout {
             ..Self::default()
         };
 
-        let btn = 28.0;
-        let by = (Self::TOOLBAR_H - btn) * 0.5;
-        let mut x = if cfg!(target_os = "macos") { 80.0 } else { 14.0 }; // right of macOS native traffic lights on macOS
-
-        // Left Shottr export cluster
+        use EditorHitTarget as Hit;
         let exports = [
-            EditorHitTarget::CopyDone,
-            EditorHitTarget::Save,
-            EditorHitTarget::Process,
+            Hit::CopyDone,
+            Hit::Save,
+            Hit::Process,
             #[cfg(feature = "lan-share")]
-            EditorHitTarget::Share,
-            EditorHitTarget::Pin,
-            EditorHitTarget::Ocr,
-            EditorHitTarget::AiToggle,
+            Hit::Share,
+            Hit::Pin,
+            Hit::Ocr,
+            Hit::AiToggle,
         ];
-        let export_count = exports.len();
+        let tools = [
+            Hit::SelectMode,
+            Hit::Tool(ToolKind::Arrow),
+            Hit::Tool(ToolKind::Text),
+            Hit::Tool(ToolKind::Step),
+            Hit::Tool(ToolKind::Shape),
+            Hit::Tool(ToolKind::Privacy),
+            Hit::Tool(ToolKind::Pen),
+            Hit::Tool(ToolKind::Lens),
+            Hit::Tool(ToolKind::Spotlight),
+        ];
+        let edits = [Hit::Rotate(false), Hit::Rotate(true), Hit::Undo, Hit::Redo];
+        let (left, right) = if cfg!(target_os = "macos") {
+            (80.0, win_w - 14.0)
+        } else {
+            (14.0, win_w - 126.0)
+        };
+        let count = (exports.len() + tools.len() + edits.len()) as f64;
+        let gaps = (exports.len() - 1) as f64 * 4.0 + 20.0;
+        // Reserve the dimensions, hover hint and zoom before expanding the buttons.
+        let btn = ((right - left - gaps - 156.0) / count).clamp(26.0, 30.0);
+        let wrap = left + count * btn + gaps > right;
+        let mut x = left;
+        let mut y = (Self::TOOLBAR_H - btn) * 0.5;
         let mut ai_btn_x = x;
-        for (i, tgt) in exports.into_iter().enumerate() {
-            if tgt == EditorHitTarget::AiToggle {
-                ai_btn_x = x;
-            }
-            layout.items.push(EditorItem {
-                rect: Rect::new(x, by, btn, btn),
-                target: tgt,
-            });
-            x += btn;
-            if i + 1 < export_count {
-                layout.export_dividers.push(x + 3.5);
-                x += 7.0;
+        let mut first_end = x;
+        for (group, buttons) in [exports.as_slice(), &tools, &edits].into_iter().enumerate() {
+            for (index, target) in buttons.iter().enumerate() {
+                let gap = match (group, index) {
+                    (0, 0) => 0.0,
+                    (0, _) => 4.0,
+                    (_, 0) => 10.0,
+                    _ => 0.0,
+                };
+                if wrap && ((group == 1 && index == 0) || x + gap + btn > right) {
+                    x = 12.0;
+                    y = layout.toolbar_height;
+                    layout.toolbar_height += btn + 4.0;
+                } else if gap > 0.0 {
+                    if group == 0 {
+                        layout.export_dividers.push(x + gap / 2.0);
+                    } else if !wrap {
+                        layout.tools_dividers.push(x + gap / 2.0);
+                    }
+                    x += gap;
+                }
+                if *target == Hit::AiToggle {
+                    ai_btn_x = x;
+                }
+                layout.items.push(EditorItem {
+                    rect: Rect::new(x, y, btn, btn),
+                    target: target.clone(),
+                });
+                x += btn;
+                if y < Self::TOOLBAR_H {
+                    first_end = x;
+                }
             }
         }
 
-        // Major divider before tool icons
-        layout.tools_dividers.push(x + 8.0);
-        x += 16.0;
-
-        // Center Shottr monochrome drawing tools (Select, Arrow, Text, Step, Shape, Privacy, Pen | Undo, Redo)
-        let tool_gap = 2.0;
-        layout.items.push(EditorItem {
-            rect: Rect::new(x, by, btn, btn),
-            target: EditorHitTarget::SelectMode,
-        });
-        x += btn + tool_gap;
-
-        let ordered_tools = [
-            ToolKind::Arrow,
-            ToolKind::Text,
-            ToolKind::Step,
-            ToolKind::Shape,
-            ToolKind::Privacy,
-            ToolKind::Pen,
-        ];
-        for tool in ordered_tools {
-            layout.items.push(EditorItem {
-                rect: Rect::new(x, by, btn, btn),
-                target: EditorHitTarget::Tool(tool),
-            });
-            x += btn + tool_gap;
-        }
-        layout.tools_dividers.push(x + 4.0);
-        x += 8.0;
-        layout.items.push(EditorItem {
-            rect: Rect::new(x, by, btn, btn),
-            target: EditorHitTarget::Undo,
-        });
-        x += btn + tool_gap;
-        layout.items.push(EditorItem {
-            rect: Rect::new(x, by, btn, btn),
-            target: EditorHitTarget::Redo,
-        });
-        let tools_end_x = x + btn;
-
-        // Right 3-column Shottr readout cluster: [Color ring + #HEX / Tab to copy]  [W×Hpt / Image size]  [100% / Zoom]
-        let zoom_w = 46.0;
-        let size_w = 86.0;
         let color_w = 104.0;
-        let right_inset = if cfg!(target_os = "macos") { 14.0 } else { 126.0 };
-        layout.zoom_readout_x = win_w - right_inset - zoom_w;
-        layout.size_readout_x = layout.zoom_readout_x - 14.0 - size_w;
-        let color_x = layout.size_readout_x - 14.0 - color_w;
-        layout.show_color_readout = color_x >= tools_end_x + 16.0;
+        layout.zoom_readout_x = right - 44.0;
+        layout.size_readout_x = right - 148.0;
+        let color_x = layout.size_readout_x - 12.0 - color_w;
+        layout.show_color_readout = color_x >= first_end + 8.0;
+        if layout.size_readout_x < first_end + 8.0 {
+            layout.size_readout_x = 0.0;
+            layout.zoom_readout_x = 0.0;
+            for item in &mut layout.items {
+                if item.rect.y < Self::TOOLBAR_H {
+                    item.rect.y = 4.0;
+                }
+            }
+            layout.export_dividers.clear();
+            layout.tools_dividers.clear();
+        }
         layout.color_ring_pos = Point::new(color_x + 11.0, Self::TOOLBAR_H * 0.5);
         if layout.show_color_readout {
             layout.items.push(EditorItem {
                 rect: Rect::new(color_x, 8.0, color_w, Self::TOOLBAR_H - 16.0),
-                target: EditorHitTarget::ColorReadout,
+                target: Hit::ColorReadout,
             });
         }
 
@@ -335,79 +388,8 @@ impl EditorLayout {
             });
         }
 
-        // Optional 36px contextual parameter strip (sub-tools | 6 swatches | 3 sizes | clear)
         if let Some(tool) = active_tool {
-            let has_sub = matches!(tool, ToolKind::Shape | ToolKind::Pen | ToolKind::Privacy | ToolKind::Step);
-            let sub_btn_w = if tool == ToolKind::Privacy { 72.0 } else { 60.0 };
-            let sub_w = match tool {
-                ToolKind::Privacy => sub_btn_w * 3.0 + 8.0,
-                ToolKind::Step => 136.0,
-                _ if has_sub => sub_btn_w * 2.0 + 4.0,
-                _ => 0.0,
-            };
-            let privacy = tool == ToolKind::Privacy;
-            let colors_w = if privacy { 0.0 } else { PRESET_COLORS.len() as f64 * 21.0 + 3.0 };
-            let size_step = if privacy { 44.0 } else { 24.0 };
-            let sizes_w = 3.0 * size_step;
-            let clear_w = 54.0;
-            let div_sp = 20.0;
-            let total_w = sub_w + (if has_sub { div_sp } else { 0.0 }) + colors_w + (if privacy { 0.0 } else { div_sp }) + sizes_w + div_sp + clear_w;
-            let mut sx = ((win_w - total_w) * 0.5).max(12.0);
-            let sy = Self::TOOLBAR_H + (Self::SUBBAR_H - 24.0) * 0.5;
-
-            if has_sub {
-                match tool {
-                    ToolKind::Shape => {
-                        layout.items.push(EditorItem { rect: Rect::new(sx, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubShape(ShapeSubTool::Rect) });
-                        layout.items.push(EditorItem { rect: Rect::new(sx + sub_btn_w + 4.0, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubShape(ShapeSubTool::Ellipse) });
-                    }
-                    ToolKind::Pen => {
-                        layout.items.push(EditorItem { rect: Rect::new(sx, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubPen(PenSubTool::FreePen) });
-                        layout.items.push(EditorItem { rect: Rect::new(sx + sub_btn_w + 4.0, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubPen(PenSubTool::Highlighter) });
-                    }
-                    ToolKind::Step => {
-                        for (offset, delta) in [(0.0, -1), (sub_w - 24.0, 1)] {
-                            layout.items.push(EditorItem {
-                                rect: Rect::new(sx + offset, sy, 24.0, 24.0),
-                                target: EditorHitTarget::StepDelta(delta),
-                            });
-                        }
-                    }
-                    ToolKind::Privacy => {
-                        layout.items.push(EditorItem {
-                            rect: Rect::new(sx + 2.0 * (sub_btn_w + 4.0), sy, sub_btn_w, 24.0),
-                            target: EditorHitTarget::SubPrivacy(PrivacySubTool::Solid),
-                        });
-                        layout.items.push(EditorItem { rect: Rect::new(sx, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubPrivacy(PrivacySubTool::Mosaic) });
-                        layout.items.push(EditorItem { rect: Rect::new(sx + sub_btn_w + 4.0, sy, sub_btn_w, 24.0), target: EditorHitTarget::SubPrivacy(PrivacySubTool::Blur) });
-                    }
-                    _ => {}
-                }
-                layout.subbar_dividers.push(sx + sub_w + div_sp * 0.5);
-                sx += sub_w + div_sp;
-            }
-            if !privacy {
-                for i in 0..PRESET_COLORS.len() {
-                    layout.items.push(EditorItem {
-                        rect: Rect::new(sx + (i as f64) * 21.0, sy + 2.0, 18.0, 20.0),
-                        target: EditorHitTarget::Color(i),
-                    });
-                }
-                layout.subbar_dividers.push(sx + colors_w + div_sp * 0.5);
-                sx += colors_w + div_sp;
-            }
-            for (i, sz) in StrokeSize::ALL.iter().enumerate() {
-                layout.items.push(EditorItem {
-                    rect: Rect::new(sx + (i as f64) * size_step, sy, size_step - 2.0, 24.0),
-                    target: EditorHitTarget::Size(*sz),
-                });
-            }
-            layout.subbar_dividers.push(sx + sizes_w + div_sp * 0.5);
-            sx += sizes_w + div_sp;
-            layout.items.push(EditorItem {
-                rect: Rect::new(sx, sy, clear_w, 24.0),
-                target: EditorHitTarget::ClearAnnotations,
-            });
+            layout.add_properties(win_w, tool);
         }
 
         // AI preset dropdown directly beneath the AI icon
@@ -416,7 +398,7 @@ impl EditorLayout {
             let row_h = 30.0;
             let mh = presets.len() as f64 * row_h + 10.0;
             let mx = ai_btn_x.clamp(12.0, (win_w - mw - 12.0).max(12.0));
-            let my = Self::TOOLBAR_H + 5.0;
+            let my = layout.toolbar_height + 5.0;
             layout.ai_menu_rect = Some(Rect::new(mx, my, mw, mh));
             for (i, preset) in presets.iter().enumerate() {
                 layout.items.push(EditorItem {
@@ -436,6 +418,84 @@ impl EditorLayout {
         layout.display_scale = display_scale;
         layout.image_rect = Rect::new(draw_x, draw_y, draw_w, draw_h);
         layout
+    }
+
+    fn add_properties(&mut self, width: f64, tool: ToolKind) {
+        use EditorHitTarget as Hit;
+        // Keep paired steppers and their value together when wrapping.
+        let start = self.items.len();
+        let mut x = 0.0;
+        let mut y = self.toolbar_height + 6.0;
+        let mut add_group = |buttons: &[(Hit, f64)]| {
+            let span: f64 = buttons.iter().map(|(target, w)| w + target.value_gap()).sum();
+            if x > 0.0 && x + span + 24.0 > width {
+                self.subbar_height += Self::SUBBAR_H;
+                y += Self::SUBBAR_H;
+                x = 0.0;
+            }
+            if x > 0.0 {
+                self.subbar_dividers.push(x + 6.0);
+                x += 14.0;
+            }
+            for (target, w) in buttons {
+                self.items.push(EditorItem {
+                    rect: Rect::new(x, y, *w, 24.0),
+                    target: target.clone(),
+                });
+                x += w + target.value_gap();
+            }
+        };
+        match tool {
+            ToolKind::Arrow => add_group(&[(Hit::Curve, 28.), (Hit::DoubleArrow, 28.)]),
+            ToolKind::Text => add_group(&[(Hit::Bubble, 28.)]),
+            ToolKind::Shape => {
+                add_group(&[
+                    (Hit::SubShape(ShapeSubTool::Rect), 28.),
+                    (Hit::SubShape(ShapeSubTool::Ellipse), 28.),
+                ]);
+                add_group(&[(Hit::FillColor, 50.), (Hit::FillDelta(-25), 24.), (Hit::FillDelta(25), 24.)]);
+            }
+            ToolKind::Pen => add_group(&[
+                (Hit::SubPen(PenSubTool::FreePen), 28.),
+                (Hit::SubPen(PenSubTool::Highlighter), 28.),
+            ]),
+            ToolKind::Step => add_group(&[(Hit::StepDelta(-1), 24.), (Hit::StepDelta(1), 24.)]),
+            ToolKind::Privacy => add_group(&[
+                (Hit::SubPrivacy(PrivacySubTool::Mosaic), 72.),
+                (Hit::SubPrivacy(PrivacySubTool::Blur), 72.),
+                (Hit::SubPrivacy(PrivacySubTool::Solid), 72.),
+            ]),
+            ToolKind::Lens => {
+                add_group(&[(Hit::LensRound, 28.)]);
+                add_group(&[15, 20, 30, 40].map(|z| (Hit::LensZoom(z), 38.)));
+                add_group(&[(Hit::LensReset, 60.)]);
+            }
+            ToolKind::Spotlight => {
+                add_group(&[(Hit::SpotEllipse, 28.)]);
+                add_group(&[(Hit::SpotDelta(-25), 24.), (Hit::SpotDelta(25), 24.)]);
+            }
+        }
+        if !matches!(tool, ToolKind::Lens | ToolKind::Spotlight) {
+            if tool != ToolKind::Privacy {
+                let mut colors = Vec::with_capacity(PRESET_COLORS.len() + 1);
+                colors.extend((0..PRESET_COLORS.len()).map(|i| (Hit::Color(i), 20.)));
+                colors.push((Hit::CustomColor, 48.));
+                add_group(&colors);
+            }
+            let size_width = if tool == ToolKind::Privacy { 42. } else { 22. };
+            add_group(&StrokeSize::ALL.map(|sz| (Hit::Size(sz), size_width)));
+        }
+        add_group(&[(Hit::ClearAnnotations, 28.)]);
+        if self.subbar_height > Self::SUBBAR_H {
+            self.subbar_dividers.clear();
+        }
+        let inset = if self.subbar_dividers.is_empty() { 6.0 } else { (width - x) * 0.5 };
+        for item in &mut self.items[start..] {
+            item.rect.x += inset;
+        }
+        for divider in &mut self.subbar_dividers {
+            *divider += inset;
+        }
     }
 
     pub fn hit_test(&self, p: Point) -> Option<EditorHitTarget> {
@@ -464,6 +524,62 @@ impl EditorLayout {
             (p.x - self.image_rect.x) / self.display_scale.max(0.001),
             (p.y - self.image_rect.y) / self.display_scale.max(0.001),
         )
+    }
+}
+
+/// Drag targets in logical image coordinates, in the order used by the editor.
+pub fn handles(item: &Annotation) -> Vec<Point> {
+    let midpoint = |a: Point, b: Point| Point::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    match item {
+        Annotation::Arrow { start, end, .. } | Annotation::Curve { start, end, .. } => {
+            let chord = midpoint(*start, *end);
+            let middle = match item {
+                Annotation::Curve { control: Some(control), .. } => midpoint(chord, *control),
+                _ => chord,
+            };
+            vec![*start, middle, *end]
+        }
+        Annotation::Bubble { tip, .. } => vec![*tip],
+        Annotation::Lens { source, mirror, .. } => {
+            let mirror = mirror.normalized();
+            vec![
+                Point::new(source.x + source.w * 0.5, source.y + source.h * 0.5),
+                Point::new(mirror.right(), mirror.bottom()),
+            ]
+        }
+        Annotation::Rect { rect, .. }
+        | Annotation::Ellipse { rect, .. }
+        | Annotation::Filled { rect, .. }
+        | Annotation::Spotlight { rect, .. }
+        | Annotation::Solid { rect }
+        | Annotation::Blur { rect, .. }
+        | Annotation::Mosaic { rect, .. } => {
+            let r = rect.normalized();
+            vec![Point::new(r.x, r.y), Point::new(r.right(), r.bottom())]
+        }
+        Annotation::Step { .. } | Annotation::Text { .. } | Annotation::Freehand { .. } => Vec::new(),
+    }
+}
+
+fn draw_handles(buf: &mut [u8], work: Region, view: Viewport, points: &[Point], dpi: f32) {
+    if points.is_empty() {
+        return;
+    }
+    let Some(mut target) = PixmapMut::from_bytes(buf, work.width(), work.height()) else {
+        return;
+    };
+    let mut fill = Paint::default();
+    fill.set_color(Color::WHITE);
+    let mut edge = Paint::default();
+    edge.set_color_rgba8(0, 112, 230, 255);
+    let stroke = Stroke { width: 1.75 * dpi, ..Stroke::default() };
+    for p in points {
+        let x = (p.x * view.scale - work.left as f64) as f32;
+        let y = (p.y * view.scale - work.top as f64) as f32;
+        if let Some(path) = ellipse_path(x, y, 4.5 * dpi, 4.5 * dpi) {
+            target.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
+            target.stroke_path(&path, &edge, &stroke, Transform::identity(), None);
+        }
     }
 }
 
@@ -627,6 +743,8 @@ fn resize_pixels(buffer: &mut Vec<u8>, len: usize) {
 pub struct EditorRenderCache {
     viewport: Option<Viewport>,
     revision: Option<u64>,
+    selection: Option<usize>,
+    points: Vec<Point>,
     scaled: Vec<u8>,
     committed: Vec<u8>,
     draft: Vec<u8>,
@@ -636,6 +754,11 @@ pub struct EditorRenderCache {
 }
 
 impl EditorRenderCache {
+    /// Transient mask projections may share a revision with a different scene.
+    pub fn invalidate_scene(&mut self) {
+        self.revision = None;
+    }
+
     /// An overlay modifies the final frame only. Restore the viewport on the next render.
     pub fn overlay_frame(&mut self) -> &mut [u8] {
         self.had_overlay = true;
@@ -679,6 +802,17 @@ impl EditorRenderCache {
             dark: state.dark_mode,
         };
         let revision = state.scene.revision();
+        // Temporary drag scenes can have identical local revisions on successive frames.
+        let selection = state.scene.selected_index;
+        let points = selection
+            .and_then(|index| state.scene.items().get(index))
+            .map(handles)
+            .unwrap_or_default();
+        if self.selection != selection || self.points != points {
+            self.selection = selection;
+            self.points = points;
+            self.revision = None;
+        }
         let overlay = state.text_input.is_some() || layout.ai_menu_rect.is_some();
         let theme = EditorTheme::for_dark_mode(state.dark_mode);
         if self.viewport != Some(viewport)
@@ -743,34 +877,32 @@ impl EditorRenderCache {
         let halo = ((StrokeSize::Large.mosaic_block() as f64 * view.scale).ceil() as u32).max(64);
         let work = visible.expand(halo, view);
         let native = (iw, ih) == (state.img_w, state.img_h);
+        let composite = state.draft.filter(|item| {
+            item.is_privacy() || matches!(item, Annotation::Lens { .. } | Annotation::Spotlight { .. })
+        });
+        let items = state.scene.items().iter().chain(composite);
+        let has_lens = items.clone().any(|item| matches!(item, Annotation::Lens { .. }));
         if moved {
-            if native {
-                self.scaled = Vec::new();
-            } else {
-                resize_pixels(&mut self.scaled, work.width() as usize * work.height() as usize * 4);
-                scale_visible(
-                    &mut self.scaled,
-                    state,
-                    view,
-                    work.left,
-                    work.top,
-                    work.width(),
-                );
-            }
             self.viewport = Some(view);
             self.revision = None;
         }
-        let (base, source) = if native {
-            (state.base_rgba, image)
-        } else {
-            (self.scaled.as_slice(), work)
-        };
-        let changed = self.revision != Some(revision);
+        let changed = self.revision != Some(revision) || composite.is_some();
         if changed {
-            if state.scene.is_empty() {
+            if native || has_lens {
+                self.scaled = Vec::new();
+            } else if moved || self.scaled.is_empty() {
+                scale_region(&mut self.scaled, state.base_rgba, view, work);
+            }
+            if has_lens {
+                render_lens_viewport(&mut self.committed, state, composite, view, work, text);
+            } else if state.scene.is_empty() && composite.is_none() {
                 self.committed = Vec::new();
             } else {
-                work.extract(base, source, &mut self.committed);
+                if native {
+                    work.extract(state.base_rgba, image, &mut self.committed);
+                } else {
+                    self.committed.clone_from(&self.scaled);
+                }
                 rasterize_scene_rgba(
                     &mut self.committed,
                     work.width(),
@@ -779,16 +911,20 @@ impl EditorRenderCache {
                     work.top as f64 / view.scale,
                     view.scale,
                     state.scene,
-                    None,
+                    composite,
                     text,
                 );
             }
-            self.revision = Some(revision);
+            draw_handles(&mut self.committed, work, view, &self.points, s);
+            // A composite draft replaces the viewport until the next render or cancel.
+            self.revision = composite.is_none().then_some(revision);
         }
-        let (pixels, source) = if self.committed.is_empty() {
-            (base, source)
-        } else {
+        let (pixels, source) = if !self.committed.is_empty() {
             (self.committed.as_slice(), work)
+        } else if native {
+            (state.base_rgba, image)
+        } else {
+            (self.scaled.as_slice(), work)
         };
         // The rest of the frame, including the checkerboard, survives between
         // pointer events. Restore the old draft before painting the next one.
@@ -801,25 +937,21 @@ impl EditorRenderCache {
             region.copy(pixels, source, buf, pw, ix, iy);
         }
         self.previous_draft = None;
-        if let Some(draft) = state.draft {
+        if let Some(draft) = state.draft.filter(|_| composite.is_none()) {
             if let Some(dirty) = visible.draft_bounds(draft, view) {
-                let patch = match draft {
-                    Annotation::Blur { .. } | Annotation::Mosaic { .. } => dirty.expand(halo, view),
-                    _ => dirty,
-                };
-                patch.extract(pixels, source, &mut self.draft);
+                dirty.extract(pixels, source, &mut self.draft);
                 rasterize_annotation(
                     &mut self.draft,
-                    patch.width(),
-                    patch.height(),
-                    patch.left as f64 / view.scale,
-                    patch.top as f64 / view.scale,
+                    dirty.width(),
+                    dirty.height(),
+                    dirty.left as f64 / view.scale,
+                    dirty.top as f64 / view.scale,
                     view.scale,
                     draft,
                     false,
                     text,
                 );
-                dirty.copy(&self.draft, patch, buf, pw, ix, iy);
+                dirty.copy(&self.draft, dirty, buf, pw, ix, iy);
                 self.previous_draft = Some(dirty);
             }
         } else {
@@ -879,6 +1011,45 @@ impl EditorRenderCache {
                 if t.is_empty() { theme.muted } else { theme.text },
             );
         }
+    }
+}
+
+// Keep all zoom-dependent allocations bounded by the viewport. A detached lens
+// can read any part of the native screenshot, including off-screen filter halos.
+fn render_lens_viewport(
+    dst: &mut Vec<u8>,
+    state: &EditorRenderState<'_>,
+    draft: Option<&Annotation>,
+    view: Viewport,
+    work: Region,
+    text: &TextRenderer,
+) {
+    use crate::canvas::{apply_privacy, draw_selection, View};
+
+    let native = View {
+        width: state.img_w,
+        height: state.img_h,
+        origin_x: 0.0,
+        origin_y: 0.0,
+        scale: state.img_w as f64 / state.img_logical_w,
+    };
+    let items = state.scene.items().iter().chain(draft);
+    let mut source = std::borrow::Cow::Borrowed(state.base_rgba);
+    if items.clone().any(Annotation::is_privacy) {
+        apply_privacy(source.to_mut(), native, items.clone());
+    }
+    scale_region(dst, &source, view, work);
+    let target = View {
+        width: work.width(),
+        height: work.height(),
+        origin_x: work.left as f64 / view.scale,
+        origin_y: work.top as f64 / view.scale,
+        scale: view.scale,
+    };
+    target.paint_layers(dst, items, Some((&source, native)), text);
+    if let Some(item) = state.scene.selected_index.and_then(|i| state.scene.items().get(i)) {
+        draw_selection(dst, target.width, target.height, target.origin_x, target.origin_y,
+            target.scale, item, text);
     }
 }
 
@@ -985,21 +1156,26 @@ fn draw_toolbar(
         "Enter 确认"
     } else if state.active_tool.is_none() && matches!(
         state.scene.selected_index.and_then(|i| state.scene.items().get(i)),
-        Some(Annotation::Text { .. })
+        Some(Annotation::Text { .. } | Annotation::Bubble { .. })
     ) {
         "双击改字"
     } else {
         "图片尺寸"
     };
     let hint = hover.as_ref().map_or(default_hint, EditorHitTarget::hint);
-    let sx = (layout.size_readout_x * state.scale_factor) as f32;
-    text.draw_text_vcentered_rgba(buf, pw, ph, sx, 18.0 * s, &size_str, 11.2 * s, theme.text);
-    text.draw_text_vcentered_rgba(buf, pw, ph, sx, 32.5 * s, hint, 9.8 * s, if hint == "图片尺寸" { theme.muted } else { theme.accent });
+    if layout.size_readout_x > 0.0 {
+        let sx = (layout.size_readout_x * state.scale_factor) as f32;
+        text.draw_text_vcentered_rgba(buf, pw, ph, sx, 18.0 * s, &size_str, 11.2 * s, theme.text);
+        text.draw_text_vcentered_rgba(buf, pw, ph, sx, 32.5 * s, hint, 9.8 * s, if hint == "图片尺寸" { theme.muted } else { theme.accent });
 
-    let zoom_str = format!("{}%", (layout.display_scale * 100.0).round() as u32);
-    let zx = (layout.zoom_readout_x * state.scale_factor) as f32;
-    text.draw_text_vcentered_rgba(buf, pw, ph, zx, 18.0 * s, &zoom_str, 11.2 * s, theme.text);
-    text.draw_text_vcentered_rgba(buf, pw, ph, zx, 32.5 * s, "缩放", 9.8 * s, theme.muted);
+        let zoom_str = format!("{}%", (layout.display_scale * 100.0).round() as u32);
+        let zx = (layout.zoom_readout_x * state.scale_factor) as f32;
+        text.draw_text_vcentered_rgba(buf, pw, ph, zx, 18.0 * s, &zoom_str, 11.2 * s, theme.text);
+        text.draw_text_vcentered_rgba(buf, pw, ph, zx, 32.5 * s, "缩放", 9.8 * s, theme.muted);
+    } else {
+        let x = if cfg!(target_os = "macos") { 80.0 } else { 14.0 };
+        text.draw_text_vcentered_rgba(buf, pw, ph, x * s, 40.0 * s, hint, 10.0 * s, theme.accent);
+    }
 
     // 5. Optional 36px contextual parameter strip
     if layout.subbar_height > 0.0 {
@@ -1032,9 +1208,7 @@ fn draw_toolbar(
         let cx = ix + iw * 0.5;
         let cy = iy + ih * 0.5;
         let hovered = hover.as_ref() == Some(&item.target);
-        if hovered && matches!(item.target, EditorHitTarget::SubPen(_) | EditorHitTarget::SubShape(_)
-            | EditorHitTarget::SubPrivacy(_) | EditorHitTarget::Color(_) | EditorHitTarget::Size(_))
-        {
+        if hovered && r.y >= layout.toolbar_height && !matches!(item.target, EditorHitTarget::AiPreset(_)) {
             fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.hover_bg);
         }
 
@@ -1070,10 +1244,10 @@ fn draw_toolbar(
                 draw_icon(buf, pw, ph, cx, cy, 14.5 * s, IconKind::Undo, col);
             }
             EditorHitTarget::Redo => {
-                if hovered && state.scene.can_redo() {
+                if hovered && (state.image_redo || state.scene.can_redo()) {
                     fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
-                let col = if state.scene.can_redo() { theme.icon_fg } else { [theme.muted[0], theme.muted[1], theme.muted[2], 100] };
+                let col = if state.image_redo || state.scene.can_redo() { theme.icon_fg } else { [theme.muted[0], theme.muted[1], theme.muted[2], 100] };
                 draw_icon(buf, pw, ph, cx, cy, 14.5 * s, IconKind::Redo, col);
             }
             EditorHitTarget::CopyDone => {
@@ -1108,27 +1282,57 @@ fn draw_toolbar(
                 draw_icon(buf, pw, ph, cx, cy, 17.0 * s, IconKind::SparkleAi, theme.ai_fg);
             }
             EditorHitTarget::ColorReadout => {}
-            EditorHitTarget::SubShape(sub) => {
-                let active = state.styles.shape_sub == *sub;
-                if active { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
-                let (icon, lbl) = if *sub == ShapeSubTool::Rect { (IconKind::Rect, "矩形") } else { (IconKind::Ellipse, "椭圆") };
-                draw_icon_text(buf, pw, ph, ix, cy, 8.0 * s, 12.0 * s, 4.5 * s, icon, lbl, 11.0 * s, if active { theme.text } else { theme.muted }, text);
-            }
-            EditorHitTarget::SubPen(sub) => {
-                let active = state.styles.pen_sub == *sub;
-                if active { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.card_bg); }
-                let (icon, lbl) = if *sub == PenSubTool::FreePen { (IconKind::PencilEdit, "画笔") } else { (IconKind::Highlighter, "荧光") };
-                draw_icon_text(buf, pw, ph, ix, cy, 8.0 * s, 12.0 * s, 4.5 * s, icon, lbl, 11.0 * s, if active { theme.text } else { theme.muted }, text);
-            }
-            EditorHitTarget::StepDelta(delta) => {
+            EditorHitTarget::Rotate(clockwise) => {
                 if hovered {
-                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.hover_bg);
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 6.0 * s, theme.hover_bg);
                 }
-                let sign = if *delta < 0 { "−" } else { "+" };
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, IconKind::Rotate(*clockwise), theme.icon_fg);
+            }
+            EditorHitTarget::CustomColor | EditorHitTarget::FillColor => {
+                let fill = item.target == EditorHitTarget::FillColor;
+                let (label, color) = if fill {
+                    ("填充", state.styles.fill)
+                } else if let Some(tool) = state.active_tool {
+                    ("HEX", state.styles.style_for(tool).color)
+                } else {
+                    continue;
+                };
+                let swatch = [color[0], color[1], color[2], 255];
+                let x = ix + 4.0 * s;
+                fill_rounded(buf, pw, ph, x, cy - 6.0 * s, 12.0 * s, 12.0 * s, 3.0 * s, swatch);
+                stroke_rounded(buf, pw, ph, x, cy - 6.0 * s, 12.0 * s, 12.0 * s, 3.0 * s, s, theme.hairline);
+                text.draw_text_vcentered_rgba(buf, pw, ph, ix + 20.0 * s, cy, label, 10.5 * s, theme.text);
+            }
+            EditorHitTarget::LensZoom(_) | EditorHitTarget::LensReset => {
+                let (label, active) = match item.target {
+                    EditorHitTarget::LensZoom(z) => (format!("{}×", z as f32 / 10.), state.styles.lens_zoom == z),
+                    _ => ("恢复原位".to_owned(), false),
+                };
+                if active {
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.active_pill);
+                }
+                let fg = if active { theme.accent } else { theme.text };
+                text.draw_text_centered_rgba(buf, pw, ph, cx, cy, &label, 11.0 * s, fg);
+            }
+            EditorHitTarget::StepDelta(_) | EditorHitTarget::FillDelta(_) | EditorHitTarget::SpotDelta(_) => {
+                let percent = |opacity: u8| (opacity as u32 * 100 + 127) / 255;
+                let (minus, label) = match item.target {
+                    EditorHitTarget::StepDelta(d) => {
+                        let label = match state.scene.selected_index.and_then(|i| state.scene.items().get(i)) {
+                            Some(Annotation::Step { number, .. }) => format!("编号 {number}"),
+                            _ => format!("下一个 {}", state.scene.next_step_number()),
+                        };
+                        (d < 0, label)
+                    }
+                    EditorHitTarget::FillDelta(d) => (d < 0, format!("{}%", percent(state.styles.fill[3]))),
+                    EditorHitTarget::SpotDelta(d) => (d < 0, format!("暗度 {}%", percent(state.styles.spot_opacity))),
+                    _ => unreachable!(),
+                };
+                let sign = if minus { "−" } else { "+" };
                 text.draw_text_centered_rgba(buf, pw, ph, cx, cy, sign, 15.0 * s, theme.text);
-                if *delta < 0 {
-                    let label = format!("下一个 {}", state.scene.next_step_number());
-                    text.draw_text_centered_rgba(buf, pw, ph, cx + 56.0 * s, cy, &label, 11.0 * s, theme.text);
+                if minus {
+                    let mid = cx + (r.w + item.target.value_gap()) as f32 * s * 0.5;
+                    text.draw_text_centered_rgba(buf, pw, ph, mid, cy, &label, 11.0 * s, theme.text);
                 }
             }
             EditorHitTarget::SubPrivacy(sub) => {
@@ -1138,7 +1342,7 @@ fn draw_toolbar(
                     PrivacySubTool::Mosaic => (IconKind::Mosaic, "马赛克"),
                     PrivacySubTool::Blur => (IconKind::Blur, "模糊"),
                     PrivacySubTool::Solid => {
-                        if active {
+                        if active && layout.subbar_height == EditorLayout::SUBBAR_H {
                             text.draw_text_centered_rgba(buf, pw, ph, ix + iw + 86.0 * s, cy, "纯黑 · 完全不透明", 11.0 * s, theme.muted);
                         }
                         (IconKind::Rect, "实心遮挡")
@@ -1171,23 +1375,19 @@ fn draw_toolbar(
                 }
             }
             EditorHitTarget::Size(sz) => {
-                let selected = state.active_tool.is_some_and(|t| state.styles.style_for(t).size == *sz);
+                let selected = state.active_tool.is_some_and(|t| state.styles.style_for(t).size.preset() == sz.preset());
                 if selected { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.active_pill); }
                 if state.active_tool == Some(ToolKind::Privacy) {
-                    let label = match sz {
+                    let label = match sz.preset() {
                         StrokeSize::Small => "轻度",
-                        StrokeSize::Medium => "中度",
                         StrokeSize::Large => "强力",
+                        _ => "中度",
                     };
                     let fg = if selected { theme.accent } else { theme.text };
                     text.draw_text_centered_rgba(buf, pw, ph, cx, cy, label, 11.0 * s, fg);
                     continue;
                 }
-                let rad = match sz {
-                    StrokeSize::Small => 2.3 * s,
-                    StrokeSize::Medium => 3.8 * s,
-                    StrokeSize::Large => 5.4 * s,
-                };
+                let rad = sz.preset().line_width() * s;
                 if let Some(mut pixmap) = PixmapMut::from_bytes(buf, pw, ph) {
                     if let Some(c) = ellipse_path(cx, cy, rad, rad) {
                         let mut paint = Paint::default();
@@ -1197,11 +1397,35 @@ fn draw_toolbar(
                     }
                 }
             }
-            EditorHitTarget::ClearAnnotations => {
-                if hovered { fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.hover_bg); }
-                let danger = if state.dark_mode { [255, 144, 138, 255] } else { [191, 50, 43, 255] };
-                let col = if hovered { danger } else { theme.muted };
-                draw_icon_text(buf, pw, ph, ix, cy, 7.0 * s, 11.5 * s, 4.0 * s, IconKind::Trash, "清空", 11.0 * s, col, text);
+            target @ (EditorHitTarget::Curve | EditorHitTarget::DoubleArrow | EditorHitTarget::Bubble
+                | EditorHitTarget::SubShape(_) | EditorHitTarget::SubPen(_) | EditorHitTarget::LensRound
+                | EditorHitTarget::SpotEllipse | EditorHitTarget::ClearAnnotations) => {
+                use EditorHitTarget as Hit;
+                let shape = |round| if round { IconKind::Ellipse } else { IconKind::Rect };
+                let styles = state.styles;
+                let (icon, active) = match target {
+                    Hit::Curve => (IconKind::Curve, styles.curved),
+                    Hit::DoubleArrow => (IconKind::DoubleArrow, styles.double),
+                    Hit::Bubble => (IconKind::Bubble, styles.bubble),
+                    Hit::SubShape(sub) => (shape(*sub == ShapeSubTool::Ellipse), styles.shape_sub == *sub),
+                    Hit::SubPen(sub) => {
+                        let icon = if *sub == PenSubTool::FreePen { IconKind::PencilEdit } else { IconKind::Highlighter };
+                        (icon, styles.pen_sub == *sub)
+                    }
+                    Hit::LensRound => (shape(styles.lens_round), styles.lens_round),
+                    Hit::SpotEllipse => (shape(styles.spot_ellipse), styles.spot_ellipse),
+                    Hit::ClearAnnotations => (IconKind::Trash, false),
+                    _ => unreachable!(),
+                };
+                let fg = if active {
+                    fill_rounded(buf, pw, ph, ix, iy, iw, ih, 5.0 * s, theme.active_pill);
+                    theme.accent
+                } else if hovered && *target == Hit::ClearAnnotations {
+                    if state.dark_mode { [255, 144, 138, 255] } else { [191, 50, 43, 255] }
+                } else {
+                    theme.icon_fg
+                };
+                draw_icon(buf, pw, ph, cx, cy, icon_sz, icon, fg);
             }
             EditorHitTarget::AiPreset(id) => {
                 if let Some(preset) = state.presets.iter().find(|p| &p.id == id) {
@@ -1273,15 +1497,10 @@ fn draw_icon_text(
 }
 
 /// Average source footprints when shrinking and retain sharp pixel boundaries when magnifying.
-fn scale_visible(
-    dst: &mut [u8],
-    state: &EditorRenderState<'_>,
-    view: Viewport,
-    x0: u32,
-    y0: u32,
-    width: u32,
-) {
-    let (sw, sh) = (state.img_w, state.img_h);
+fn scale_region(dst: &mut Vec<u8>, pixels: &[u8], view: Viewport, region: Region) {
+    resize_pixels(dst, region.width() as usize * region.height() as usize * 4);
+    let (x0, y0, width) = (region.left, region.top, region.width());
+    let (_, sw, sh) = view.source;
     let (dw, dh) = (view.image_w, view.image_h);
     let stride = sw as usize * 4;
     let row_bytes = width as usize * 4;
@@ -1297,13 +1516,13 @@ fn scale_visible(
             let count = (rows.len() * cols.len()) as u32;
             if count == 1 {
                 let offset = rows.start * stride + cols.start * 4;
-                pixel.copy_from_slice(&state.base_rgba[offset..offset + 4]);
+                pixel.copy_from_slice(&pixels[offset..offset + 4]);
                 continue;
             }
             let mut sum = [count / 2; 4];
             for sy in rows.clone() {
                 let start = sy * stride;
-                let src = &state.base_rgba[start + cols.start * 4..start + cols.end * 4];
+                let src = &pixels[start + cols.start * 4..start + cols.end * 4];
                 for sample in src.chunks_exact(4) {
                     for c in 0..4 {
                         sum[c] += sample[c] as u32;
@@ -1371,6 +1590,7 @@ mod tests {
             color_copy_format: ColorCopyFormat::Hex,
             scene,
             image_undo: false,
+            image_redo: false,
             draft: None,
             active_tool: None,
             styles,
@@ -1396,6 +1616,83 @@ mod tests {
     }
 
     #[test]
+    fn compact_toolbar_keeps_controls_distinct_and_clickable() {
+        use EditorHitTarget as Hit;
+        for width in [360., 480., 640., 800., 860., 1024., 1440.] {
+            for tool in ToolKind::ALL {
+                let layout = EditorLayout::compute(width, 480., 640., 320., 1., Some(tool), false, &[]);
+                if width >= 860. {
+                    assert_eq!(layout.toolbar_height, EditorLayout::TOOLBAR_H);
+                    assert_eq!(layout.subbar_height, EditorLayout::SUBBAR_H);
+                    assert!(layout.size_readout_x > 0.);
+                }
+                for (i, item) in layout.items.iter().enumerate() {
+                    let rect = item.rect;
+                    assert!(rect.x >= 0. && rect.right() <= width);
+                    assert!(rect.bottom() <= layout.toolbar_height + layout.subbar_height);
+                    let center = Point::new(rect.x + rect.w / 2., rect.y + rect.h / 2.);
+                    assert_eq!(layout.hit_test(center).as_ref(), Some(&item.target));
+                    for other in &layout.items[..i] {
+                        assert!(rect.intersect(other.rect).is_none(), "{width}: {item:?} {other:?}");
+                    }
+                }
+                let has = |target| layout.items.iter().any(|i| i.target == target);
+                assert!(has(Hit::Rotate(false)) && has(Hit::Rotate(true)));
+                assert!(ToolKind::ALL.into_iter().all(|t| has(Hit::Tool(t))));
+                assert_eq!(has(Hit::CustomColor), !matches!(tool, ToolKind::Privacy | ToolKind::Lens | ToolKind::Spotlight));
+                match tool {
+                    ToolKind::Lens => {
+                        assert!(has(Hit::LensRound) && has(Hit::LensReset));
+                        assert!([15, 20, 30, 40].into_iter().all(|z| has(Hit::LensZoom(z))));
+                    }
+                    ToolKind::Spotlight => assert!(has(Hit::SpotEllipse) && has(Hit::SpotDelta(-25)) && has(Hit::SpotDelta(25))),
+                    ToolKind::Shape => assert!(has(Hit::FillColor) && has(Hit::FillDelta(-25)) && has(Hit::FillDelta(25))),
+                    ToolKind::Text => assert!(has(Hit::Bubble)),
+                    ToolKind::Arrow => assert!(has(Hit::Curve) && has(Hit::DoubleArrow)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_hover_changes_the_button_and_hint_at_fractional_scale() {
+        let scene = SceneGraph::new();
+        let styles = ToolStyleMemory::default();
+        let text = TextRenderer::load_system();
+        let mut view = state(&[], &scene, &styles);
+        for (tool, target) in [
+            (ToolKind::Arrow, EditorHitTarget::Curve),
+            (ToolKind::Text, EditorHitTarget::Bubble),
+            (ToolKind::Shape, EditorHitTarget::FillColor),
+            (ToolKind::Lens, EditorHitTarget::LensReset),
+            (ToolKind::Spotlight, EditorHitTarget::SpotDelta(25)),
+        ] {
+            for (dark, scale) in [(false, 1.0), (true, 1.5)] {
+                view.active_tool = Some(tool);
+                view.dark_mode = dark;
+                view.scale_factor = scale;
+                let layout = EditorLayout::compute(view.win_w, view.win_h, 640., 320., 1., Some(tool), false, &[]);
+                let button = layout.items.iter().find(|i| i.target == target).unwrap().rect;
+                let pw = (view.win_w * scale) as u32;
+                let ph = ((layout.toolbar_height + layout.subbar_height) * scale) as u32;
+                let render = |state: &EditorRenderState<'_>| {
+                    let mut pixels = vec![0; (pw * ph * 4) as usize];
+                    draw_toolbar(&mut pixels, pw, ph, state, &text, &layout, EditorTheme::for_dark_mode(dark));
+                    pixels
+                };
+                view.cursor = Point::new(-1., -1.);
+                let idle = render(&view);
+                view.cursor = Point::new(button.x + 5., button.y + 5.);
+                let hovered = render(&view);
+                let top = (pw as f64 * layout.toolbar_height * scale * 4.) as usize;
+                assert!(idle[..top] != hovered[..top], "{target:?} hint");
+                assert!(idle[top..] != hovered[top..], "{target:?} highlight");
+            }
+        }
+    }
+
+    #[test]
     fn annotation_controls_are_clickable_and_solid_has_no_strength() {
         let text = TextRenderer::load_system();
         let scene = SceneGraph::new();
@@ -1418,6 +1715,158 @@ mod tests {
                 assert!(!layout.items.iter().any(|i| matches!(i.target, EditorHitTarget::Size(_))));
             }
         }
+    }
+
+    #[test]
+    fn handles_follow_drag_order_and_quadratic_midpoint() {
+        let start = Point::new(10., 20.);
+        let end = Point::new(90., 60.);
+        let color = PRESET_COLORS[0];
+        let size = StrokeSize::Medium;
+        let arrow = Annotation::Arrow { start, end, color, size };
+        let curve = Annotation::Curve {
+            start, end, control: Some(Point::new(70., 0.)), double: true, color, size,
+        };
+        assert_eq!(handles(&arrow), [start, Point::new(50., 40.), end]);
+        assert_eq!(handles(&curve), [start, Point::new(60., 20.), end]);
+        let rect = Rect::new(90., 60., -80., -40.);
+        for item in [
+            Annotation::Solid { rect },
+            Annotation::Blur { rect, radius: 3 },
+            Annotation::Mosaic { rect, block: 6 },
+            Annotation::Spotlight { rect, ellipse: true, opacity: 100 },
+            Annotation::Filled { rect, ellipse: false, color, fill: color, size },
+            Annotation::Rect { rect, color, size, radius: 0. },
+            Annotation::Ellipse { rect, color, size },
+        ] {
+            assert_eq!(handles(&item), [start, end]);
+        }
+        let lens = Annotation::Lens {
+            source: Rect::new(40., 30., 20., 20.), mirror: rect, round: true,
+        };
+        assert_eq!(handles(&lens), [Point::new(50., 40.), end]);
+        let bubble = Annotation::Bubble { pos: start, tip: end, color, size, text: "A".into() };
+        assert_eq!(handles(&bubble), [end]);
+        assert!(handles(&Annotation::Step { center: start, number: 1, color, size }).is_empty());
+    }
+
+    fn window_pixel(frame: &[u8], x: usize, y: usize) -> &[u8] {
+        let offset = (y * 860 + x) * 4;
+        &frame[offset..offset + 4]
+    }
+
+    #[test]
+    fn offscreen_lens_uses_native_pixels_with_privacy_in_either_draft_order() {
+        let text = TextRenderer::load_system();
+        let styles = ToolStyleMemory::default();
+        let mut base = [255; 4].repeat(1280 * 480);
+        let color = [50, 90, 180, 255];
+        for y in 20..60 {
+            for x in 30..70 {
+                let i = (y * 1280 + x) * 4;
+                base[i..i + 4].copy_from_slice(&color);
+            }
+        }
+        let source = Rect::new(30., 20., 40., 40.);
+        let lens = Annotation::Lens {
+            source, mirror: Rect::new(600., 200., 80., 80.), round: true,
+        };
+        let mask = Annotation::Solid { rect: source };
+        let mut cache = EditorRenderCache::default();
+        let pan = Point::new(0., 0.);
+        for (first, second) in [(&lens, &mask), (&mask, &lens)] {
+            let mut scene = SceneGraph::new();
+            scene.push(first.clone());
+            scene.selected_index = None;
+            let mut view = state(&base, &scene, &styles);
+            view.zoom = 4.;
+            view.draft = Some(second);
+            let draft = cache.render(&view, &text, pan).0;
+            assert_eq!(window_pixel(draft, 430, 155), [0, 0, 0, 255]);
+            assert!(cache.scaled.is_empty());
+            assert!(cache.committed.len() <= (860 + 128) * (210 + 128) * 4);
+            view.draft = None;
+            let restored = cache.render(&view, &text, pan).0;
+            let expected = if first == &lens { color } else { [255; 4] };
+            assert_eq!(window_pixel(restored, 430, 155), expected);
+            scene.push(second.clone());
+            scene.selected_index = None;
+            let mut view = state(&base, &scene, &styles);
+            view.zoom = 4.;
+            let frame = cache.render(&view, &text, Point::new(80., 0.)).0;
+            assert_eq!(window_pixel(frame, 510, 155), [0, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn retina_lens_preserves_detail_lost_in_the_scaled_background() {
+        let text = TextRenderer::load_system();
+        let styles = ToolStyleMemory::default();
+        let base = [0, 0, 0, 255, 255, 255, 255, 255].repeat(1280 * 480 / 2);
+        let mut scene = SceneGraph::new();
+        scene.push(Annotation::Lens {
+            source: Rect::new(40., 100., 40., 40.),
+            mirror: Rect::new(280., 80., 80., 80.),
+            round: false,
+        });
+        scene.selected_index = None;
+        let mut view = state(&base, &scene, &styles);
+        view.img_logical_w = 640.;
+        view.img_logical_h = 240.;
+        let (frame, _) = render_editor_window(&view, &text);
+        assert_eq!(window_pixel(&frame, 300, 130), [128, 128, 128, 255]);
+        assert_eq!(window_pixel(&frame, 430, 155), [0, 0, 0, 255]);
+        assert_eq!(window_pixel(&frame, 431, 155), [255; 4]);
+    }
+
+    #[test]
+    fn spotlight_draft_restores_union_after_cancel() {
+        let text = TextRenderer::load_system();
+        let styles = ToolStyleMemory::default();
+        let base = vec![255; 1280 * 480 * 4];
+        let spot = |x| Annotation::Spotlight {
+            rect: Rect::new(x, 210., 60., 60.), ellipse: false, opacity: 128,
+        };
+        let mut scene = SceneGraph::new();
+        scene.push(spot(610.));
+        scene.selected_index = None;
+        let mut cache = EditorRenderCache::default();
+        let pan = Point::new(0., 0.);
+        let mut view = state(&base, &scene, &styles);
+        let initial = cache.render(&view, &text, pan).0.to_vec();
+        let draft = spot(710.);
+        view.draft = Some(&draft);
+        let frame = cache.render(&view, &text, pan).0;
+        assert_eq!(window_pixel(frame, 430, 155), [255; 4]);
+        assert_eq!(window_pixel(frame, 530, 155), [255; 4]);
+        assert_eq!(window_pixel(frame, 330, 155), [127, 127, 127, 255]);
+        view.draft = None;
+        assert!(cache.render(&view, &text, pan).0 == initial);
+    }
+
+    #[test]
+    fn selection_handles_refresh_during_preview_and_stay_out_of_export() {
+        let text = TextRenderer::load_system();
+        let styles = ToolStyleMemory::default();
+        let base = vec![255; 1280 * 480 * 4];
+        let mut scene = SceneGraph::new();
+        let mask = |x| Annotation::Solid { rect: Rect::new(x, 240., 100., 40.) };
+        scene.push(mask(640.));
+        let mut cache = EditorRenderCache::default();
+        let pan = Point::new(0., 0.);
+        let frame = cache.render(&state(&base, &scene, &styles), &text, pan).0;
+        assert_eq!(window_pixel(frame, 430, 155), [255; 4]);
+        scene.preview_replace(0, mask(620.));
+        let frame = cache.render(&state(&base, &scene, &styles), &text, pan).0;
+        assert_eq!(window_pixel(frame, 410, 155), [255; 4]);
+        assert_ne!(window_pixel(frame, 430, 155), [255; 4]);
+        let export = export_editor_rgba(&base, 1280, 480, 1., &scene, &text);
+        let i = (240 * 1280 + 620) * 4;
+        assert_eq!(&export[i..i + 4], [0, 0, 0, 255]);
+        scene.selected_index = None;
+        let frame = cache.render(&state(&base, &scene, &styles), &text, pan).0;
+        assert_eq!(window_pixel(frame, 410, 155), [0, 0, 0, 255]);
+        assert!(export == export_editor_rgba(&base, 1280, 480, 1., &scene, &text));
     }
 
     #[test]

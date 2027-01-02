@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use image::{imageops, ImageBuffer, Rgba};
-use inkcap_core::{AppConfig, SceneGraph};
+use inkcap_core::{AppConfig, Rect, SceneGraph};
 use inkcap_render::{encode_image_with_options, export_editor_rgba, TextRenderer};
 use tokio_util::sync::CancellationToken;
 
@@ -37,10 +37,18 @@ pub struct Encoded {
 }
 
 #[derive(Clone, Debug)]
+pub struct Editable {
+    pub source: Screenshot,
+    pub scene: SceneGraph,
+}
+
+#[derive(Clone, Debug)]
 pub struct Product {
+    pub editable: Option<Arc<Editable>>,
     pub image: Screenshot,
     pub file: Encoded,
     pub format: Option<Format>,
+    pub defaults: Option<(inkcap_core::SaveFormat, bool)>,
 }
 
 impl Product {
@@ -89,6 +97,58 @@ fn checkpoint(token: &CancellationToken) -> Result<(), String> {
     Ok(())
 }
 
+fn validate(source: &Screenshot) -> Result<(), String> {
+    let pixels = u64::from(source.width) * u64::from(source.height);
+    if pixels == 0
+        || pixels.checked_mul(4) != Some(source.rgba.len() as u64)
+        || !source.scale.is_finite()
+        || source.scale <= 0.0
+    {
+        return Err("无效图片".into());
+    }
+    Ok(())
+}
+
+fn composite(source: &Screenshot, scene: &SceneGraph) -> Arc<Vec<u8>> {
+    if scene.is_empty() {
+        return source.rgba.clone();
+    }
+    Arc::new(export_editor_rgba(
+        &source.rgba,
+        source.width,
+        source.height,
+        source.scale,
+        scene,
+        &TextRenderer::load_system(),
+    ))
+}
+
+pub fn rotate(
+    source: &Screenshot,
+    scene: &SceneGraph,
+    clockwise: bool,
+) -> Result<Editable, String> {
+    validate(source)?;
+    let Screenshot {
+        width,
+        height,
+        scale,
+        ..
+    } = *source;
+    let pixels = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, source.rgba.as_slice())
+        .ok_or("无效图片")?;
+    let rotated = if clockwise {
+        imageops::rotate90(&pixels)
+    } else {
+        imageops::rotate270(&pixels)
+    };
+    let bounds = Rect::new(0., 0., width as f64 / scale, height as f64 / scale);
+    Ok(Editable {
+        source: Screenshot::new(rotated.into_raw(), height, width, scale),
+        scene: scene.transformed_uncropped(bounds, 1., if clockwise { 1 } else { -1 }),
+    })
+}
+
 pub fn prepare(
     source: Screenshot,
     scene: SceneGraph,
@@ -97,26 +157,16 @@ pub fn prepare(
     token: &CancellationToken,
 ) -> Result<Product, String> {
     checkpoint(token)?;
+    validate(&source)?;
     let Screenshot {
-        rgba,
         width,
         height,
         scale,
+        ..
     } = source;
-    let pixels = if scene.is_empty() {
-        rgba
-    } else {
-        Arc::new(export_editor_rgba(
-            &rgba,
-            width,
-            height,
-            scale,
-            &scene,
-            &TextRenderer::load_system(),
-        ))
-    };
-    checkpoint(token)?;
     let Some(settings) = settings else {
+        let pixels = composite(&source, &scene);
+        checkpoint(token)?;
         let (bytes, ext, w, h) = encode_image_with_options(
             &pixels,
             width,
@@ -129,15 +179,28 @@ pub fn prepare(
         let image = if (w, h) == (width, height) && ext == "png" {
             Screenshot::new(pixels, width, height, scale)
         } else {
-            decode(&bytes, if w == width { scale } else { 1.0 })?
+            decode(
+                &bytes,
+                if (w, h) == (width, height) {
+                    scale
+                } else {
+                    1.0
+                },
+            )?
         };
+        checkpoint(token)?;
         return Ok(Product {
+            editable: None,
             image,
             file: Encoded {
                 bytes: Arc::new(bytes),
                 ext,
             },
             format: None,
+            defaults: Some((
+                config.general.save_format,
+                config.general.downscale_retina_1x,
+            )),
         });
     };
     let Crop { x, y, w, h } = settings.crop;
@@ -156,33 +219,70 @@ pub fn prepare(
     {
         return Err("尺寸无效或超过 4000 万像素".into());
     }
-    let source =
-        ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, pixels.as_slice()).ok_or("无效图片")?;
-    let crop = imageops::crop_imm(&source, x, y, w, h);
-    let mut result = if (w, h) == (ow, oh) {
-        use image::GenericImage;
-        let mut output = image::RgbaImage::new(w, h);
-        output.copy_from(&*crop, 0, 0).map_err(|e| e.to_string())?;
-        output
+    // Resolve privacy in source pixels before a resize filter samples neighbours.
+    let (source, scene) = if scene
+        .items()
+        .iter()
+        .any(inkcap_core::Annotation::is_privacy)
+    {
+        inkcap_render::exporter::flatten_privacy(&source, &scene)
     } else {
-        imageops::resize(&*crop, ow, oh, imageops::FilterType::Triangle)
+        (source, scene)
     };
-    drop(pixels);
+    checkpoint(token)?;
+    let base = if (width, height) == (w, h) && (w, h) == (ow, oh) {
+        source.rgba
+    } else {
+        let pixels = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, source.rgba.as_slice())
+            .ok_or("无效图片")?;
+        let crop = imageops::crop_imm(&pixels, x, y, w, h);
+        let result = if (w, h) == (ow, oh) {
+            use image::GenericImage;
+            let mut output = image::RgbaImage::new(w, h);
+            output.copy_from(&*crop, 0, 0).map_err(|e| e.to_string())?;
+            output
+        } else {
+            imageops::resize(&*crop, ow, oh, imageops::FilterType::Triangle)
+        };
+        Arc::new(result.into_raw())
+    };
+    checkpoint(token)?;
+    let bounds = Rect::new(
+        x as f64 / scale,
+        y as f64 / scale,
+        w as f64 / scale,
+        h as f64 / scale,
+    );
+    // The longer edge is less sensitive to rounding the proportional size.
+    let ratio = if w >= h {
+        ow as f64 / w as f64
+    } else {
+        oh as f64 / h as f64
+    };
+    let transformed = if (w, h) == (width, height) {
+        scene.transformed_uncropped(bounds, scale * ratio, 0)
+    } else {
+        scene.transformed(bounds, scale * ratio, 0)
+    };
+    drop(scene);
+    let editable = Arc::new(Editable {
+        source: Screenshot::new(base, ow, oh, 1.),
+        scene: transformed,
+    });
+    let pixels = composite(&editable.source, &editable.scene);
     checkpoint(token)?;
     let (bytes, ext, image) = match settings.format {
         Format::Png => {
             let mut bytes = Vec::new();
             use image::ImageEncoder;
             image::codecs::png::PngEncoder::new(&mut bytes)
-                .write_image(&result, ow, oh, image::ExtendedColorType::Rgba8)
+                .write_image(&pixels, ow, oh, image::ExtendedColorType::Rgba8)
                 .map_err(|e| e.to_string())?;
-            (
-                bytes,
-                "png",
-                Screenshot::new(result.into_raw(), ow, oh, 1.0),
-            )
+            (bytes, "png", Screenshot::new(pixels, ow, oh, 1.0))
         }
         Format::Jpeg(limit) => {
+            let mut result = image::RgbaImage::from_raw(ow, oh, Arc::unwrap_or_clone(pixels))
+                .ok_or("无效图片")?;
             for pixel in result.pixels_mut() {
                 let alpha = u16::from(pixel[3]);
                 for channel in &mut pixel.0[..3] {
@@ -218,13 +318,16 @@ pub fn prepare(
             (best, "jpg", image)
         }
     };
+    checkpoint(token)?;
     Ok(Product {
+        editable: Some(editable),
         image,
         file: Encoded {
             bytes: Arc::new(bytes),
             ext,
         },
         format: Some(settings.format),
+        defaults: None,
     })
 }
 
@@ -256,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn retina_composes_before_pixel_crop_and_scale() {
+    fn retina_crop_keeps_editable_objects_and_previews_the_encoded_scene() {
         let mut scene = SceneGraph::new();
         scene.push(Annotation::Rect {
             rect: Rect::new(30., 20., 20., 10.),
@@ -279,23 +382,85 @@ mod tests {
         let original = run(image.clone(), SceneGraph::new(), settings);
         let product = run(image.clone(), scene.clone(), settings);
         assert_ne!(original.file.bytes, product.file.bytes);
-        let flat = export_editor_rgba(
-            &image.rgba,
-            160,
-            90,
-            2.,
-            &scene,
-            &TextRenderer::load_system(),
+        let editable = product.editable.as_ref().unwrap();
+        assert_eq!(editable.source.rgba, original.image.rgba);
+        assert!(!editable.scene.can_undo());
+        let Annotation::Rect { rect, .. } = editable.scene.items()[0] else {
+            panic!()
+        };
+        assert_eq!(rect, Rect::new(3., 3., 20., 10.));
+        assert_eq!(
+            composite(&editable.source, &editable.scene),
+            product.image.rgba
         );
-        let buffer = image::RgbaImage::from_raw(160, 90, flat).unwrap();
-        let selected = imageops::crop_imm(&buffer, 54, 34, 52, 32).to_image();
-        let expected = imageops::resize(&selected, 26, 16, imageops::FilterType::Triangle);
-        assert_eq!(expected.as_raw(), product.image.rgba.as_ref());
         assert_eq!(
             decode(&product.file.bytes, 1.).unwrap().rgba,
             product.image.rgba
         );
         assert_eq!(image.rgba[0], 10);
+    }
+
+    #[test]
+    fn rotations_move_pixels_and_logical_objects_together() {
+        let rgba = (0..24).flat_map(|i| [i, 0, 0, 255]).collect::<Vec<_>>();
+        let source = Screenshot::new(rgba, 6, 4, 2.);
+        let mut scene = SceneGraph::new();
+        scene.push(Annotation::Ellipse {
+            rect: Rect::new(0., 0., 2., 1.),
+            color: [255; 4],
+            size: StrokeSize::Medium,
+        });
+        for (clockwise, first, expected) in [
+            (true, 18, Rect::new(1., 0., 1., 2.)),
+            (false, 5, Rect::new(0., 1., 1., 2.)),
+        ] {
+            let rotated = rotate(&source, &scene, clockwise).unwrap();
+            assert_eq!((rotated.source.width, rotated.source.height), (4, 6));
+            assert_eq!(rotated.source.rgba[0], first);
+            assert_eq!(rotated.source.scale, 2.);
+            assert!(!rotated.scene.can_undo());
+            let Annotation::Ellipse { rect, .. } = rotated.scene.items()[0] else {
+                panic!()
+            };
+            assert_eq!(rect, expected);
+            let restored = rotate(&rotated.source, &rotated.scene, !clockwise).unwrap();
+            assert_eq!(restored.source.rgba, source.rgba);
+            assert_eq!(restored.scene.items(), scene.items());
+        }
+        assert!(rotate(&Screenshot::new(vec![], 6, 4, 2.), &scene, true).is_err());
+    }
+
+    #[test]
+    fn masked_pixels_cannot_bleed_into_resized_neighbours() {
+        let mut scene = SceneGraph::new();
+        scene.push(Annotation::Solid {
+            rect: Rect::new(2., 0., 4., 4.),
+        });
+        let settings = Settings {
+            crop: Crop {
+                x: 1,
+                y: 0,
+                w: 6,
+                h: 4,
+            },
+            size: (3, 2),
+            format: Format::Png,
+        };
+        let render = |red| {
+            let mut pixels = [0, 0, 0, 255].repeat(8 * 4);
+            for row in pixels.chunks_exact_mut(8 * 4) {
+                for pixel in row[8..24].chunks_exact_mut(4) {
+                    pixel[0] = red;
+                }
+            }
+            run(Screenshot::new(pixels, 8, 4, 1.), scene.clone(), settings)
+        };
+        let masked = render(255);
+        let baseline = render(0);
+        assert_eq!(masked.file.bytes, baseline.file.bytes);
+        let editable = masked.editable.unwrap();
+        assert!(editable.scene.is_empty());
+        assert_eq!(editable.source.rgba, baseline.image.rgba);
     }
 
     #[test]

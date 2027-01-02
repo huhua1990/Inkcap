@@ -8,6 +8,27 @@ use miniz_oxide::deflate::core::{compress_to_output, CompressorOxide, TDEFLFlush
 use miniz_oxide::inflate::decompress_slice_iter_to_slice;
 use miniz_oxide::DataFormat;
 
+use crate::SceneGraph;
+
+#[derive(Clone, Debug)]
+pub struct Screenshot {
+    pub rgba: Arc<Vec<u8>>,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+}
+
+impl Screenshot {
+    pub fn new(rgba: impl Into<Arc<Vec<u8>>>, width: u32, height: u32, scale: f64) -> Self {
+        Self {
+            rgba: rgba.into(),
+            width,
+            height,
+            scale,
+        }
+    }
+}
+
 const MAX_ENTRIES: usize = 20;
 const LARGE_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 const HISTORY_BYTES: usize = 128 * 1024 * 1024;
@@ -33,12 +54,13 @@ impl Pixels {
         // for noise or other data unlikely to meet the 5% saving threshold.
         if raw.len() >= LARGE_CAPTURE_BYTES {
             let sample_size = 32 * 1024;
-            let incompressible = [0, raw.len() / 2, raw.len() - sample_size]
-                .into_iter()
-                .all(|start| {
-                    let sample = &raw[start..start + sample_size];
-                    miniz_oxide::deflate::compress_to_vec(sample, 1).len() >= sample_size
-                });
+            let incompressible =
+                [0, raw.len() / 2, raw.len() - sample_size]
+                    .into_iter()
+                    .all(|start| {
+                        let sample = &raw[start..start + sample_size];
+                        miniz_oxide::deflate::compress_to_vec(sample, 1).len() >= sample_size
+                    });
             if incompressible {
                 return;
             }
@@ -89,7 +111,8 @@ struct CompressionQueue {
 impl CompressionQueue {
     fn enqueue(queue: &Arc<Mutex<Self>>, pixels: &Arc<Mutex<Pixels>>, large: bool) {
         let mut state = queue.lock().unwrap();
-        if state.pending.len() == MAX_ENTRIES {
+        state.pending.retain(|(slot, _)| slot.strong_count() != 0);
+        if state.pending.len() == MAX_ENTRIES * 2 {
             state.pending.pop_front();
         }
         // During a burst, let superseded large frames expire before the
@@ -130,6 +153,15 @@ impl CompressionQueue {
     }
 }
 
+#[derive(Debug)]
+struct Editable {
+    pixels: Arc<Mutex<Pixels>>,
+    width: u32,
+    height: u32,
+    scale: f64,
+    scene: SceneGraph,
+}
+
 /// Cloning an entry shares its backing storage, including during compression.
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {
@@ -140,6 +172,7 @@ pub struct HistoryEntry {
     pub scale_factor: f64,
     pub captured_at: DateTime<Local>,
     pixels: Arc<Mutex<Pixels>>,
+    editable: Option<Arc<Editable>>,
 }
 
 impl HistoryEntry {
@@ -155,10 +188,47 @@ impl HistoryEntry {
     /// Call on a worker with a cloned entry. Cold images decode on demand
     /// without promoting them or holding a lock during decompression.
     pub fn rgba(&self) -> Option<Arc<Vec<u8>>> {
-        let expected = (self.width as usize)
-            .checked_mul(self.height as usize)?
+        Self::decode(&self.pixels, self.width, self.height)
+    }
+
+    pub fn edit(&self) -> Option<(Screenshot, SceneGraph)> {
+        if let Some(base) = &self.editable {
+            let rgba = Self::decode(&base.pixels, base.width, base.height)?;
+            return Some((
+                Screenshot::new(rgba, base.width, base.height, base.scale),
+                base.scene.snapshot(),
+            ));
+        }
+        Some((
+            Screenshot::new(self.rgba()?, self.width, self.height, self.scale_factor),
+            SceneGraph::new(),
+        ))
+    }
+
+    fn buffers(&self) -> impl Iterator<Item = &Arc<Mutex<Pixels>>> {
+        std::iter::once(&self.pixels).chain(
+            self.editable
+                .iter()
+                .map(|base| &base.pixels)
+                .filter(|slot| !Arc::ptr_eq(slot, &self.pixels)),
+        )
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let scene_bytes = self
+            .editable
+            .as_ref()
+            .map_or(0, |base| base.scene.retained_bytes());
+        self.buffers().fold(scene_bytes, |total, slot| {
+            total.saturating_add(slot.lock().unwrap().retained_bytes())
+        })
+    }
+
+    fn decode(slot: &Mutex<Pixels>, width: u32, height: u32) -> Option<Arc<Vec<u8>>> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
             .checked_mul(4)?;
-        let pixels = self.pixels.lock().ok()?.clone();
+        let pixels = slot.lock().ok()?.clone();
         match pixels {
             Pixels::Raw(data) => (data.len() == expected).then_some(data),
             Pixels::Compressed { data, raw_len } => {
@@ -233,6 +303,42 @@ impl MemoryHistory {
         rgba: impl Into<Arc<Vec<u8>>>,
         scale: f64,
     ) -> u64 {
+        self.push_capture(title, Screenshot::new(rgba, width, height, scale), None)
+    }
+
+    /// The optional base must already have privacy masks baked into its pixels.
+    /// The finished image may have different dimensions after export at 1x.
+    pub fn push_capture(
+        &mut self,
+        title: impl Into<String>,
+        image: Screenshot,
+        editable: Option<(Screenshot, SceneGraph)>,
+    ) -> u64 {
+        let Screenshot {
+            rgba,
+            width,
+            height,
+            scale,
+        } = image;
+        let pixels = Arc::new(Mutex::new(Pixels::Raw(rgba.clone())));
+        // Never retain recoverable pixels if a caller skipped privacy flattening.
+        let editable =
+            editable.filter(|(_, scene)| !scene.items().iter().any(crate::Annotation::is_privacy));
+        let editable = editable.map(|(base, scene)| {
+            Arc::new(Editable {
+                pixels: if Arc::ptr_eq(&rgba, &base.rgba)
+                    || (scene.is_empty() && width == base.width && height == base.height && rgba == base.rgba)
+                {
+                    pixels.clone()
+                } else {
+                    Arc::new(Mutex::new(Pixels::Raw(base.rgba)))
+                },
+                width: base.width,
+                height: base.height,
+                scale: base.scale,
+                scene: scene.snapshot(),
+            })
+        });
         let id = self.next_id;
         self.next_id += 1;
         self.entries.push_front(HistoryEntry {
@@ -246,7 +352,8 @@ impl MemoryHistory {
                 1.0
             },
             captured_at: Local::now(),
-            pixels: Arc::new(Mutex::new(Pixels::Raw(rgba.into()))),
+            pixels,
+            editable,
         });
         self.entries.truncate(self.limit);
         self.trim_to_budget(HISTORY_BYTES);
@@ -261,13 +368,15 @@ impl MemoryHistory {
             let Some(entry) = self.entries.get(index) else {
                 break;
             };
-            let large = match &*entry.pixels.lock().unwrap() {
-                Pixels::Raw(data) => data.capacity() >= large_bytes,
-                Pixels::Compressed { .. } => continue,
-            };
-            let cold_index = if large { 0 } else { 2 };
-            if index == cold_index {
-                CompressionQueue::enqueue(&self.compressor, &entry.pixels, large);
+            for slot in entry.buffers() {
+                let large = match &*slot.lock().unwrap() {
+                    Pixels::Raw(data) => data.capacity() >= large_bytes,
+                    Pixels::Compressed { .. } => continue,
+                };
+                let cold_index = if large { 0 } else { 2 };
+                if index == cold_index {
+                    CompressionQueue::enqueue(&self.compressor, slot, large);
+                }
             }
         }
     }
@@ -277,7 +386,7 @@ impl MemoryHistory {
         // storage. Always keep the latest capture, even if oversized on its own.
         let mut retained = 0usize;
         for (index, entry) in self.entries.iter().enumerate() {
-            retained = retained.saturating_add(entry.pixels.lock().unwrap().retained_bytes());
+            retained = retained.saturating_add(entry.retained_bytes());
             if retained > budget {
                 self.entries.truncate(index.max(1));
                 break;
@@ -293,6 +402,19 @@ impl MemoryHistory {
         self.entries.iter().find(|e| e.id == id)
     }
 
+    /// Previous moves towards older captures, next towards newer ones.
+    pub fn adjacent(&self, current: Option<u64>, previous: bool) -> Option<&HistoryEntry> {
+        let Some(id) = current else {
+            return self.entries.front();
+        };
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        self.entries.get(if previous {
+            index + 1
+        } else {
+            index.checked_sub(1)?
+        })
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
         self.compressor.lock().unwrap().pending.clear();
@@ -303,6 +425,77 @@ impl MemoryHistory {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn editable_history_keeps_product_and_clean_scene_after_compression() {
+        use crate::{Annotation, Point, StrokeSize};
+        let mut history = MemoryHistory::new(4);
+        let mut scene = SceneGraph::new();
+        scene.push(Annotation::Text {
+            pos: Point::new(2., 4.),
+            text: "测试".repeat(100),
+            color: [10; 4],
+            size: StrokeSize::Medium,
+        });
+        scene.selected_index = Some(0);
+        let expected = scene.snapshot();
+        let base = Screenshot::new(vec![42; 16384], 64, 64, 2.);
+        let product = Screenshot::new(vec![17; 4096], 32, 32, 1.);
+        let id = history.push_capture("edit", product.clone(), Some((base.clone(), scene)));
+        let entry = history.get(id).unwrap();
+        assert_eq!(
+            entry.retained_bytes(),
+            16384 + 4096 + expected.retained_bytes()
+        );
+        history.push("second", 1, 1, vec![0; 4]);
+        history.push("third", 1, 1, vec![0; 4]);
+        wait_for_worker(&history);
+        let entry = history.get(id).unwrap();
+        assert!(entry.retained_bytes() < 4096 + expected.retained_bytes());
+        assert_eq!(entry.rgba().unwrap(), product.rgba);
+        let (image, restored) = entry.edit().unwrap();
+        assert_eq!((image.width, image.height, image.scale), (64, 64, 2.));
+        assert_eq!(image.rgba, base.rgba);
+        assert_eq!(restored.items(), expected.items());
+        assert!(!restored.can_undo() && !restored.can_redo());
+        assert!(restored.selected_index.is_none());
+        history.trim_to_budget(entry.retained_bytes() + 7);
+        assert!(history.get(id).is_none());
+    }
+
+    #[test]
+    fn unflattened_privacy_falls_back_to_product_only() {
+        let mut history = MemoryHistory::new(1);
+        let mut scene = SceneGraph::new();
+        scene.push(crate::Annotation::Solid {
+            rect: crate::Rect::new(0., 0., 1., 1.),
+        });
+        let raw = Screenshot::new(vec![88; 4], 1, 1, 1.);
+        let product = Screenshot::new(vec![0; 4], 1, 1, 1.);
+        let id = history.push_capture("masked", product.clone(), Some((raw.clone(), scene)));
+        assert_eq!(Arc::strong_count(&raw.rgba), 1);
+        let (image, scene) = history.get(id).unwrap().edit().unwrap();
+        assert_eq!(image.rgba, product.rgba);
+        assert!(scene.is_empty());
+    }
+
+    #[test]
+    fn navigation_uses_ids_and_stops_at_edges_and_evictions() {
+        let mut history = MemoryHistory::new(2);
+        let image = Screenshot::new(vec![5; 4], 1, 1, 1.);
+        let old = history.push_capture("old", image.clone(), Some((image, SceneGraph::new())));
+        assert_eq!(history.get(old).unwrap().retained_bytes(), 4);
+        let new = history.push("new", 1, 1, vec![1; 4]);
+        assert_eq!(history.adjacent(None, true).unwrap().id, new);
+        assert_eq!(history.adjacent(Some(new), true).unwrap().id, old);
+        assert_eq!(history.adjacent(Some(old), false).unwrap().id, new);
+        assert!(history.adjacent(Some(old), true).is_none());
+        assert!(history.adjacent(Some(new), false).is_none());
+        history.set_limit(1);
+        assert!(history.adjacent(Some(old), false).is_none());
+        history.clear();
+        assert!(history.adjacent(None, true).is_none());
+    }
 
     fn wait_for_worker(history: &MemoryHistory) {
         let deadline = Instant::now() + Duration::from_secs(5);
